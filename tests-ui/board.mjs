@@ -41,9 +41,11 @@ export async function board({ demo = true, host = null, t3 = null, port = null }
     for (let i = 0; i < 100; i++) { const key = /Access key[^:]*: (\S+)\s/.exec(it.output)?.[1]; if (key) return key; await sleep(50); }
     throw new Error("The program did not show the access key.");
   };
+  /** Runs another `boardlings` command on the same data folder. `input` is what the person types. */
+  it.command = (args, input = "") => spawnSync(PROGRAM, args, { input, encoding: "utf8", env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, BOARDLINGS_DATA: data } }).stdout.trim();
   /** Creates a key and returns how an agent talks to the board. */
-  it.agent = (name) => {
-    const key = spawnSync(PROGRAM, ["key", "new", name], { encoding: "utf8", env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, BOARDLINGS_DATA: data } }).stdout.trim();
+  it.agent = (name, ...more) => {
+    const key = it.command(["key", "new", name, ...more]);
     return async (method, path, body) => { const r = await fetch(it.url + path, { method, headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" }, body: JSON.stringify(body || {}) }); if (!r.ok) throw new Error(`${method} ${path}: ${r.status} ${await r.text()}`); return r.json(); };
   };
   it.ask = async (method, path, body) => {

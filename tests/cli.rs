@@ -42,7 +42,10 @@ impl Drop for Running {
 }
 /// Starts a board and reads what it prints until it is ready.
 fn start(data: &Path, args: &[&str]) -> Running {
-    let mut c = program(exe(), data, &[args, &["--no-open"]].concat()).spawn().unwrap();
+    start_with(exe(), data, args)
+}
+fn start_with(exe: &Path, data: &Path, args: &[&str]) -> Running {
+    let mut c = program(exe, data, &[args, &["--no-open"]].concat()).spawn().unwrap();
     let mut lines = vec![];
     for l in BufReader::new(c.stdout.take().unwrap()).lines() {
         lines.push(l.unwrap());
@@ -65,7 +68,24 @@ fn says_who_it_is_and_refuses_nonsense() {
     assert_eq!(run(&d.0, &["--version"]), (true, format!("boardlings {}\n", env!("CARGO_PKG_VERSION"))));
     let (ok, help) = run(&d.0, &["--help"]);
     assert!(ok && help.contains("Not affiliated with or endorsed by T3 Code"));
-    for bad in [&["dance"][..], &["--nope"], &["status", "--port", "5"], &["--purge"], &["key"], &["key", "new", "two words"], &["key", "revoke", "nobody"], &["key", "list", "--with-t3"], &["--with-t3"]] {
+    for bad in [
+        &["dance"][..],
+        &["--nope"],
+        &["status", "--port", "5"],
+        &["--purge"],
+        &["key"],
+        &["key", "new", "two words"],
+        &["key", "revoke", "nobody"],
+        &["key", "list", "--with-t3"],
+        &["--with-t3"],
+        &["key", "new", "a", "--space", "nowhere"],
+        &["--space", "main"],
+        &["space"],
+        &["space", "new", " "],
+        &["space", "delete", "nowhere"],
+        &["space", "delete", "main"],
+        &["space", "rename", "nowhere", "Name"],
+    ] {
         assert!(!run(&d.0, bad).0, "{bad:?}");
     }
 }
@@ -113,8 +133,121 @@ async fn runs_once_per_folder_and_manages_keys() {
     assert!(!run(&d, &["uninstall"]).0, "it is running");
     for e in std::fs::read_dir(&d).unwrap() {
         let name = e.unwrap().file_name().into_string().unwrap();
-        assert!(paths::FILES.contains(&name.as_str()), "uninstall --purge does not know {name}");
+        assert!(paths::ours(&name), "uninstall --purge does not know {name}");
     }
+}
+
+/// `boardlings space delete`, with what the person types.
+fn delete_space(data: &Path, id: &str, answer: &str) -> (bool, String) {
+    use std::io::Write;
+    let mut c = program(exe(), data, &["space", "delete", id]).stdin(Stdio::piped()).spawn().unwrap();
+    c.stdin.take().unwrap().write_all(answer.as_bytes()).unwrap();
+    let o = c.wait_with_output().unwrap();
+    (o.status.success(), String::from_utf8(o.stdout).unwrap() + &String::from_utf8(o.stderr).unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spaces_are_made_renamed_and_deleted_under_a_running_board() {
+    let t = Temp::new();
+    let d = t.0.join("data");
+    let r = start(&d, &[]);
+    assert!(!run(&d, &["status"]).1.contains("Spaces:"), "whoever has one space reads nothing new");
+    assert_eq!(run(&d, &["space", "list"]).1, "main  Main\n");
+    assert!(run(&d, &["space", "new", "Studio"]).1.contains("Its id is studio."));
+    for taken in ["studio", "Main"] {
+        assert!(!run(&d, &["space", "new", taken]).0, "{taken}");
+    }
+    assert!(run(&d, &["space", "new", "Estúdio!"]).1.contains("Its id is estudio."));
+    assert!(run(&d, &["space", "rename", "studio", "Print shop"]).0 && run(&d, &["space", "rename", "main", "Home"]).0);
+    assert_eq!(run(&d, &["space", "list"]).1, "main  Home\nstudio  Print shop\nestudio  Estúdio!\n");
+    assert!(run(&d, &["status"]).1.contains("Spaces: Home (main), Print shop (studio), Estúdio! (estudio)"));
+    let key = String::from_utf8(program(exe(), &d, &["key", "new", "printer", "--space", "studio"]).output().unwrap().stdout).unwrap().trim().to_string();
+    assert!(run(&d, &["key", "list"]).1.contains("space studio"));
+    // The running board takes all of it at once.
+    let auth = format!("Bearer {key}");
+    let head = [("Authorization", auth.as_str()), ("Content-Type", "application/json")];
+    assert_eq!(raw(r.1, "POST", "/api/cards", &head, Some("{\"title\":\"Cut the paper\"}")).await.status, 201);
+    let own = raw(r.1, "GET", "/api/board", &head, None).await.json();
+    assert_eq!((own["cards"].as_array().unwrap().len(), own["demo"].as_bool()), (1, Some(false)), "a new space starts empty");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(d.join("space-studio.db")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    for no in ["", "yes\n", "Print shop\n"] {
+        let (ok, out) = delete_space(&d, "studio", no);
+        assert!(!ok && out.contains("1 cards and its 1 agent keys") && out.contains("Nothing was deleted"), "{no:?} {out}");
+    }
+    assert!(!delete_space(&d, "main", "main\n").0 && d.join("space-studio.db").exists());
+    let (ok, out) = delete_space(&d, "studio", "studio\n");
+    assert!(ok && !out.contains("still in use"), "{out}");
+    assert!(!std::fs::read_dir(&d).unwrap().any(|e| e.unwrap().file_name().to_str().unwrap().starts_with("space-studio")));
+    assert_eq!(raw(r.1, "GET", "/api/board", &head, None).await.status, 401);
+    assert_eq!(raw(r.1, "GET", "/api/board?space=studio", &[], None).await.status, 404);
+    assert!(!run(&d, &["key", "list"]).1.contains("printer"));
+    drop(r);
+    // Everything goes with the rest of the data.
+    let copy = t.0.join(exe().file_name().unwrap());
+    std::fs::copy(exe(), &copy).unwrap();
+    assert!(d.join("space-estudio.db").exists() && output_of_copy(&mut program(&copy, &d, &["uninstall", "--purge"])).status.success() && !d.exists());
+}
+
+const OLD_KEY: &str = "made-up-key";
+fn titles(b: &serde_json::Value) -> Vec<String> {
+    b["cards"].as_array().unwrap().iter().map(|c| c["title"].as_str().unwrap().into()).collect()
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_of_the_first_version_becomes_the_main_space() {
+    let t = Temp::new();
+    let c = rusqlite::Connection::open(t.0.join(paths::DATABASE)).unwrap();
+    c.execute_batch(include_str!("fixtures/board-0.1.0.sql")).unwrap();
+    c.execute("UPDATE keys SET hash=?1", [boardlings::util::sha(OLD_KEY)]).unwrap();
+    drop(c);
+    let r = start(&t.0, &[]);
+    let b = raw(r.1, "GET", "/api/board", &[], None).await.json();
+    assert_eq!(titles(&b), ["Water the plants", "Pick the paper", "Sort the seeds"]);
+    assert_eq!((b["seq"].as_i64(), b["demo"].as_bool()), (Some(18), Some(false)), "the numbers of the events go on, so an open page misses nothing");
+    let all = raw(r.1, "GET", "/api/board?space=all", &[], None).await.json();
+    assert_eq!(all["spaces"], json!([{ "id": "main", "name": null, "demo": false, "broken": false }]));
+    let auth = format!("Bearer {OLD_KEY}");
+    let head = [("Authorization", auth.as_str()), ("Content-Type", "application/json")];
+    let mine = b["cards"][2]["id"].as_str().unwrap();
+    assert_eq!(raw(r.1, "DELETE", &format!("/api/cards/{mine}"), &head, None).await.status, 200, "the key works, and still owns its card");
+    assert_eq!(std::fs::read_dir(&t.0).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_str().unwrap().ends_with(".db")).count(), 1, "no other file for whoever has one space");
+}
+/// Needs the published program: `BOARDLINGS_OLD=<file> cargo test`. CI downloads it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_goes_to_the_new_version_and_back() {
+    let Some(old) = std::env::var_os("BOARDLINGS_OLD").map(std::path::PathBuf::from) else { return eprintln!("skipped: BOARDLINGS_OLD is not set") };
+    let t = Temp::new();
+    let board = async |r: &Running, auth: &str| raw(r.1, "GET", "/api/board", &[("Authorization", auth)], None).await;
+    let add = async |r: &Running, path: &str, title: &str| assert_eq!(raw(r.1, "POST", path, &[("X-Boardlings", "1"), ("Content-Type", "application/json")], Some(&json!({ "title": title }).to_string())).await.status, 201);
+    let key = |exe: &Path, args: &[&str]| format!("Bearer {}", String::from_utf8(program(exe, &t.0, args).output().unwrap().stdout).unwrap().trim());
+    let r = start_with(&old, &t.0, &[]);
+    assert_eq!(raw(r.1, "GET", "/health", &[], None).await.json()["version"], "0.1.0");
+    assert_eq!(raw(r.1, "POST", "/api/demo", &[("X-Boardlings", "1"), ("Content-Type", "application/json")], Some("{\"on\":false}")).await.status, 200);
+    add(&r, "/api/cards", "From the old one").await;
+    let builder = key(&old, &["key", "new", "builder"]);
+    let before = board(&r, "").await.json()["cards"].clone();
+    drop(r);
+
+    let r = start(&t.0, &[]);
+    assert_eq!(board(&r, "").await.json()["cards"], before);
+    assert_eq!(board(&r, &builder).await.json()["cards"], before);
+    assert!(run(&t.0, &["space", "new", "Studio"]).0);
+    let printer = key(exe(), &["key", "new", "printer", "--space", "studio"]);
+    add(&r, "/api/cards?space=studio", "Only in the studio").await;
+    drop(r);
+
+    let r = start_with(&old, &t.0, &[]);
+    assert_eq!(board(&r, "").await.json()["cards"], before, "the previous version still opens the folder");
+    assert_eq!((board(&r, &builder).await.status, board(&r, &printer).await.status), (200, 401), "there, the key of the studio would open the main space");
+    add(&r, "/api/cards", "Added meanwhile").await;
+    drop(r);
+
+    let r = start(&t.0, &[]);
+    assert_eq!(titles(&board(&r, &builder).await.json()), ["From the old one", "Added meanwhile"]);
+    assert_eq!(titles(&board(&r, &printer).await.json()), ["Only in the studio"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

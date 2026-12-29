@@ -52,7 +52,7 @@ export async function fakeT3(threads = []) {
         if (m.id === undefined) return json(202);
         const tool = m.params?.name;
         t3.calls.add(tool);
-        const data = tool === "t3_thread_list" ? { threads: t3.threads, nextCursor: null, total: t3.threads.length } : { projects: [{ id: "p1", title: "corner-shop" }], nextCursor: null };
+        const data = tool === "t3_thread_list" ? { threads: t3.threads, nextCursor: null, total: t3.threads.length } : { projects: [{ id: "p1", title: "corner-shop" }, { id: "p2", title: "print-room" }], nextCursor: null };
         return reply({ content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data, isError: false });
       }
       default: return json(404, {});

@@ -51,6 +51,20 @@ boardlings key new meu-agente
 
 Aponte o agente para `http://127.0.0.1:4747/mcp`, com a chave no cabeçalho `Authorization: Bearer <chave>`. Se a porta 4747 estiver ocupada, o painel usa a próxima livre: `boardlings status` mostra qual. O agente vê e muda os cartões do painel, menos os que vieram do T3 Code: para isso, crie a chave com `--with-t3`. Os detalhes estão em [docs/api.md](docs/api.md) (em inglês).
 
+## Mais de um espaço
+
+Separe casa e trabalho: cada espaço é um painel próprio, com cartões, agentes e arquivo próprios.
+
+```sh
+boardlings space new "Studio"                 # mostra o id: studio
+boardlings key new meu-agente --space studio  # este agente só abre esse espaço
+boardlings space list
+boardlings space rename studio "Gráfica"
+boardlings space delete studio                # pergunta antes; cartões e chaves vão junto
+```
+
+Com dois ou mais, eles aparecem no topo do painel, com quantos cartões estão com você em cada um. **Tudo** junta os espaços, só para você: um agente nunca vê outro espaço, nem sabe que ele existe. Os cartões que você já tinha ficam no espaço principal. Em **T3 Code** você escolhe para onde vai cada projeto; os outros vão para o principal.
+
 ## Privacidade
 
 - O painel só escuta em `127.0.0.1`: outros computadores não chegam a ele. Outras contas deste mesmo computador chegam: se ele é compartilhado, pare o painel e abra com `boardlings --require-key`.

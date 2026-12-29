@@ -7,6 +7,7 @@ pub mod mcp;
 pub mod net;
 pub mod paths;
 pub mod shell;
+pub mod spaces;
 pub mod store;
 pub mod t3;
 pub mod util;

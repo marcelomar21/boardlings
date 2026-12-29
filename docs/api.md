@@ -11,6 +11,18 @@ Everything runs on `http://127.0.0.1:4747` (next free port if taken). JSON in an
 - `POST /enter` `{ key }`: 200 sets the session cookie for seven days, 401 wrong key, 429 too many tries. Open without the key: `/enter`, `/enter.js`, `/enter.css`, `/base.css`, `/strings.js`, `/theme.js`, `/favicon.svg`, `/health`.
 - Errors: `{ "error": "short_code", "message": "plain sentence" }` with 400, 401, 403, 404, 409, 413, 422, 429 or 503.
 
+## Spaces
+
+Each space has its own cards, agents, events and example. The first one is `main`. `?space=<id>` on any `/api/` route, or on `/mcp`, says which one. Without it, the person gets `main` and a key gets its own space, so whatever worked before spaces still does.
+
+- A space that does not exist answers 404 `no_space`. For a key, every space but its own does not exist.
+- `?space=all` is for the person, and only on `GET /api/board` and `GET /api/live`. Everywhere else, and for a key, it is a 404 too.
+- Spaces are made, renamed and deleted on the command line: `boardlings space new | list | rename | delete`.
+
+`GET /api/board?space=all` → `{ seq: { <space>: n }, now, locked, spaces: [{ id, name, demo, broken }], cards[], agents[], t3 }`. Each card and agent has one more field, `space`: ids are unique only inside a space. `name` is `null` until the main space gets one. `broken`: it did not open, so its cards are missing.
+
+`GET /api/live?space=all&since=main:12,studio:7` has the events of all, each with `space`, and the `id` in that same form. When the spaces themselves change it sends `reload`.
+
 ## Reading
 
 - `GET /health` → `{ "ok": true, "version": "0.1.0" }`
@@ -51,13 +63,16 @@ T3: `{ state: "not_found" | "found" | "connecting" | "connected" | "lost" | "exp
 
 - `POST /api/t3/find` `{ origin? }` → T3. Loopback origins only. While `lost`, it tries again now instead of waiting up to a minute; the news arrives as a `t3` event.
 - `POST /api/t3/connect` → `{ url }`, the T3 Code approval page. Open it in a new tab.
+- `GET /api/t3/projects` → `{ projects: [{ id, name, space }] }`, those T3 Code has now. `POST /api/t3/projects` `{ id, space }` sends a project to a space, with the conversations it already has, and answers with the new list. A project nobody chose goes to `main`.
 - `GET /t3/callback` finishes the sign-in and shows a small page that says to go back to the board.
 - `POST /api/t3/disconnect` → `{ revoked: bool }`. Local token and T3 cards are always deleted. `false` means T3 Code could not be reached, so it must be revoked there.
+
+`threads` counts the conversations of the space that was asked for.
 
 The token never leaves its file: not in the API, not in events, not in logs.
 
 ## Agents over MCP
 
-A key from `boardlings key new <name>` opens `/mcp` and the routes for reading and for cards above. By default it does **not** see T3 Code: the mirrored cards, their agents and their events are left out, `t3` is `null`, and asking for one of those cards by its id answers 404. `boardlings key new <name> --with-t3` makes a key that sees them. An agent deletes only the cards it made (403 `not_yours`), and connecting T3 Code, the example and signing out belong to the person (403 `person_only`).
+A key from `boardlings key new <name>` opens `/mcp` and the routes for reading and for cards above. By default it does **not** see T3 Code: the mirrored cards, their agents and their events are left out, `t3` is `null`, and asking for one of those cards by its id answers 404. `boardlings key new <name> --with-t3` makes a key that sees them. `--space <id>` puts the key in a space other than the main one, and that is the only one it opens. An agent deletes only the cards it made (403 `not_yours`), and connecting T3 Code, the example and signing out belong to the person (403 `person_only`).
 
 `POST /mcp` (Streamable HTTP, stateless) takes such a key. Tools: `board_read`, `card_add`, `card_update`, `card_done`, `work_start`, `work_stop`.

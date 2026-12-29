@@ -9,6 +9,7 @@ Only the newest version gets fixes.
 - **Other computers**: it listens only on `127.0.0.1`. With `--host` or `--public-url`, everything asks for an access key.
 - **Other sites in your browser**: it checks the `Host` and `Origin` of each request, sends no CORS headers and asks for its own header on every change.
 - **Your T3 Code**: it asks for read access only, and the token stays in a file only you can read.
+- **One space from the agents of another**: a key opens one space, for good. For it, the others answer like a space that does not exist. This is not a wall between people: whoever opens the board sees every space.
 - **The installation**: the installer checks the SHA-256 of the program. The checksum and the program come from the same place, so this catches a damaged or swapped file, not a taken-over GitHub account.
 
 ## What it does not protect

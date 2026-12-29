@@ -51,6 +51,20 @@ boardlings key new my-agent
 
 Point the agent to `http://127.0.0.1:4747/mcp`, with the key in the header `Authorization: Bearer <key>`. If port 4747 is taken, the board uses the next free one: `boardlings status` shows it. The agent sees and changes the cards of the board, but not the ones from T3 Code: for that, create the key with `--with-t3`. The details are in [docs/api.md](docs/api.md).
 
+## More than one space
+
+Keep home and work apart: each space is a board of its own, with its own cards, agents and file.
+
+```sh
+boardlings space new "Studio"                # prints the id: studio
+boardlings key new my-agent --space studio   # this agent opens only that space
+boardlings space list
+boardlings space rename studio "Print shop"
+boardlings space delete studio               # asks first; the cards and keys go too
+```
+
+With two or more, the top of the board shows them, with how many cards need you in each. **Everything** puts them together, for you only: an agent never sees another space, nor that it exists. The cards you already had are in the main space. Under **T3 Code** you choose where each project goes; the others go to the main one.
+
 ## Privacy
 
 - The board listens only on `127.0.0.1`, so other computers cannot reach it. Other accounts of this same computer can: if you share it, stop the board and start it with `boardlings --require-key`.

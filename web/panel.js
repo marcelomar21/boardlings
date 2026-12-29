@@ -1,7 +1,7 @@
 // The side panel: a card, a new card, or the T3 Code connection. One <dialog>, so focus stays inside and Escape closes it.
-import { h, icon, byId, safeUrl, isLoopback, externalLink } from "/util.js";
+import { h, icon, byId, memory, safeUrl, isLoopback, externalLink } from "/util.js";
 import { t, when } from "/strings.js";
-import { S, COLUMNS, columnName, agentStateName, reasonName, pullLabel, linkName, stepOf, toast, cardEl } from "/board.js";
+import { S, COLUMNS, many, current, spaceName, columnName, agentStateName, reasonName, pullLabel, linkName, stepOf, toast, cardEl } from "/board.js";
 
 let act = {}, view = null; // view: { kind: "card" | "new" | "t3", id, ... }
 const drawer = () => byId("drawer");
@@ -10,6 +10,7 @@ const button = (key, fn, extra = "") => h("button", { type: "button", class: "bu
 /** What to say when a write fails. The server's own sentence is used only for refused values. */
 export function explain(error) {
   if (!error || !("status" in error)) { console.error(error); return t("errOther"); }
+  if (error.code === "no_space") return t("spaceGone");
   if ((error.status === 400 || error.status === 422) && error.said) return error.said;
   return [0, 401, 403, 404, 409, 413, 429, 503].includes(error.status) ? t("err" + error.status) : t("errOther");
 }
@@ -36,15 +37,18 @@ function field(name, labelKey, control, { hint, optional } = {}) {
     h("label", { for: control.id }, t(labelKey), optional && h("span", { class: "optional", text: " " + t("optional") })), control,
     hint && h("p", { class: "hint", id: "hint-" + name, text: t(hint) }), problem);
 }
-function cardForm(card, submit, submitKey, extra) {
-  const c = card || { title: "", note: "", column: "next", project: "", link: "" };
+/** `places`: the spaces to choose from, for a card that has none yet. */
+function cardForm(card, submit, submitKey, extra, places = null) {
+  const last = places && (places.find((x) => x.id === memory.get("last-space")) || places[0]);
+  const c = card || { title: "", note: "", column: "next", project: "", link: "", space: last?.id };
   const title = h("textarea", { rows: 2, maxlength: 200, required: true }), note = h("textarea", { rows: 5, maxlength: 4000 });
   const column = h("select", {}, ...COLUMNS.map((x) => h("option", { value: x.id, text: t(x.name) })));
   const project = h("input", { type: "text", maxlength: 100, autocomplete: "off", list: "projects" }), link = h("input", { type: "url", maxlength: 2000, autocomplete: "off", inputmode: "url" });
-  const controls = { title, note, column, project, link };
+  const space = places && h("select", {}, ...places.map((x) => h("option", { value: x.id, text: spaceName(x.id) })));
+  const controls = { title, note, column, project, link, ...(space && { space }) };
   const fill = (from) => { for (const key in controls) controls[key].value = from[key] || ""; };
   fill(c);
-  const read = () => ({ title: title.value.replace(/\s+/g, " ").trim(), note: note.value.trim(), column: column.value, project: project.value.trim() || null, link: link.value.trim() || null });
+  const read = () => ({ title: title.value.replace(/\s+/g, " ").trim(), note: note.value.trim(), column: column.value, project: project.value.trim() || null, link: link.value.trim() || null, ...(space && { space: space.value }) });
   const notice = h("p", { class: "notice", role: "status" }), foot = h("div", { class: "actions" });
   const go = h("button", { class: "button strong", text: t(submitKey) });
   const actions = () => foot.replaceChildren(go, ...(extra ? extra(ask) : []));
@@ -67,7 +71,7 @@ function cardForm(card, submit, submitKey, extra) {
     catch (error) { notice.textContent = error.status === 409 ? t("changedElsewhere") : explain(error); }
     finally { go.disabled = false; }
   } } },
-    field("title", "fieldTitle", title), field("note", "fieldNote", note, { optional: true }),
+    field("title", "fieldTitle", title), field("note", "fieldNote", note, { optional: true }), space && field("space", "fieldSpace", space),
     field("column", "fieldColumn", column), field("project", "fieldProject", project, { optional: true }),
     h("datalist", { id: "projects" }, ...[...new Set([...S.cards.values()].map((x) => x.project).filter(Boolean))].sort().slice(0, 50).map((name) => h("option", { value: name }))),
     field("link", "fieldLink", link, { optional: true, hint: "linkHint" }), notice, foot);
@@ -81,6 +85,7 @@ function cardForm(card, submit, submitKey, extra) {
 }
 function facts(card) {
   const rows = [], add = (key, value) => { if (value) rows.push(h("dt", { text: t(key) }), h("dd", {}, value)); };
+  add("fieldSpace", many() && spaceName(card.space));
   if (card.readOnly) { add("fieldColumn", columnName(card.column)); add("fieldProject", card.project); }
   if (card.agent) { add("agent", card.agent.name); add("model", card.agent.model); add("state", reasonName(card.reason) || agentStateName(card.agent.state)); add("step", stepOf(card)); }
   for (const pull of card.pulls || []) add("pull", externalLink(pull.url, {}, pullLabel(pull)));
@@ -88,7 +93,8 @@ function facts(card) {
   return h("dl", { class: "facts" }, ...rows);
 }
 export function openNew() {
-  const f = cardForm(null, async (values) => { await act.create(values); f.refill(values); shut(); toast(t("added")); }, "add");
+  const space = current(); // with all of them on the screen, the form asks
+  const f = cardForm(null, async (values) => { await act.create({ space, ...values }); f.refill(values); shut(); toast(t("added")); }, "add", null, space === null ? S.spaces : null);
   openWith({ kind: "new", dirty: f.dirty, ask: f.ask }, t("newCard"), f.form);
   f.title.focus();
 }
@@ -116,7 +122,7 @@ export function openCard(id) {
 /** Something changed on the board. Text being typed is never replaced. */
 export function refresh() {
   if (!view || !drawer().open) return;
-  if (view.kind === "t3") return drawT3();
+  if (view.kind === "t3") { drawPlaces(); return drawT3(); }
   if (view.kind !== "card") return;
   const card = S.cards.get(view.id);
   if (!card) {
@@ -148,12 +154,40 @@ let approval = null; // the approval page, known only to the tab that asked for 
 export function openT3() {
   openWith({ kind: "t3", key: null }, t("t3Title"),
     h("div", { id: "t3-now" }),
+    h("section", { class: "places", id: "t3-places", hidden: true }),
     h("section", { class: "reads" },
       h("div", {}, h("h3", { text: t("t3ReadsHead") }), h("ul", { class: "yes" }, ...t("t3Reads").map((x) => h("li", {}, icon("done"), h("span", { text: x }))))),
       h("div", {}, h("h3", { text: t("t3NeverHead") }), h("ul", { class: "no" }, ...t("t3Never").map((x) => h("li", {}, icon("close"), h("span", { text: x }))))),
       h("div", { class: "local" }, h("p", { text: t("t3Local") }), h("p", { class: "hint", text: t("t3LocalBut") }))),
     h("p", { class: "hint legal", text: t("t3Legal") }));
+  drawPlaces();
   drawT3();
+}
+/** Which space each project goes to. Only where there is more than one. */
+async function drawPlaces() {
+  const mine = view, box = byId("t3-places"), key = many() && ["connected", "lost"].includes(S.t3.state) ? JSON.stringify([S.spaces.map((x) => [x.id, x.name]), S.t3.state]) : null;
+  if (mine.places === key) return;
+  mine.places = key;
+  box.hidden = !key;
+  if (!key) return box.replaceChildren();
+  const problem = h("p", { class: "problem", role: "alert" });
+  let projects = [];
+  try { projects = await act.t3Projects(); } catch (error) { problem.textContent = explain(error); mine.places = null; }
+  if (view !== mine || mine.places !== key && mine.places !== null) return;
+  box.hidden = !projects.length && !problem.textContent;
+  box.replaceChildren(h("h3", { text: t("placesHead") }), h("p", { class: "hint", text: t("placesHint", { name: spaceName("main") }) }), ...projects.map((project, i) => {
+    const pick = h("select", { id: "place-" + i }, ...S.spaces.map((x) => h("option", { value: x.id, text: spaceName(x.id) })));
+    pick.value = project.space;
+    pick.addEventListener("change", async () => {
+      problem.textContent = "";
+      pick.disabled = true;
+      try { await act.t3Send(project.id, pick.value); project.space = pick.value; }
+      catch (error) { problem.textContent = explain(error); pick.value = project.space; }
+      pick.disabled = false;
+      pick.focus();
+    });
+    return h("div", { class: "place" }, h("label", { for: pick.id, text: project.name }), pick);
+  }), problem);
 }
 async function run(work) {
   const box = byId("t3-now");
@@ -198,7 +232,7 @@ function lookAgain() {
   } } }, h("label", { for: "t3-origin", text: t("t3Address") }), h("div", { class: "row" }, input, h("button", { class: "button" + (S.t3.state === "not_found" ? " strong" : ""), text: t("t3Look") })), h("p", { class: "hint", id: "t3-origin-hint", text: t("t3AddressHint") }));
 }
 function drawT3() {
-  const s = S.t3, state = HEAD[s.state] ? s.state : "not_found", box = byId("t3-now");
+  const s = { ...S.t3, threads: [...S.cards.values()].filter((card) => card.source === "t3").length }, state = HEAD[s.state] ? s.state : "not_found", box = byId("t3-now");
   if (!box || view.busy) return;
   const key = JSON.stringify([s, approval, view.problem || ""]);
   if (view.key === key) return;

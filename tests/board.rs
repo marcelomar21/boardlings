@@ -90,9 +90,9 @@ async fn live_lines_catch_up_reload_and_have_a_limit() {
 #[tokio::test(flavor = "multi_thread")]
 async fn agents_work_with_a_key() {
     let b = board(Setup::default()).await;
-    let key = b.app.access.new_key("builder", false).unwrap();
-    let other = b.app.access.new_key("reviewer", false).unwrap();
-    assert!(b.app.access.new_key("builder", false).is_err() && b.app.access.new_key("no spaces", false).is_err());
+    let key = b.app.access.new_key("builder", false, "main").unwrap();
+    let other = b.app.access.new_key("reviewer", false, "main").unwrap();
+    assert!(b.app.access.new_key("builder", false, "main").is_err() && b.app.access.new_key("no spaces", false, "main").is_err());
     let id = b.send("POST", "/api/cards", json!({ "title": "one" })).await.json()["id"].as_str().unwrap().to_string();
     let second = b.with_key(&key, "POST", "/api/cards", json!({ "title": "two" })).await.json();
     assert_eq!(second["source"], "agent");
@@ -143,7 +143,7 @@ async fn a_silent_agent_does_not_pretend() {
 #[tokio::test(flavor = "multi_thread")]
 async fn mcp_speaks_to_agents_only() {
     let b = board(Setup::default()).await;
-    let key = b.app.access.new_key("builder", false).unwrap();
+    let key = b.app.access.new_key("builder", false, "main").unwrap();
     let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
     assert_eq!(b.send("POST", "/mcp", list.clone()).await.status, 401);
     // An agent without a key hears about the key, not about a header of the page.
@@ -185,11 +185,11 @@ async fn the_example_moves_and_leaves() {
     // A card someone played with is left alone by the script.
     b.send("PATCH", "/api/cards/demo-3", json!({ "column": "you" })).await;
     for n in 0..27 {
-        b.app.demo.beat(n).unwrap();
+        b.app.spaces.main().demo.beat(n).unwrap();
     }
     let s = b.state().await;
     assert_eq!((find(&s, "demo-3")["column"].as_str(), find(&s, "demo-8")["column"].as_str()), (Some("you"), Some("done")));
-    b.app.demo.beat(28).unwrap();
+    b.app.spaces.main().demo.beat(28).unwrap();
     assert_eq!(find(&b.state().await, "demo-3")["column"], "working");
     b.send("POST", "/api/cards", json!({ "title": "mine" })).await;
     let r = b.send("POST", "/api/demo", json!({ "on": false })).await;
@@ -228,7 +228,7 @@ async fn a_key_sees_t3_code_only_when_allowed() {
     let f = t3_code().await;
     f.set(|f| f.threads = vec![thread("a", "running", json!({ "title": "SECRET PLAN" }))]);
     let b = connected(&f).await;
-    let (plain, allowed) = (b.app.access.new_key("plain", false).unwrap(), b.app.access.new_key("allowed", true).unwrap());
+    let (plain, allowed) = (b.app.access.new_key("plain", false, "main").unwrap(), b.app.access.new_key("allowed", true, "main").unwrap());
     let mine = b.send("POST", "/api/cards", json!({ "title": "one of yours" })).await.json();
     let read = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "board_read", "arguments": {} } });
     for (key, sees) in [(&plain, false), (&allowed, true)] {
@@ -270,7 +270,7 @@ async fn a_key_sees_t3_code_only_when_allowed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_deletes_only_the_cards_it_made() {
     let b = board(Setup::default()).await;
-    let (key, other) = (b.app.access.new_key("builder", false).unwrap(), b.app.access.new_key("reviewer", false).unwrap());
+    let (key, other) = (b.app.access.new_key("builder", false, "main").unwrap(), b.app.access.new_key("reviewer", false, "main").unwrap());
     let path = |c: Value| format!("/api/cards/{}", c["id"].as_str().unwrap());
     let yours = path(b.send("POST", "/api/cards", json!({ "title": "yours" })).await.json());
     let theirs = path(b.with_key(&key, "POST", "/api/cards", json!({ "title": "theirs" })).await.json());
@@ -301,7 +301,8 @@ fn a_board_from_before_opens_and_gives_nothing_away() {
     c.execute("INSERT INTO cards(id,source,data) VALUES('one','agent',?1)", [json!(card).to_string()]).unwrap();
     for _ in 0..2 {
         let (a, s) = (boardlings::access::Access::open(Some(&f)).unwrap(), Store::open(Some(&f)).unwrap());
-        assert_eq!(a.agent("bl_old").unwrap(), Some(("old".into(), false)));
+        let k = a.agent("bl_old").unwrap().unwrap();
+        assert_eq!((k.name.as_str(), k.t3, k.space.as_str()), ("old", false, "main"));
         assert_eq!(s.delete(&Actor::Agent("old".into()), "one").unwrap_err().1, "not_yours");
     }
 }

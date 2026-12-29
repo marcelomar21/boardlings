@@ -9,7 +9,7 @@ globalThis.EventSource = class {
   addEventListener(name, fn) { this.on[name] = fn; }
   close() { this.readyState = 2; }
 };
-globalThis.fetch = async () => ({ ok: answer === 200, status: answer, json: async () => ({ seq: 7 }) });
+globalThis.fetch = async () => ({ ok: answer === 200, status: answer, json: async () => ({ seq: { main: 7 } }) });
 const pass = async (seconds) => { for (let i = 0; i < seconds * 20; i++) { mock.timers.tick(50); for (let k = 0; k < 6; k++) await Promise.resolve(); } };
 function scene(what, status = 200) {
   mock.timers.enable({ apis: ["setTimeout"] });
@@ -51,7 +51,7 @@ test("without access it stops trying", async () => {
 test("a hidden tab lets go of its line, and comes back from where it was", async () => {
   const { s } = scene(opens);
   await pass(1);
-  opened[0].on.change({ data: JSON.stringify({ seq: 41 }) });
+  opened[0].on.change({ data: JSON.stringify({ seq: 41, space: "main" }) });
   s.hidden(true); await pass(2); s.hidden(false); await pass(10);
   assert.deepEqual([opened.length, opened[0].readyState], [1, 1], "a quick look at another tab changes nothing");
   s.hidden(true); await pass(6);
@@ -59,18 +59,18 @@ test("a hidden tab lets go of its line, and comes back from where it was", async
   s.hurry(); await pass(120);
   assert.equal(opened.length, 1, "nothing is opened while it is hidden");
   s.hidden(false); await pass(1);
-  assert.deepEqual([opened.length, opened[1].url, opened[1].readyState], [2, "/api/live?since=41", 1]);
+  assert.deepEqual([opened.length, opened[1].url, opened[1].readyState], [2, "/api/live?space=all&since=" + encodeURIComponent("main:41"), 1]);
   s.hidden(true); await pass(6); s.stop(); s.hidden(false); await pass(60);
   assert.equal(opened.length, 2, "stopped means stopped");
   end(s);
 });
 test("what arrives during a read goes in after it, and only if newer", async () => {
   const seen = [], pending = [], before = globalThis.fetch, pause = () => new Promise((ok) => setTimeout(ok, 5));
-  globalThis.fetch = () => new Promise((ok) => pending.push((seq) => ok({ ok: true, status: 200, json: async () => ({ seq }) })));
+  globalThis.fetch = () => new Promise((ok) => pending.push((seq) => ok({ ok: true, status: 200, json: async () => ({ seq: { main: seq } }) })));
   opened = []; act = () => {};
-  const s = new Source(), read = () => s.load().then((b) => seen.push("board " + b.seq));
+  const s = new Source(), read = () => s.load().then((b) => seen.push("board " + b.seq.main));
   s.listen({ change: (e) => seen.push(e.seq), reload() {}, status() {} });
-  const send = (seq) => opened[0].on.change({ data: JSON.stringify({ seq }) });
+  const send = (seq) => opened[0].on.change({ data: JSON.stringify({ seq, space: "main" }) });
   send(1);
   const a = read(), b = read(); await pause();
   assert.equal(pending.length, 1, "one read at a time");

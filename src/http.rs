@@ -1,8 +1,8 @@
 //! The doors: page, API, live events, T3 Code sign-in and MCP. Every request passes `guard` first.
-use crate::access::{Access, SESSION_DAYS};
-use crate::demo::Demo;
+use crate::access::{Access, MAIN, SESSION_DAYS};
 use crate::mcp;
-use crate::store::{Actor, Fail, Res, Source, Store};
+use crate::spaces::{no_space, Space, Spaces};
+use crate::store::{Actor, Fail, News, Res, Source};
 use crate::t3::T3;
 use crate::util::lock;
 use axum::body::Body;
@@ -21,7 +21,7 @@ use std::net::IpAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast::error::RecvError, Semaphore};
+use tokio::sync::{broadcast::error::RecvError, mpsc, Semaphore};
 
 static WEB: Dir = include_dir!("$CARGO_MANIFEST_DIR/web");
 const COOKIE: &str = "boardlings_session";
@@ -95,10 +95,9 @@ impl Hosts {
     }
 }
 pub struct App {
-    pub store: Arc<Store>,
-    pub access: Access,
+    pub spaces: Arc<Spaces>,
+    pub access: Arc<Access>,
     pub t3: Arc<T3>,
-    pub demo: Arc<Demo>,
     pub hosts: Hosts,
     /// `--host`, `--public-url` or `--require-key` was used: everything but `OPEN` needs the access key.
     pub locked: bool,
@@ -108,22 +107,55 @@ pub struct App {
     wrong: Mutex<Vec<Instant>>,
 }
 impl App {
-    pub fn new(store: Arc<Store>, access: Access, t3: Arc<T3>, demo: Arc<Demo>, hosts: Hosts, locked: bool) -> Self {
-        Self { store, access, t3, demo, hosts, locked, lines: AtomicUsize::new(0), slots: Semaphore::new(REQUESTS), entries: Semaphore::new(ENTRIES), wrong: Default::default() }
+    pub fn new(spaces: Arc<Spaces>, access: Arc<Access>, t3: Arc<T3>, hosts: Hosts, locked: bool) -> Self {
+        Self { spaces, access, t3, hosts, locked, lines: AtomicUsize::new(0), slots: Semaphore::new(REQUESTS), entries: Semaphore::new(ENTRIES), wrong: Default::default() }
     }
-    pub fn board(&self, sees: Sees) -> Res<Value> {
-        let mut b = self.store.view(sees.t3)?;
-        b["demo"] = json!(self.demo.on());
+    pub fn board(&self, s: &Space, sees: &Sees) -> Res<Value> {
+        let mut b = s.store.view(sees.t3)?;
+        b["demo"] = json!(s.demo.on());
         b["locked"] = json!(self.locked);
-        b["t3"] = if sees.t3 { json!(self.t3.status()) } else { Value::Null };
+        b["t3"] = if sees.t3 { json!(self.t3.status(Some(&s.id))) } else { Value::Null };
         Ok(b)
     }
-    /// To a key that does not see T3 Code, its cards are as good as missing.
-    pub fn reach(&self, sees: Sees, id: &str) -> Res<()> {
-        if !sees.t3 && self.store.card(id)?.source == Source::T3 {
-            return Err(Fail(404, "not_found", "This card does not exist.".into()));
+    /// Every space in one answer, each card and agent with the space it is in. Only for the person.
+    fn boards(&self, scope: &Scope, sees: &Sees) -> Res<Value> {
+        let (mut seq, mut cards, mut agents, mut demos, mut bad) = (serde_json::Map::new(), vec![], vec![], vec![], scope.bad.clone());
+        for s in &scope.spaces {
+            // One that broke does not hide the others, and the page says which one is missing.
+            let Ok(mut b) = s.store.view(sees.t3) else {
+                bad.push(s.id.clone());
+                continue;
+            };
+            seq.insert(s.id.clone(), b["seq"].take());
+            for (from, to) in [("cards", &mut cards), ("agents", &mut agents)] {
+                for mut x in b[from].as_array_mut().map(std::mem::take).unwrap_or_default() {
+                    x["space"] = json!(s.id);
+                    to.push(x);
+                }
+            }
+            if s.demo.on() {
+                demos.push(s.id.clone());
+            }
         }
-        Ok(())
+        let list: Vec<Value> = self.spaces.list()?.into_iter().map(|r| json!({ "demo": demos.contains(&r.id), "broken": bad.contains(&r.id), "id": r.id, "name": r.name })).collect();
+        Ok(json!({ "seq": seq, "now": crate::util::now(), "locked": self.locked, "spaces": list, "cards": cards, "agents": agents, "t3": self.t3.status(None) }))
+    }
+    /// Settles, before any route runs, which spaces a request may touch. The word `all` is for the person, to read.
+    /// A key learns nothing here: every space but its own gets the answer of one that does not exist.
+    fn scope(&self, sees: &Sees, asked: Option<&str>) -> Res<Scope> {
+        // Read before the list, so a change in between is noticed.
+        let version = *self.spaces.changes.borrow();
+        let one = |s| Scope { spaces: vec![s], bad: vec![], all: false, version };
+        match (&sees.space, asked.filter(|a| !a.is_empty())) {
+            (Some(own), None) => self.spaces.get(own).map(one),
+            (Some(own), Some(a)) if own == a => self.spaces.get(own).map(one),
+            (Some(_), Some(_)) => Err(no_space()),
+            (None, Some("all")) => {
+                let (spaces, bad) = self.spaces.all()?;
+                Ok(Scope { spaces, bad, all: true, version })
+            }
+            (None, a) => self.spaces.get(a.unwrap_or(MAIN)).map(one),
+        }
     }
     /// Behind HTTPS the cookie never travels in the open.
     fn set_cookie(&self, r: &mut Response, value: &str, seconds: i64) {
@@ -137,7 +169,7 @@ impl App {
         if let Some(a) = h.get(header::AUTHORIZATION) {
             let key = a.to_str().ok().and_then(|a| a.strip_prefix("Bearer "));
             return match key.map(|k| self.access.agent(k.trim())).transpose()?.flatten() {
-                Some((name, t3)) => Ok((Actor::Agent(name), Sees { t3 })),
+                Some(k) => Ok((Actor::Agent(k.name), Sees { t3: k.t3, space: Some(k.space) })),
                 None => Err(Fail(401, "bad_key", "This key is not valid.".into())),
             };
         }
@@ -151,13 +183,41 @@ impl App {
                 return Err(Fail(401, "enter", "Enter with the access key first.".into()));
             }
         }
-        Ok((Actor::You, Sees { t3: true }))
+        Ok((Actor::You, Sees { t3: true, space: None }))
     }
 }
 /// What the caller may look at. The person sees everything.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Sees {
     pub t3: bool,
+    /// The only space of a key. `None`: every one.
+    pub space: Option<String>,
+}
+/// The spaces one request may touch. Routes have no other way to a board.
+#[derive(Clone)]
+pub struct Scope {
+    spaces: Vec<Arc<Space>>,
+    /// Those that did not open.
+    bad: Vec<String>,
+    /// `?space=all`, even when there is only one.
+    all: bool,
+    version: u64,
+}
+impl Scope {
+    /// Everything but reading happens in one space.
+    fn one(&self) -> Res<&Space> {
+        match self.spaces.as_slice() {
+            [s] if !self.all => Ok(s),
+            _ => Err(no_space()),
+        }
+    }
+}
+/// To a key that does not see T3 Code, its cards are as good as missing.
+pub fn reach(s: &Space, sees: &Sees, id: &str) -> Res<()> {
+    if !sees.t3 && s.store.card(id)?.source == Source::T3 {
+        return Err(Fail(404, "not_found", "This card does not exist.".into()));
+    }
+    Ok(())
 }
 struct Line(Arc<App>);
 impl Drop for Line {
@@ -176,6 +236,7 @@ impl IntoResponse for Fail {
 }
 type S = State<Arc<App>>;
 type E = Extension<Sees>;
+type In = Extension<Scope>;
 type Q = Query<HashMap<String, String>>;
 
 /// The request's JSON. An empty body counts as an empty object.
@@ -192,33 +253,45 @@ impl<T: Send + Sync> axum::extract::FromRequest<T> for Input {
 }
 
 // ---- API ----
-async fn board(State(a): S, Extension(sees): E) -> Res<Json<Value>> {
-    a.board(sees).map(Json)
+async fn board(State(a): S, Extension(scope): In, Extension(sees): E) -> Res<Json<Value>> {
+    if scope.all { a.boards(&scope, &sees) } else { a.board(scope.one()?, &sees) }.map(Json)
 }
-async fn create(State(a): S, Extension(who): Extension<Actor>, Input(b): Input) -> Res<Response> {
-    Ok((StatusCode::CREATED, Json(a.store.create(&who, &b)?)).into_response())
+async fn create(Extension(scope): In, Extension(who): Extension<Actor>, Input(b): Input) -> Res<Response> {
+    Ok((StatusCode::CREATED, Json(scope.one()?.store.create(&who, &b)?)).into_response())
 }
-async fn edit(State(a): S, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
-    a.reach(sees, &id)?;
-    Ok(Json(a.store.edit(&id, &b)?).into_response())
+async fn edit(Extension(scope): In, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
+    let s = scope.one()?;
+    reach(s, &sees, &id)?;
+    Ok(Json(s.store.edit(&id, &b)?).into_response())
 }
-async fn remove(State(a): S, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
-    a.reach(sees, &id)?;
-    a.store.delete(&who, &id)?;
+async fn remove(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
+    let s = scope.one()?;
+    reach(s, &sees, &id)?;
+    s.store.delete(&who, &id)?;
     Ok(Json(json!({ "ok": true })))
 }
-async fn work(State(a): S, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
-    a.reach(sees, &id)?;
-    Ok(Json(a.store.work(&who, &id, &b["step"])?).into_response())
+async fn work(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
+    let s = scope.one()?;
+    reach(s, &sees, &id)?;
+    Ok(Json(s.store.work(&who, &id, &b["step"])?).into_response())
 }
-async fn stop_work(State(a): S, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Response> {
-    a.reach(sees, &id)?;
-    Ok(Json(a.store.stop_work(&who, &id)?).into_response())
+async fn stop_work(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Response> {
+    let s = scope.one()?;
+    reach(s, &sees, &id)?;
+    Ok(Json(s.store.stop_work(&who, &id)?).into_response())
 }
-async fn demo(State(a): S, Input(b): Input) -> Res<Json<Value>> {
+async fn demo(Extension(scope): In, Input(b): Input) -> Res<Json<Value>> {
     let Some(on) = b["on"].as_bool() else { return Err(Fail(422, "bad_field", "Send { \"on\": true } or { \"on\": false }.".into())) };
-    a.demo.set(on)?;
+    scope.one()?.demo.set(on)?;
     Ok(Json(json!({ "demo": on })))
+}
+async fn t3_projects(State(a): S) -> Res<Json<Value>> {
+    a.t3.projects().map(Json)
+}
+async fn t3_send_project(State(a): S, Input(b): Input) -> Res<Json<Value>> {
+    let (Some(id), Some(space)) = (b["id"].as_str(), b["space"].as_str()) else { return Err(Fail(422, "bad_field", "Send { \"id\": project, \"space\": space }.".into())) };
+    a.t3.send_project(id, space)?;
+    a.t3.projects().map(Json)
 }
 async fn t3_find(State(a): S, Input(b): Input) -> Res<Response> {
     if !b["origin"].is_null() && !b["origin"].is_string() {
@@ -247,37 +320,81 @@ async fn t3_callback(State(a): S, Query(q): Q) -> Response {
 fn no_key() -> Fail {
     Fail(401, "no_key", "MCP needs a key, in the header Authorization: Bearer <key>. Create one with: boardlings key new <name>".into())
 }
-async fn mcp_door(State(a): S, Extension(who): Extension<Actor>, Extension(sees): E, Input(m): Input) -> Res<Response> {
+async fn mcp_door(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Input(m): Input) -> Res<Response> {
     if who == Actor::You {
         return Err(no_key());
     }
-    Ok(match mcp::answer(&a, &who, sees, &m) {
+    Ok(match mcp::answer(&a, scope.one()?, &who, &sees, &m) {
         Some(v) => Json(v).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
     })
 }
 
-async fn live(State(a): S, Extension(sees): E, h: HeaderMap, Query(q): Q) -> Res<Response> {
+/// Where each space was when the page last read it: `12`, or `main:12,studio:7` for all of them.
+/// `None`: the spaces are not the same any more, or the number makes no sense.
+fn cursor(scope: &Scope, text: &str) -> Option<Vec<i64>> {
+    if !scope.all {
+        return text.parse().ok().map(|n| vec![n]);
+    }
+    let sent: HashMap<&str, i64> = text.split(',').map(|p| p.split_once(':').and_then(|(id, n)| Some((id, n.parse().ok()?)))).collect::<Option<_>>()?;
+    let at: Vec<i64> = scope.spaces.iter().filter_map(|s| sent.get(s.id.as_str()).copied()).collect();
+    (sent.len() == at.len() && at.len() == scope.spaces.len()).then_some(at)
+}
+async fn live(State(a): S, Extension(scope): In, Extension(sees): E, h: HeaderMap, Query(q): Q) -> Res<Response> {
     if a.lines.fetch_add(1, Ordering::Relaxed) >= LINES {
         a.lines.fetch_sub(1, Ordering::Relaxed);
         return Err(Fail(429, "too_many_tabs", "Too many boards are open. Close one of them.".into()));
     }
     let line = Line(a.clone());
-    // Listens before reading what was missed, so nothing falls in between.
-    let mut channel = a.store.live.subscribe();
-    let from = h.get("last-event-id").and_then(|v| v.to_str().ok()).or(q.get("since").map(String::as_str)).and_then(|s| s.parse::<i64>().ok()).unwrap_or(-1);
-    let missed = a.store.since(from)?;
-    let change = |v: &Value| Event::default().event("change").id(v["seq"].to_string()).data(v.to_string());
+    let mut changes = a.spaces.changes.subscribe();
+    let changed = *changes.borrow_and_update() != scope.version;
+    // Listens before reading what was missed, so nothing falls in between. Each space has a channel of its own.
+    let (send, mut news) = mpsc::channel::<(usize, Result<News, RecvError>)>(64);
+    for (n, s) in scope.spaces.iter().enumerate() {
+        let (send, mut channel) = (send.clone(), s.store.live.subscribe());
+        tokio::spawn(async move {
+            loop {
+                let m = tokio::select! { m = channel.recv() => m, _ = send.closed() => return };
+                let over = m.is_err();
+                if send.send((n, m)).await.is_err() || over {
+                    return;
+                }
+            }
+        });
+    }
+    drop(send);
+    let from = h.get("last-event-id").and_then(|v| v.to_str().ok()).or(q.get("since").map(String::as_str)).and_then(|s| cursor(&scope, s)).filter(|_| !changed);
+    let mut missed = vec![];
+    if let Some(from) = &from {
+        for (n, s) in scope.spaces.iter().enumerate() {
+            missed.push(s.store.since(from[n])?);
+        }
+    }
+    let missed: Option<Vec<_>> = missed.into_iter().collect::<Option<_>>().filter(|_| from.is_some());
+    let mut at = from.unwrap_or_default();
+    let (ids, all): (Vec<String>, bool) = (scope.spaces.iter().map(|s| s.id.clone()).collect(), scope.all);
+    // The line must not keep a deleted space open.
+    drop(scope);
+    let change = move |at: &[i64], n: usize, mut v: Value| {
+        let id = if all {
+            v["space"] = json!(ids[n]);
+            ids.iter().zip(at).map(|(id, s)| format!("{id}:{s}")).collect::<Vec<_>>().join(",")
+        } else {
+            at[n].to_string()
+        };
+        Event::default().event("change").id(id).data(v.to_string())
+    };
     let stream = async_stream::stream! {
         let _line = line;
         let reload = || Ok::<_, Infallible>(Event::default().event("reload").data("{}"));
         yield Ok(Event::default().retry(Duration::from_secs(1)).comment("hello"));
         let Some(missed) = missed else { yield reload(); return };
-        let mut at = from;
-        for n in missed {
-            at = n.body["seq"].as_i64().unwrap_or(at);
-            if sees.t3 || !n.t3 {
-                yield Ok(change(&n.body));
+        for (n, l) in missed.into_iter().enumerate() {
+            for m in l {
+                at[n] = m.body["seq"].as_i64().unwrap_or(at[n]);
+                if sees.t3 || !m.t3 {
+                    yield Ok(change(&at, n, m.body));
+                }
             }
         }
         let mut check = tokio::time::interval(Duration::from_secs(20));
@@ -285,18 +402,21 @@ async fn live(State(a): S, Extension(sees): E, h: HeaderMap, Query(q): Q) -> Res
             tokio::select! {
                 // Whoever lost access with the board open stops receiving.
                 _ = check.tick() => if a.caller(&h).is_err() { return },
-                m = channel.recv() => match m {
-                    Ok(n) => {
-                        let s = n.body["seq"].as_i64().unwrap_or(0);
-                        if s > at {
-                            at = s;
-                            if sees.t3 || !n.t3 {
-                                yield Ok(change(&n.body));
+                // The page of the person shows the spaces themselves.
+                r = changes.changed(), if all => { if r.is_ok() { yield reload() } return },
+                m = news.recv() => match m {
+                    Some((n, Ok(m))) => {
+                        let s = m.body["seq"].as_i64().unwrap_or(0);
+                        if s > at[n] {
+                            at[n] = s;
+                            if sees.t3 || !m.t3 {
+                                yield Ok(change(&at, n, m.body));
                             }
                         }
                     }
-                    Err(RecvError::Lagged(_)) => { yield reload(); return }
-                    Err(RecvError::Closed) => return,
+                    // Closed: the space was deleted.
+                    Some((_, Err(e))) => { if all || e != RecvError::Closed { yield reload() } return }
+                    None => return,
                 }
             }
         }
@@ -446,11 +566,18 @@ async fn guard(State(a): S, mut req: Request<Body>, next: Next) -> Response {
         return no_method().await.into_response();
     }
     if !open && !returning {
-        match a.caller(h) {
-            Ok((Actor::Agent(_), _)) if path.starts_with("/api/t3") || ["/api/demo", "/api/leave"].contains(&path.as_str()) => return Fail(403, "person_only", "Only the person can do this, on the board.".into()).into_response(),
-            Ok((who, sees)) => {
+        let board = path.starts_with("/api/") || path == "/mcp";
+        let asked = Query::<HashMap<String, String>>::try_from_uri(req.uri()).map(|q| q.0.get("space").cloned());
+        // Before anything else a route could say: what a key hears about a space of others is always the same.
+        let scope = |sees: &Sees| if board { a.scope(sees, asked.map_err(|_| no_space())?.as_deref()).map(Some) } else { Ok(None) };
+        match a.caller(h).and_then(|(who, sees)| scope(&sees).map(|s| (who, sees, s))) {
+            Ok((Actor::Agent(_), ..)) if path.starts_with("/api/t3") || ["/api/demo", "/api/leave"].contains(&path.as_str()) => return Fail(403, "person_only", "Only the person can do this, on the board.".into()).into_response(),
+            Ok((who, sees, scope)) => {
                 req.extensions_mut().insert(who);
                 req.extensions_mut().insert(sees);
+                if let Some(s) = scope {
+                    req.extensions_mut().insert(s);
+                }
             }
             Err(_) if a.locked && path == "/" && m == Method::GET => return (StatusCode::SEE_OTHER, [(header::LOCATION, "/enter")]).into_response(),
             Err(e) => return e.into_response(),
@@ -511,6 +638,7 @@ pub fn routes(a: Arc<App>) -> Router {
         .route("/api/cards/{id}/work", post(work).delete(stop_work))
         .route("/api/demo", post(demo))
         .route("/api/leave", post(leave))
+        .route("/api/t3/projects", get(t3_projects).post(t3_send_project))
         .route("/api/t3/find", post(t3_find))
         .route("/api/t3/connect", post(t3_connect))
         .route("/api/t3/disconnect", post(t3_disconnect))
@@ -523,19 +651,33 @@ pub fn routes(a: Arc<App>) -> Router {
         .layer(middleware::from_fn(shield))
         .with_state(a)
 }
-/// The work that goes on by itself: the example, T3 Code, and the sweep of silent agents.
+/// The work that goes on by itself: the example, T3 Code, the list of spaces, and the sweep of silent agents.
 pub fn background(a: &Arc<App>) {
     tokio::spawn(a.t3.clone().run());
-    let demo = a.demo.clone();
+    let app = a.clone();
     tokio::spawn(async move {
-        let mut n = 0;
+        let mut steps: HashMap<String, usize> = HashMap::new();
         loop {
             tokio::time::sleep(crate::demo::BEAT).await;
-            n = if demo.on() { n + 1 } else { 0 };
-            if n > 0 {
-                if let Err(e) = demo.beat(n - 1) {
+            for s in app.spaces.all().map(|a| a.0).unwrap_or_default() {
+                let n = steps.entry(s.id.clone()).or_default();
+                if !s.demo.on() {
+                    *n = 0;
+                    continue;
+                }
+                if let Err(e) = s.demo.beat(*n) {
                     eprintln!("the example stopped for a moment: {}", e.1);
                 }
+                *n += 1;
+            }
+        }
+    });
+    let app = a.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if let Err(e) = app.spaces.sync() {
+                eprintln!("could not read the list of spaces: {}", e.1);
             }
         }
     });
@@ -543,14 +685,15 @@ pub fn background(a: &Arc<App>) {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(30)).await;
-            let done = a.access.keys().and_then(|k| a.store.sweep(crate::util::now_s(), &k.into_iter().map(|k| k.name).collect::<Vec<_>>()));
+            let done = a.access.keys().and_then(|k| {
+                a.spaces.each(|s| {
+                    let here: Vec<String> = k.iter().filter(|k| k.space == s.id).map(|k| k.name.clone()).collect();
+                    s.store.sweep(crate::util::now_s(), &here)
+                })
+            });
             if let Err(e) = done {
                 eprintln!("the sweep failed: {}", e.1);
             }
         }
     });
-}
-/// Counted for `boardlings status`.
-pub fn t3_cards(s: &Store) -> i64 {
-    s.count(Some(Source::T3)).unwrap_or(0)
 }
