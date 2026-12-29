@@ -296,6 +296,39 @@ async fn disconnecting_clears_both_sides() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn what_is_left_to_revoke_stays_until_the_person_acts() {
+    let f = t3_code().await;
+    let b = waiting(&f).await;
+    assert_eq!(b.get(&f.approve(&sign_in(&b).await)).await.status, 200);
+    // A board that opens already connected, as on any other day.
+    let b = board_in(b.dir.clone(), Setup { t3: Some(f.port), look_again: Some(20), background: true, ..Default::default() }).await;
+    b.until("connected", |b| b["t3"]["state"] == "connected").await;
+    f.set(|f| f.down = true);
+    assert_eq!(b.send("POST", "/api/t3/disconnect", json!({})).await.json(), json!({ "revoked": false }));
+    // One look asks at most twice, so this is several of them.
+    let looks = async || {
+        let (t, from) = (std::time::Instant::now(), f.on.lock().unwrap().asked);
+        while f.on.lock().unwrap().asked < from + 8 {
+            assert!(t.elapsed() < std::time::Duration::from_secs(10), "it stopped looking");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    let told = |s: &Value| s["t3"]["message"].as_str().is_some_and(|m| m.contains("Revoke Boardlings there"));
+    looks().await;
+    let s = b.state().await;
+    assert!(s["t3"]["state"] == "not_found" && told(&s), "{}", s["t3"]);
+    // T3 Code is back, which is when it can be revoked.
+    f.set(|f| f.down = false);
+    b.until("found", |b| b["t3"]["state"] == "found").await;
+    looks().await;
+    let s = b.state().await;
+    assert!(s["t3"]["state"] == "found" && told(&s), "{}", s["t3"]);
+    // The person looks again: they have read it.
+    let s = b.send("POST", "/api/t3/find", json!({})).await.json();
+    assert_eq!((s["state"].as_str(), s["message"].as_str()), (Some("found"), None));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn connecting_ends_the_example_and_survives_a_restart() {
     let f = t3_code().await;
     f.set(|f| f.threads = vec![thread("a", "running", json!({}))]);

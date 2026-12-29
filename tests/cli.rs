@@ -3,7 +3,7 @@ mod common;
 use boardlings::paths;
 use common::*;
 use serde_json::json;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 
@@ -21,6 +21,17 @@ fn exe() -> &'static Path {
 fn run(data: &Path, args: &[&str]) -> (bool, String) {
     let Output { status, stdout, stderr } = program(exe(), data, args).output().unwrap();
     (status.success(), String::from_utf8(stdout).unwrap() + &String::from_utf8(stderr).unwrap())
+}
+/// Runs a program that was just copied. On Linux, a test that starts another program at that moment
+/// can hold the copy open for writing a little longer.
+fn output_of_copy(c: &mut Command) -> Output {
+    for _ in 0..50 {
+        match c.output() {
+            Err(e) if e.kind() == ErrorKind::ExecutableFileBusy => std::thread::sleep(std::time::Duration::from_millis(20)),
+            o => return o.unwrap(),
+        }
+    }
+    panic!("the copy of the program stayed busy");
 }
 struct Running(Child, u16, Vec<String>);
 impl Drop for Running {
@@ -184,7 +195,7 @@ fn uninstalls_only_what_is_ours() {
     let copy = bin.join(exe().file_name().unwrap());
     let go = |args: &[&str]| {
         std::fs::copy(exe(), &copy).unwrap();
-        let o = program(&copy, &data, args).output().unwrap();
+        let o = output_of_copy(&mut program(&copy, &data, args));
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         String::from_utf8(o.stdout).unwrap()
     };
@@ -219,7 +230,7 @@ fn uninstall_takes_its_lines_out_of_the_shell_files() {
         std::fs::write(home.join(".config/fish/config.fish"), block(" new file")).unwrap();
         let go = |exe: &Path| {
             std::fs::copy(crate::exe(), exe).unwrap();
-            let o = program(exe, &data, args).env("HOME", &home).output().unwrap();
+            let o = output_of_copy(program(exe, &data, args).env("HOME", &home));
             (o.status.success(), String::from_utf8(o.stdout).unwrap() + &String::from_utf8(o.stderr).unwrap())
         };
         let read = |f: &str| std::fs::read_to_string(home.join(f)).unwrap();

@@ -132,6 +132,11 @@ test("disconnecting while T3 Code is closed says what is left to do", async (t) 
   await p.click("#t3-now button", "Disconnect");
   await p.click("#t3-now .danger", "Disconnect");
   await p.has("#t3-problem", "Settings → Sharing & access");
+  // Still there for whoever comes back later, after the board looked for T3 Code by itself.
+  await p.has("#t3-now", "T3 Code was not found");
+  await p.key("Escape");
+  await p.click("#t3-open");
+  await p.has("#t3-now", "Revoke Boardlings there");
 });
 
 
