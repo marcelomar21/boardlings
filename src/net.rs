@@ -1,6 +1,5 @@
 //! Accepts connections. Stands in for `axum::serve` to cap headers and connections, and to drop readers that stopped reading.
 use axum::Router;
-use hyper::service::Service;
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
     service::TowerToHyperService,
@@ -9,7 +8,6 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{ready, Context, Poll};
 use std::time::Duration;
@@ -19,9 +17,9 @@ use tokio::time::{sleep, Instant, Sleep};
 
 const CONNECTIONS: usize = 256;
 const HEADERS: usize = 32 * 1024;
-const IDLE: Duration = Duration::from_secs(60);
-/// How long a new connection has to send its first request, whole headers and all.
-const FIRST: Duration = Duration::from_secs(5);
+/// How long a connection may go without a whole request, headers and all: the first one, or the next after an answer.
+/// An answer still being sent, such as `/api/live`, does not count.
+const QUIET: Duration = Duration::from_secs(5);
 /// How long to wait for a client that does not read its answer.
 pub const STALLED: Duration = Duration::from_secs(30);
 
@@ -95,23 +93,12 @@ pub async fn serve(l: TcpListener, r: Router, stalled: Duration) {
             }
         };
         let _ = io.set_nodelay(true);
-        let asked = Arc::new(AtomicBool::new(false));
-        let service = {
-            let (asked, service) = (asked.clone(), service.clone());
-            hyper::service::service_fn(move |r| {
-                asked.store(true, Ordering::Relaxed);
-                service.call(r)
-            })
-        };
         let io = WithDeadline { io, timer: Box::pin(sleep(stalled)), limit: stalled, waiting: false };
-        let c = hyper::server::conn::http1::Builder::new().timer(TokioTimer::new()).header_read_timeout(IDLE).max_buf_size(HEADERS).serve_connection(TokioIo::new(io), service);
+        let c = hyper::server::conn::http1::Builder::new().timer(TokioTimer::new()).header_read_timeout(QUIET).max_buf_size(HEADERS).serve_connection(TokioIo::new(io), service.clone());
         tokio::spawn(async move {
             let _slot = slot;
-            tokio::pin!(c);
             // A client that hangs up is not our error. One that says nothing gives its place to the next.
-            if tokio::time::timeout(FIRST, &mut c).await.is_err() && asked.load(Ordering::Relaxed) {
-                let _ = c.await;
-            }
+            let _ = c.await;
         });
     }
 }

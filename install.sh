@@ -11,6 +11,8 @@ ORIGIN='https://github.com/marcelomar21/boardlings/releases' # boardlings:origin
 
 MARK_BEGIN='# >>> boardlings >>>'
 MARK_END='# <<< boardlings <<<'
+LINE='export PATH="$PATH:$HOME/.local/bin"'
+LINE_FISH='set -gx PATH $PATH "$HOME/.local/bin"'
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'boardlings: %s\n' "$*" >&2; exit 1; }
@@ -106,8 +108,8 @@ add_path() {
     printf '\n' >>"$file" || die "could not write to $file"
   fi
   case "$file" in
-    *.fish) line='set -gx PATH $PATH "$HOME/.local/bin"' ;;
-    *) line='export PATH="$PATH:$HOME/.local/bin"' ;;
+    *.fish) line=$LINE_FISH ;;
+    *) line=$LINE ;;
   esac
   printf '%s%s\n%s\n%s\n' "$MARK_BEGIN" "$note" "$line" "$MARK_END" >>"$file" || die "could not write to $file"
   say "Added $bin_dir to your PATH in $file. Open a new terminal to use the boardlings command."
@@ -141,8 +143,12 @@ remove_path() {
     fi
     [ -f "$file" ] || continue
     grep -qF "$MARK_BEGIN" "$file" || continue
-    # Without its end mark the block was edited by hand: cutting would eat the rest of the file.
-    if ! awk -v b="$MARK_BEGIN" -v e="$MARK_END" 'index($0, b) == 1 { o++ } $0 == e { c++ } END { exit !(o == 1 && c == 1) }' "$file"; then
+    # Unless it is our line between the two marks, the block was edited by hand: cutting would eat what somebody wrote.
+    if ! awk -v b="$MARK_BEGIN" -v e="$MARK_END" -v l="$LINE" -v f="$LINE_FISH" '
+      index($0, b) == 1 { o++; from = NR; next }
+      $0 == e { c++; to = NR; next }
+      from && NR == from + 1 { ours = ($0 == l || $0 == f) }
+      END { exit !(o == 1 && c == 1 && ours && to == from + 2) }' "$file"; then
       say "The Boardlings lines in $file were edited, so they were left there. Remove them by hand."
       continue
     fi

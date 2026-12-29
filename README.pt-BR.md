@@ -34,7 +34,7 @@ O comando baixa um programa só, confere a soma SHA-256, instala na sua pasta de
 ## Ligar ao T3 Code
 
 1. Abra o T3 Code.
-2. No painel, escolha **Conectar o T3 Code**.
+2. No painel, escolha **Conectar o T3 Code**, e de novo na janela que se abre ao lado.
 3. O T3 Code abre a página de aprovação dele. Escolha **Read only** (só leitura).
 
 Suas conversas tomam o lugar do exemplo em poucos segundos. Se o T3 Code pedir um código, crie um nele, em **Settings, Sharing & access**.
@@ -87,6 +87,22 @@ boardlings uninstall --purge  # apaga seus cartões também
 ```
 
 Os dois apagam o programa e as linhas que o instalador pôs no arquivo do seu shell. No Windows, `%LOCALAPPDATA%\Boardlings\bin` continua no PATH: tire nas variáveis de ambiente da sua conta.
+
+## Ajuda
+
+Comece por `boardlings status`, em outro terminal. Com o painel aberto e o T3 Code ainda não conectado, ele começa com:
+
+```text
+Board: running at http://127.0.0.1:4747
+T3 Code: not connected
+```
+
+- **`Board: not running`** (o painel não está aberto): digite `boardlings` e deixe esse terminal aberto.
+- **"O T3 Code não foi encontrado"**, no painel: abra o T3 Code neste mesmo computador e escolha **Procurar de novo**. Se ele usa outro endereço, digite ali.
+- **O T3 Code pede um código**: crie um no T3 Code, em **Settings, Sharing & access**, e digite na página do T3 Code. O Boardlings nunca pede esse código.
+- **O terminal não encontra `boardlings`**: logo depois de instalar, abra um terminal novo. Se ainda falhar, rode `~/.local/bin/boardlings`, ou `& "$env:LOCALAPPDATA\Boardlings\bin\boardlings.exe"` no PowerShell.
+
+Continua travado? [Abra uma issue](https://github.com/marcelomar21/boardlings/issues/new/choose) com o seu sistema, a versão (`boardlings --version`) e o que apareceu. Antes, esconda nomes, endereços e chaves.
 
 ## Contribuir
 
