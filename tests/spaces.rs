@@ -215,7 +215,6 @@ async fn a_deleted_space_closes_under_an_open_page() {
     }
     assert!(!left(), "the board deletes the files");
     // The same id again: a page left open on the old one does not mistake the new one for it.
-    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     assert_eq!(add_space(&t.b, "Studio"), "studio");
     assert_eq!(t.b.with_key(&t.studio, "GET", "/api/board", json!({})).await.status, 401, "old keys stay dead");
     t.b.send("POST", "/api/cards?space=studio", json!({ "title": "Fresh" })).await;

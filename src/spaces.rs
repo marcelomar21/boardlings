@@ -173,10 +173,10 @@ fn slug(name: &str) -> String {
     let s = s.trim_end_matches('-');
     if s.is_empty() { "space" } else { s }.into()
 }
-/// Where the events of a new space start. An id may come back after its space was deleted: with numbers that never repeat, a page left
-/// open on the old one reads everything again.
+/// Where the events of a new space start: the clock, in milliseconds. An id may come back after its space was deleted, and with numbers
+/// that never repeat a page left open on the old one reads everything again.
 pub fn first_number() -> i64 {
-    util::now_s() * 1000
+    util::now_ms()
 }
 
 #[cfg(test)]
