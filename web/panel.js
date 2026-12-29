@@ -230,7 +230,7 @@ function drawT3() {
     h("div", { class: "t3-status", role: "status" }, icon(T3_ICON[state]), h("div", {},
       h("h3", { text: t(HEAD[state] + "Head") }), h("p", { class: "t3-text", text: t(HEAD[state] + "Text", { n: s.threads }) }),
       state !== "not_found" && s.origin && h("p", { class: "hint", text: [s.origin, s.since && state === "connected" && t("t3Since", { when: when(s.since) })].filter(Boolean).join(" · ") }),
-      state !== "not_found" && s.message && h("p", { class: "hint", text: s.message }))),
+      s.message && h("p", { class: "hint", text: s.message }))),
     h("p", { class: "problem", id: "t3-problem", role: "alert", text: view.problem || "" }),
     buttons.length && actions, state === "not_found" && lookAgain(),
     ["found", "connecting", "expired"].includes(state) && codeHelp(state === "connecting"),

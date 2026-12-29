@@ -62,6 +62,7 @@ test("connect, watch, lose, find again, expire, connect again, disconnect", asyn
     assert.ok(p.opened[n].url.startsWith(t3.origin + "/oauth/authorize"), "the approval page opened in a new tab");
     const page = await fetch(p.opened[n].url).then((r) => r.text()), back = /href="([^"]+)"/.exec(page)[1].replace(/&amp;/g, "&");
     assert.equal((await fetch(back)).status, 200);
+    await p.cdp("Page.bringToFront"); // the person comes back from the approval tab, which had hidden this one
     await p.has("#t3-now", "Connected");
   };
   await approve();
@@ -132,6 +133,11 @@ test("disconnecting while T3 Code is closed says what is left to do", async (t) 
   await p.click("#t3-now button", "Disconnect");
   await p.click("#t3-now .danger", "Disconnect");
   await p.has("#t3-problem", "Settings → Sharing & access");
+  // Still there for whoever comes back later, after the board looked for T3 Code by itself.
+  await p.has("#t3-now", "T3 Code was not found");
+  await p.key("Escape");
+  await p.click("#t3-open");
+  await p.has("#t3-now", "Revoke Boardlings there");
 });
 
 

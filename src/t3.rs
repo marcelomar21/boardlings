@@ -18,11 +18,12 @@ pub const SCOPE: &str = "orchestration:read";
 const APPROVAL: Duration = Duration::from_secs(10 * 60);
 const PENDING: usize = 8;
 const ANSWER: Duration = Duration::from_secs(10);
-const LOOK_AGAIN: Duration = Duration::from_secs(30);
 const SLOWEST: Duration = Duration::from_secs(60);
 const PAGES: usize = 20;
 const RECENT_S: i64 = 24 * 3600;
 const REVOKE_THERE: &str = "Revoke it in T3 Code, under Settings, Sharing & access.";
+/// How every message that leaves something to revoke ends.
+const SHARING: &str = "under Settings, Sharing & access.";
 const STRANGER: &str = "Another user of this computer answers at the address of T3 Code. Boardlings sent nothing there.";
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +86,8 @@ pub struct Config {
     pub cli: Option<PathBuf>,
     pub port: u16,
     pub every: Duration,
+    /// Time between two looks for a T3 Code that is not connected.
+    pub look_again: Duration,
     /// `client::owner`, except in tests.
     pub owner: Owner,
 }
@@ -234,24 +237,21 @@ impl T3 {
         let mut i = lock(&self.inner);
         if i.saved.is_none() {
             let waiting = i.status.state == Link::Connecting && !i.pending.is_empty();
+            // What the person still has to revoke stays on the screen until they look again or connect.
+            let left = i.status.message.clone().filter(|m| !thorough && m.ends_with(SHARING));
             match &doors {
                 Some(d) => {
                     i.origin = Some(d.origin.clone());
                     // The reason a sign-in failed stays on the screen until something else happens.
-                    let (state, said) = if waiting { (Link::Connecting, None) } else { (Link::Found, i.status.message.clone().filter(|_| i.status.state == Link::Found && !thorough)) };
+                    let (state, said) = if waiting { (Link::Connecting, None) } else { (Link::Found, left.or_else(|| i.status.message.clone().filter(|_| i.status.state == Link::Found && !thorough))) };
                     self.set(&mut i, state, 0, said.as_deref());
                 }
                 None => {
                     i.origin = None;
                     i.pending.clear();
-                    let said = if stranger {
-                        STRANGER
-                    } else if asked.is_some() {
-                        "No T3 Code answered at this address."
-                    } else {
-                        "T3 Code was not found on this computer. Open it and look again."
-                    };
-                    self.set(&mut i, Link::NotFound, 0, Some(said));
+                    // The state says the rest.
+                    let said = left.as_deref().or(stranger.then_some(STRANGER));
+                    self.set(&mut i, Link::NotFound, 0, said);
                 }
             }
         }
@@ -461,9 +461,11 @@ impl T3 {
                     self.look(None, first).await;
                 }
                 first = false;
-                self.nap(LOOK_AGAIN).await;
+                self.nap(self.config.look_again).await;
                 continue;
             };
+            // Whatever is looked for after this connection is not the first look any more.
+            first = false;
             let began = Instant::now();
             let reader = reader.get_or_insert_with(|| Reader::new(&o, self.config.owner));
             let got = if util::now_s() >= s.expires { Err(Trouble::Expired) } else { reader.read(&s).await };

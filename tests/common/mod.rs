@@ -99,6 +99,8 @@ pub struct Setup {
     pub cli: Option<PathBuf>,
     /// Time between two readings of T3 Code, in milliseconds.
     pub every: Option<u64>,
+    /// Time between two looks for a T3 Code that is not connected, in milliseconds.
+    pub look_again: Option<u64>,
     pub demo: bool,
     pub host: Option<&'static str>,
     pub public: Option<&'static str>,
@@ -118,7 +120,7 @@ pub async fn board_in(dir: Arc<Temp>, s: Setup) -> Board {
     let token = dir.0.join(paths::TOKEN);
     let demo = Arc::new(Demo::new(store.clone(), false, t3::stored(&token).is_some()).unwrap());
     let candidates = s.t3.iter().map(|p| Origin::parse(&format!("http://127.0.0.1:{p}")).unwrap()).collect();
-    let config = t3::Config { token: Some(token), candidates, cli: s.cli, port, every: Duration::from_millis(s.every.unwrap_or(40)), owner };
+    let config = t3::Config { token: Some(token), candidates, cli: s.cli, port, every: Duration::from_millis(s.every.unwrap_or(40)), look_again: Duration::from_millis(s.look_again.unwrap_or(30_000)), owner };
     let link = Arc::new(t3::T3::new(config, store.clone(), demo.clone()).unwrap());
     let access = Access::open(Some(&file)).unwrap();
     let hosts = http::Hosts { port, extra: s.host.map(String::from), public: s.public.map(|p| http::public_host(p).unwrap()) };

@@ -336,7 +336,7 @@ async fn serve(o: Options, example: bool) -> Out<()> {
         Some(v) => (vec![Origin::parse(&v).ok_or("BOARDLINGS_T3_ORIGIN has to be an address on this computer, such as http://localhost:3773.")?], None),
         None => (["http://localhost:3773", "http://127.0.0.1:3773"].iter().filter_map(|o| Origin::parse(o)).collect(), Some("t3".into())),
     };
-    let t3 = Arc::new(t3::T3::new(t3::Config { token, candidates, cli, port, every: Duration::from_secs(3), owner: client::owner }, store.clone(), demo.clone()).map_err(db)?);
+    let t3 = Arc::new(t3::T3::new(t3::Config { token, candidates, cli, port, every: Duration::from_secs(3), look_again: Duration::from_secs(30), owner: client::owner }, store.clone(), demo.clone()).map_err(db)?);
     let key = if o.new_key || (locked && !access.has_access_key().map_err(db)?) { Some(access.new_access_key().map_err(db)?) } else { None };
     let app = Arc::new(http::App::new(store, access, t3, demo, http::Hosts { port, extra: extra.clone(), public: o.public.clone() }, locked));
     let routes = http::routes(app.clone());
