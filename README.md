@@ -1,0 +1,95 @@
+# Boardlings
+
+[Português](README.pt-BR.md)
+
+**A living board for your coding agents.** Every conversation running in [T3 Code](https://github.com/pingdotgg/t3code) becomes a card, with a small character working on it. You see at a glance who is working, who is waiting and who needs you.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/board-dark.png">
+  <img src="docs/media/board-light.png" alt="The board, with invented agents: one waits for an answer, two work, one waits for a test run">
+</picture>
+
+It runs on your computer. No account, no cloud, no telemetry.
+
+> Works with T3 Code. Not affiliated with or endorsed by T3 Code.
+
+## Install
+
+**macOS and Linux**
+
+```sh
+curl -fsSL https://github.com/marcelomar21/boardlings/releases/latest/download/install.sh | sh
+```
+
+**Windows** (PowerShell)
+
+```powershell
+irm https://github.com/marcelomar21/boardlings/releases/latest/download/install.ps1 | iex
+```
+
+It downloads one program, checks its SHA-256, installs it in your user folder and opens the board with an example. You need neither Rust nor administrator rights. Want to read the script first? Open the address in the browser.
+
+**Start empty** takes the example away. Ctrl+C stops the board. To run it again, open a new terminal and type `boardlings`, or `boardlings --no-open` to leave the browser alone. To update, install again: your cards stay.
+
+## Connect T3 Code
+
+1. Open T3 Code.
+2. On the board, choose **Connect T3 Code**.
+3. T3 Code opens its approval page. Choose **Read only**.
+
+Your conversations replace the example in a few seconds. If T3 Code asks for a code, create one in T3 Code under **Settings, Sharing & access**.
+
+To disconnect, choose **Disconnect** on the board or run `boardlings disconnect`. This deletes the access and the cards that came from T3 Code. You can also revoke it in T3 Code, in the same settings page.
+
+## Use it without T3 Code
+
+Add your own cards on the board. Any agent that speaks MCP can move cards too:
+
+```sh
+boardlings key new my-agent
+```
+
+Point the agent to `http://127.0.0.1:4747/mcp`, with the key in the header `Authorization: Bearer <key>`. If port 4747 is taken, the board uses the next free one: `boardlings status` shows it. The agent sees and changes the cards of the board, but not the ones from T3 Code: for that, create the key with `--with-t3`. The details are in [docs/api.md](docs/api.md).
+
+## Privacy
+
+- The board listens only on `127.0.0.1`, so other computers cannot reach it. Other accounts of this same computer can: if you share it, stop the board and start it with `boardlings --require-key`.
+- From T3 Code it reads the title, status, dates, project, model and pull request links of each conversation. **It never reads your messages.** See [docs/t3-code.md](docs/t3-code.md).
+- It asks T3 Code for read access only, and refuses anything more.
+- The access key stays in a file only you can read.
+- **Boardlings sends nothing out**: no telemetry and no update check. An agent you give a key to can read the board, and what it reads goes wherever that agent sends it.
+
+## On your own server
+
+`boardlings --host <address>` also listens on that address and asks for an access key, shown once. The connection is plain HTTP: use it only on a network you trust.
+
+To reach it from outside, put a proxy with HTTPS on the same computer and tell Boardlings its address:
+
+```sh
+boardlings --public-url https://board.example.com
+```
+
+It keeps listening only on `127.0.0.1`, asks for the access key and accepts only that address. The proxy has to pass on the `Host` it received, and must not hold back `/api/live`, which stays open. **Never make the proxy rewrite `Host` or remove `Origin` to get past a 403**: that hides which site is asking, and it is what keeps other sites out.
+
+## "Unidentified developer"
+
+The programs are not signed. The commands above normally install without a warning. If you download the file in the browser, macOS or Windows may block it. On macOS, allow it in **System Settings, Privacy & Security**. On Windows, choose **More info**, then **Run anyway**. Do this only if the file came from this page.
+
+Signing costs money: [99 USD a year](https://developer.apple.com/programs/) at Apple. At Microsoft it is [about 10 USD a month](https://azure.microsoft.com/en-us/products/artifact-signing), and individuals can sign up only from some countries.
+
+## Remove
+
+Stop Boardlings first, then choose one:
+
+```sh
+boardlings uninstall          # keeps your cards
+boardlings uninstall --purge  # deletes your cards too
+```
+
+Both delete the program and the lines the installer added to your shell file. On Windows, `%LOCALAPPDATA%\Boardlings\bin` stays in your PATH: remove it in the environment variables of your account.
+
+## Contribute
+
+Ideas, bugs and pull requests are welcome: start with [CONTRIBUTING.md](CONTRIBUTING.md). Found a security problem? See [SECURITY.md](SECURITY.md).
+
+[MIT license](LICENSE).

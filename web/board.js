@@ -1,0 +1,337 @@
+// What is on the screen: state, columns, cards, agents and notices. It reads the state and draws; app.js changes it.
+import { h, icon, byId, plain, reconcile, safeUrl, externalLink } from "/util.js";
+import { t, ago, when } from "/strings.js";
+import { kindFor, create, wordmark } from "/characters.js";
+import { seat, mark, clearMark } from "/choreography.js";
+
+export const COLUMNS = [
+  { id: "you", name: "colYou", empty: "emptyYou" },
+  { id: "next", name: "colNext", empty: "emptyNext" },
+  { id: "working", name: "colWorking", empty: "emptyWorking" },
+  { id: "waiting", name: "colWaiting", empty: "emptyWaiting" },
+  { id: "done", name: "colDone", empty: "emptyDone" },
+];
+export const columnName = (id) => { const c = COLUMNS.find((x) => x.id === id); return c ? t(c.name) : String(id); };
+
+export const S = {
+  cards: new Map(), agents: new Map(), t3: { state: "not_found", origin: null, since: null, threads: 0, message: null },
+  demo: false, locked: false, loaded: false, line: "starting", skew: 0,
+  search: "", agent: null, view: "you", more: {},
+  acting: new Set(), // cards in the middle of a gesture: their piece and stamp wait for it to end
+};
+const PAGE = 40;
+const now = () => Date.now() + S.skew;
+const small = matchMedia("(max-width: 999px)");
+export const isPhone = () => small.matches;
+const AGENT_STATE = { working: "stateWorking", waiting: "stateWaiting", idle: "stateIdle", away: "stateAway" };
+const REASON = { input: "reasonInput", failed: "reasonFailed", background: "reasonBackground" };
+const REASON_ICON = { input: "you", failed: "failed", background: "waiting" };
+export const agentState = (state) => (AGENT_STATE[state] ? state : "idle");
+export const agentStateName = (state) => t(AGENT_STATE[agentState(state)]);
+export const reasonName = (reason) => (REASON[reason] ? t(REASON[reason]) : "");
+
+const nodes = { columns: new Map(), cards: new Map(), agents: new Map() };
+let act = {};
+
+// ---------- what matches ----------
+function matches(card) {
+  if (S.agent && !(card.agent && card.agent.id === S.agent)) return false;
+  const words = plain(S.search).split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const a = card.agent || {}, text = plain([card.title, card.note, card.project, a.name, a.model, a.step].join(" "));
+  return words.every((word) => text.includes(word));
+}
+const time = (iso) => Date.parse(iso) || 0;
+function cardsIn(column) {
+  const list = [...S.cards.values()].filter((card) => card.column === column && matches(card));
+  if (column === "done") return list.sort((a, b) => time(b.doneAt || b.updatedAt) - time(a.doneAt || a.updatedAt));
+  return list.sort((a, b) => time(a.createdAt) - time(b.createdAt) || (a.id < b.id ? -1 : 1)); // steady: progress never reshuffles a column
+}
+
+// ---------- cards ----------
+export function pullLabel(pull) {
+  const url = safeUrl(pull.url), number = url && /\/(\d+)\/?$/.exec(new URL(url).pathname);
+  const state = { open: "pullOpen", merged: "pullMerged", closed: "pullClosed" }[pull.state];
+  return (number ? "#" + number[1] : t("pull")) + (state ? " " + t(state) : "");
+}
+/** What the agent says it is doing. For a T3 Code mirror the step only repeats the state, so it is left out. */
+export const stepOf = (card) => (card.agent && card.source !== "t3" ? card.agent.step : null);
+export const linkName = (card) => t(card.source === "t3" ? "openConversation" : "openLink");
+
+function fillCard(node, card) {
+  const agent = card.agent, reason = reasonName(card.reason);
+  const top = h("div", { class: "card-top" },
+    card.project && h("span", { class: "project", text: card.project }),
+    h("time", { datetime: card.doneAt || card.updatedAt, title: when(card.doneAt || card.updatedAt) }),
+    agent && h("span", { class: "who" }, h("span", { class: "who-name", text: agent.name }), agent.model && agent.model !== agent.name && h("span", { class: "who-model", text: agent.model })));
+  const open = h("button", { type: "button", class: "card-open", data: { part: "open" }, "aria-haspopup": "dialog", text: card.title, on: { click: () => act.open(card.id) } });
+  const parts = [top, h("h3", {}, open)];
+  if (reason && card.column !== "done") parts.push(h("p", { class: "reason", data: { reason: card.reason } }, icon(REASON_ICON[card.reason]), h("span", { text: reason })));
+  const step = stepOf(card);
+  if (step && card.column !== "done") parts.push(h("p", { class: "step", text: step }));
+  const foot = [];
+  for (const pull of (card.pulls || []).slice(0, 3)) {
+    const link = externalLink(pull.url, { class: "chip", data: { pull: pull.state || "unknown" }, "aria-label": `${t("pull")} ${pullLabel(pull)}, ${t("newTab")}` }, icon("pull"), h("span", { text: pullLabel(pull) }));
+    if (link) foot.push(link);
+  }
+  const link = externalLink(card.link, { class: "chip", "aria-label": `${linkName(card)}: ${card.title}, ${t("newTab")}` }, icon("out"), h("span", { text: t(card.source === "t3" ? "conversation" : "link") }));
+  if (link) foot.push(link);
+  const finish = !card.readOnly && h("button", {
+    type: "button", class: card.column === "done" ? "chip act" : "stamp", data: { part: "done" }, "aria-label": `${t(card.column === "done" ? "reopen" : "complete")}: ${card.title}`, title: t(card.column === "done" ? "reopen" : "complete"),
+    on: { click: () => act.toggleDone(card.id) },
+  }, icon(card.column === "done" ? "retry" : "done"));
+  if (finish && card.column === "done") foot.push(finish);
+  if (foot.length) parts.push(h("div", { class: "card-foot" }, ...foot));
+  if (finish && card.column !== "done") parts.push(finish); // where the seal lands once it is done
+  node.replaceChildren(...parts);
+}
+/** Pieces are decoration for a screen reader: the agent's name and state are in the text. */
+function quiet(piece) { piece.removeAttribute("role"); piece.removeAttribute("aria-label"); piece.setAttribute("aria-hidden", "true"); }
+function unseat(r) {
+  if (r.character) r.character.remove();
+  r.el.querySelector(":scope > .bl-seat")?.remove();
+  delete r.el.dataset.blWorker;
+  r.character = r.owner = null;
+}
+function cardNode(card) {
+  let r = nodes.cards.get(card.id);
+  if (!r) nodes.cards.set(card.id, (r = { el: h("li", { class: "card", data: { id: card.id } }), body: h("div", { class: "card-body" }), sig: null, character: null, owner: null }));
+  if (!r.body.parentNode) r.el.append(r.body);
+  const acting = S.acting.has(card.id);
+  // The agent sits on the card while the card is live. Its pose is the state the server sent.
+  const present = card.agent && ["you", "working", "waiting"].includes(card.column);
+  if (!present) { if (!acting) unseat(r); }
+  else if (r.owner !== card.agent.id) {
+    unseat(r);
+    r.owner = card.agent.id;
+    r.character = create(kindFor(card.agent.id), { size: pieceSize() });
+    quiet(r.character);
+    seat(r.el, r.character);
+  }
+  if (r.character && present) r.character.dataset.state = agentState(card.agent.state);
+  if (!acting) {
+    const stamp = r.el.dataset.blOutcome;
+    if (card.column === "done") { if (stamp !== "done") mark(r.el, "done"); } else if (stamp === "done") clearMark(r.el);
+  }
+  const sig = JSON.stringify(card);
+  if (sig !== r.sig) { r.sig = sig; fillCard(r.body, card); }
+  r.el.dataset.column = card.column;
+  r.el.classList.toggle("movable", !card.readOnly);
+  const stamp = r.el.querySelector("time");
+  stamp.textContent = ago(stamp.dateTime, now());
+  return r.el;
+}
+export const cardEl = (id) => { const r = nodes.cards.get(id); return r && r.el.isConnected ? r.el : null; };
+export const cardCharacter = (id) => { const r = nodes.cards.get(id); return r ? r.character : null; };
+/** Pieces are smaller where columns are narrow. */
+const pieceSize = () => (innerWidth >= 1800 ? 96 : innerWidth >= 1000 && innerWidth < 1200 ? 48 : 72);
+/** The rectangle when any part of it can be seen, otherwise null. */
+export function seen(el) {
+  if (!el || !el.isConnected) return null;
+  const r = el.getBoundingClientRect();
+  return r.width && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth ? r : null;
+}
+
+// ---------- columns ----------
+function columnNode(column) {
+  let r = nodes.columns.get(column.id);
+  if (r) return r;
+  const count = h("span", { class: "count" }), list = h("ul", { class: "list" }), empty = h("p", { class: "quiet" });
+  const more = h("button", { type: "button", class: "button more", hidden: true, on: { click: () => { S.more[column.id] = (S.more[column.id] || PAGE) + PAGE; render(); } } });
+  const el = h("section", { class: "column", id: "column-" + column.id, data: { column: column.id }, "aria-labelledby": "head-" + column.id },
+    h("h2", { id: "head-" + column.id }, icon(column.id), h("span", { text: t(column.name) }), count),
+    list, empty, more);
+  const tabCount = h("span", { class: "tab-count" });
+  const tab = h("button", { type: "button", class: "tab", data: { view: column.id }, on: { click: () => show(column.id) } }, icon(column.id), h("span", { text: t(column.name) }), tabCount);
+  byId("tabs").append(tab);
+  nodes.columns.set(column.id, (r = { el, count, list, empty, more, tab, tabCount }));
+  return r;
+}
+/** On a phone one column shows at a time. */
+export function show(id) {
+  S.view = id;
+  document.body.dataset.view = id;
+  for (const [key, r] of nodes.columns) r.tab.setAttribute("aria-current", String(key === id));
+}
+function renderColumns() {
+  const els = [];
+  for (const column of COLUMNS) {
+    const r = columnNode(column), cards = cardsIn(column.id), limit = S.more[column.id] || PAGE;
+    // A card on a trip is out of the flow, and the choreography keeps its place with a slot just before it.
+    reconcile(r.list, cards.slice(0, limit).map(cardNode).flatMap((el) => (el.previousSibling?.className === "bl-slot" ? [el.previousSibling, el] : [el])));
+    r.list.hidden = !cards.length;
+    r.count.textContent = r.tabCount.textContent = cards.length;
+    r.count.setAttribute("aria-label", t("count", { n: cards.length }));
+    r.count.setAttribute("role", "img");
+    r.tabCount.dataset.zero = String(!cards.length);
+    r.empty.hidden = !!cards.length;
+    r.empty.textContent = t(S.search.trim() || S.agent ? "emptySearch" : column.empty);
+    r.more.hidden = cards.length <= limit;
+    r.more.textContent = t("showMore", { n: Math.min(PAGE, cards.length - limit) });
+    els.push(r.el);
+  }
+  reconcile(byId("columns"), els);
+  for (const [id, r] of nodes.cards) if (!S.cards.has(id)) { r.el.remove(); nodes.cards.delete(id); }
+}
+
+// ---------- agents ----------
+const ORDER = { waiting: 1, working: 2, idle: 3, away: 4 };
+/** What the list says about an agent: the same words, icon and color as its card. */
+function standing(agent) {
+  const card = S.cards.get(agent.card), state = agentState(agent.state);
+  if (card && card.column === "you" && state !== "away") return { sign: REASON_ICON[card.reason] || "you", text: reasonName(card.reason) || columnName("you"), alert: true };
+  return { sign: state, text: agentStateName(state), alert: false };
+}
+function renderAgents() {
+  const rank = (agent) => { const s = standing(agent); return s.alert ? 0 : ORDER[s.sign]; };
+  const list = [...S.agents.values()].sort((a, b) => rank(a) - rank(b) || String(a.name).localeCompare(b.name) || (a.id < b.id ? -1 : 1));
+  const els = list.map((agent) => {
+    let r = nodes.agents.get(agent.id);
+    if (!r) {
+      const character = create(kindFor(agent.id), { size: 28 });
+      quiet(character);
+      const name = h("span", { class: "agent-name" }), state = h("span", { class: "agent-state" }), step = h("span", { class: "agent-step" });
+      const button = h("button", { type: "button", class: "agent", data: { agent: agent.id }, on: { click: () => { S.agent = S.agent === agent.id ? null : agent.id; render(); } } }, character, h("span", { class: "agent-text" }, name, state, step));
+      nodes.agents.set(agent.id, (r = { el: h("li", {}, button), button, character, name, state, step, drawn: null }));
+    }
+    const state = agentState(agent.state), now = standing(agent), key = now.sign + now.text;
+    r.character.dataset.state = state;
+    r.button.classList.toggle("alert", now.alert);
+    r.name.textContent = agent.name;
+    if (r.drawn !== key) { r.drawn = key; r.state.replaceChildren(icon(now.sign), h("span", { text: now.text })); }
+    const card = S.cards.get(agent.card), step = card && card.source === "t3" ? card.title : agent.step || ""; // several conversations share a name: the title tells them apart
+    r.step.textContent = step;
+    r.button.setAttribute("aria-pressed", String(S.agent === agent.id));
+    r.button.setAttribute("aria-label", t("agentFilter", { name: agent.name, state: now.text }) + (step ? " " + step : ""));
+    return r.el;
+  });
+  reconcile(byId("agent-list"), els);
+  for (const [id] of nodes.agents) if (!S.agents.has(id)) nodes.agents.delete(id);
+  byId("agents-none").hidden = !!list.length;
+  byId("agents").classList.toggle("none", !list.length);
+}
+
+// ---------- header, notices ----------
+const LINE = { live: ["liveOn", "working"], starting: ["liveStarting", "retry"], retry: ["liveRetry", "retry"], error: ["liveError", "failed"], locked: ["liveError", "failed"] };
+export const T3_NAME = { not_found: "t3Off", found: "t3Off", connecting: "t3Approve", connected: "t3On", lost: "t3Lost", expired: "t3Again" };
+const T3_ICON = { connecting: "waiting", connected: "done", lost: "failed", expired: "failed" };
+const drawn = {};
+/** Redraws a small area only when its key changes, so focus and screen readers are left alone. */
+function once(name, key, draw) { if (drawn[name] !== key) { drawn[name] = key; draw(); } }
+
+function renderTop() {
+  byId("demo-tag").hidden = !S.demo;
+  byId("leave").hidden = !S.locked;
+  once("line", S.line, () => {
+    const [key, sign] = LINE[S.line] || LINE.error, el = byId("live");
+    el.dataset.line = S.line;
+    el.replaceChildren(icon(sign), h("span", { text: t(key) }));
+  });
+  once("t3", S.t3.state, () => {
+    const el = byId("t3-open"), state = t(T3_NAME[S.t3.state] || "t3Off");
+    el.dataset.state = S.t3.state;
+    el.replaceChildren(icon(T3_ICON[S.t3.state] || "plug"), h("span", { class: "t3-word", text: t("t3Title") }), h("span", { class: "t3-state", text: state }));
+    el.setAttribute("aria-label", t("t3Title") + ": " + state);
+  });
+}
+export const setStale = (on) => { S.stale = on; renderBar(); };
+function renderBar() {
+  const bar = byId("bar"), off = ["not_found", "found"].includes(S.t3.state), button = (key, fn, strong) => h("button", { type: "button", class: "button" + (strong ? " strong" : ""), text: t(key), on: { click: fn } });
+  let kind = null;
+  if (S.stale) kind = "stale";
+  else if (S.t3.state === "expired") kind = "expired";
+  else if (S.t3.state === "lost") kind = "lost";
+  else if (S.demo) kind = off ? "demo" : "demo-other";
+  else if (S.loaded && !S.cards.size && S.t3.state !== "connected") kind = off ? "empty" : null;
+  bar.hidden = !kind;
+  once("bar", kind, () => {
+    bar.dataset.kind = kind || "";
+    const parts = {
+      stale: () => [h("p", { text: t("staleBar") }), button("retry", act.reload)],
+      expired: () => [h("p", { text: t("expiredBar") }), button("t3ConnectAgain", act.t3, true)],
+      lost: () => [h("p", { text: t("lostBar") }), button("details", act.t3)],
+      demo: () => [h("p", { text: t("demoText") }), button("connectT3", act.t3, true), button("demoOff", () => act.demo(false))],
+      "demo-other": () => [h("p", { text: t("demoTextOther") }), button("demoOff", () => act.demo(false))],
+      empty: () => [h("p", {}, h("strong", { text: t("emptyTitle") }), " ", h("span", { text: t("emptyText") })), button("connectT3", act.t3, true), button("demoOn", () => act.demo(true))],
+    }[kind];
+    bar.replaceChildren(...(parts ? parts() : []));
+  });
+}
+function renderFilter() {
+  const agent = S.agent && S.agents.get(S.agent), el = byId("filter");
+  if (S.agent && !agent) S.agent = null;
+  el.hidden = !agent;
+  once("filter", agent ? agent.id + agent.name : "", () => el.replaceChildren(...(agent ? [h("span", { text: t("agentFiltered", { name: agent.name }) }), h("button", { type: "button", class: "button", text: t("showAll"), on: { click: () => { S.agent = null; render(); byId("board").focus(); } } })] : [])));
+}
+
+// ---------- all of it ----------
+export function render() {
+  if (!S.loaded) return renderTop();
+  const active = document.activeElement, card = active && active.closest(".card"), id = card && card.dataset.id, part = id && active.dataset.part;
+  const before = new Map();
+  if (S.glide) for (const [key, r] of nodes.cards) { const rect = seen(r.el); if (rect) before.set(key, [rect, r.el.parentNode]); }
+  renderFilter(); renderTop(); renderBar(); renderAgents(); renderColumns();
+  // Neighbours make room. Only for cards that stayed in their column; the one that moved is carried by the choreography.
+  for (const [key, [rect, parent]] of before) {
+    const el = cardEl(key);
+    if (!el || el.parentNode !== parent || S.acting.has(key)) continue;
+    const dy = rect.top - el.getBoundingClientRect().top;
+    if (Math.abs(dy) > 1) el.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], { duration: 220, easing: "ease-out" });
+  }
+  // Drawing again never steals the keyboard from the card someone is on.
+  if (id && document.activeElement !== active) {
+    const again = cardEl(id), target = again && (again.querySelector(`[data-part="${part || "open"}"]`) || again.querySelector(".card-open"));
+    if (target && target.getClientRects().length) target.focus({ preventScroll: true });
+  }
+}
+/** The clock moves on; only the "2 min ago" texts change. */
+export function tick() { for (const r of nodes.cards.values()) { const stamp = r.el.querySelector("time"); if (stamp) stamp.textContent = ago(stamp.dateTime, now()); } }
+
+let saying = null;
+const queue = [];
+/** Speaks to screen readers, one sentence after the other. */
+export function say(text) {
+  queue.push(text);
+  if (queue.length > 4) queue.splice(0, queue.length - 4);
+  if (saying) return;
+  const next = () => { const words = queue.shift(); byId("say").textContent = words || ""; saying = words ? setTimeout(next, 1200) : null; };
+  next();
+}
+export function toast(text, { bad = false, action = null } = {}) {
+  const el = h("div", { class: "toast" + (bad ? " bad" : ""), role: bad ? "alert" : "status" }, icon(bad ? "failed" : "done"), h("span", { text }));
+  if (action) el.append(h("button", { type: "button", class: "button", text: action.name, on: { click: () => { el.remove(); action.run(); } } }));
+  // Inside the open dialog, otherwise the rest of the page is inert and the notice could not be reached.
+  (document.querySelector("dialog[open]") || document.body).append(byId("toasts"));
+  byId("toasts").append(el);
+  setTimeout(() => el.remove(), action ? 9000 : 5000);
+}
+
+/** Arrows walk between cards: up and down in a column, left and right across columns. */
+function walk(event) {
+  if (!event.key.startsWith("Arrow") || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const card = event.target.closest(".card");
+  if (!card) return;
+  const cardsOf = (list) => [...list.children].filter((el) => el.className !== "bl-slot"), list = cardsOf(card.parentNode), at = list.indexOf(card), columns = [...nodes.columns.values()].map((r) => r.list);
+  let to = null;
+  if (event.key === "ArrowDown") to = list[at + 1];
+  else if (event.key === "ArrowUp") to = list[at - 1];
+  else {
+    const step = event.key === "ArrowRight" ? 1 : -1;
+    for (let i = columns.indexOf(card.parentNode) + step; i >= 0 && i < columns.length && !to; i += step) if (columns[i].children.length) { to = cardsOf(columns[i])[Math.min(at, cardsOf(columns[i]).length - 1)]; if (isPhone()) show(COLUMNS[i].id); }
+  }
+  event.preventDefault();
+  if (to) to.querySelector(".card-open").focus();
+}
+
+export function mount(actions) {
+  act = actions;
+  byId("brand").replaceChildren(wordmark({ height: 27 }));
+  byId("theme").append(icon("theme"));
+  byId("new").append(icon("plus"), h("span", { text: t("newCard") }));
+  byId("new").setAttribute("aria-label", t("newCard"));
+  for (const column of COLUMNS) columnNode(column);
+  show("you");
+  byId("columns").addEventListener("keydown", walk);
+  byId("search").addEventListener("input", (event) => { S.search = event.target.value; render(); });
+  setInterval(() => { if (!document.hidden) tick(); }, 30000);
+}

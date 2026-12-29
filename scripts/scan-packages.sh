@@ -1,0 +1,22 @@
+#!/bin/sh
+# Opens every package in a folder and scans the programs and their text.  scripts/scan-packages.sh <folder>
+set -eu
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+count=0
+for p in "$1"/boardlings-*.tar.gz "$1"/boardlings-*.zip; do
+  [ -f "$p" ] || continue
+  d=$work/$(basename "$p"); mkdir "$d"
+  case "$p" in
+    *.zip) unzip -q "$p" -d "$d"; f=$d/boardlings.exe ;;
+    *) tar -xzf "$p" -C "$d"; f=$d/boardlings ;;
+  esac
+  [ -f "$f" ] || { echo "scan-packages: $(basename "$p") has no program" >&2; exit 1; }
+  node scripts/check-binary.mjs "$f"
+  strings -a "$f" >"$f.txt"
+  strings -a -e l "$f" >"$f.wide.txt"
+  count=$((count + 1))
+done
+[ "$count" -gt 0 ] || { echo 'scan-packages: no package found' >&2; exit 1; }
+sh scripts/scan-secrets.sh "$work"
+echo "scan-packages: $count program(s)"

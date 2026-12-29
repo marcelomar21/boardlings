@@ -1,0 +1,3 @@
+# Wide lines: most of them are plain sentences and test tables.
+max_width = 240
+use_small_heuristics = "Max"

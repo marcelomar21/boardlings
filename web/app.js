@@ -1,0 +1,212 @@
+// Start here: ties the server, the board and the panel together, and carries out what the person asks.
+import { Source, RequestError } from "/data.js";
+import { S, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName } from "/board.js";
+import { mountPanel, openCard, openNew, openT3, refresh, explain } from "/panel.js";
+import { t, translate } from "/strings.js";
+import { h, byId } from "/util.js";
+import * as gestures from "/choreography.js";
+import { toggle as toggleTheme } from "/theme.js";
+
+const source = new Source();
+let listening = false;
+
+async function leave() {
+  try { await source.ask("POST", "/api/leave"); }
+  catch (error) {
+    // 401 may mean that we were already out. Look before saying so.
+    const out = error.status === 401 && await source.ask("GET", "/api/board").then(() => false, (e) => e.status === 401);
+    if (!out) return toast(t("signOutFailed"), { bad: true });
+  }
+  source.stop();
+  location.replace("/enter");
+}
+
+// ---------- reading ----------
+function apply(board) {
+  S.cards = new Map((board.cards || []).map((card) => [card.id, card]));
+  S.agents = new Map((board.agents || []).map((agent) => [agent.id, agent]));
+  S.demo = !!board.demo;
+  S.locked = !!board.locked;
+  if (board.t3) S.t3 = board.t3;
+  S.skew = (Date.parse(board.now) || Date.now()) - Date.now();
+  S.loaded = true;
+}
+async function load() {
+  try {
+    const first = !S.loaded;
+    apply(await source.load());
+    S.stale = false;
+    render(); refresh();
+    if (first && isPhone() && (S.demo || !count("you")) && count("working")) show("working");
+    if (!listening) { listening = true; source.listen({ change: receive, reload: load, status }); if (document.hidden) source.hidden(true); }
+  } catch (error) { failed(error); }
+}
+const count = (column) => [...S.cards.values()].filter((card) => card.column === column).length;
+function failed(error) {
+  if (error.status === 401) return status("locked");
+  if (!(error instanceof RequestError)) console.error(error);
+  if (S.loaded) return setStale(true);
+  status("error");
+  const retry = h("button", { type: "button", class: "button strong", text: t("retry"), on: { click: () => { status("starting"); byId("columns").replaceChildren(h("p", { class: "quiet", text: t("loading") })); load(); } } });
+  byId("columns").replaceChildren(h("div", { class: "failed", role: "alert" }, h("h2", { text: t("openFailed") }), h("p", { text: explain(error) }), retry));
+  retry.focus();
+}
+function status(line) {
+  if (line === "locked") return location.replace("/enter");
+  const before = S.line;
+  S.line = line;
+  render();
+  if (line === "retry" && before === "live") say(t("sayLost"));
+  if (line === "live" && before === "retry") say(t("sayBack"));
+}
+
+// ---------- events ----------
+/** Plays the gestures of one card. Meanwhile a newer fact about it shows at once, without a second gesture on top. */
+async function gesture(id, steps) {
+  try { for (const step of steps) { const el = cardEl(id); if (!el) break; await step(el); } }
+  catch (error) { console.error(error); }
+  finally {
+    const el = cardEl(id), card = S.cards.get(id);
+    // Nobody is on it any more: the piece is picked up at the end, not in the middle of the trip.
+    if (el && el.hasAttribute("data-bl-worker") && !(card && card.agent && card.column !== "done" && card.column !== "next")) await gestures.leave(el);
+    S.acting.delete(id);
+    render();
+  }
+}
+/** Shows one card in its new state. What moves on screen is only what changed in the data. */
+function place(card, type, dropped) {
+  const old = S.cards.get(card.id);
+  if (old && old.version > card.version) return;
+  const from = old && (dropped || seen(cardEl(card.id))), moved = !!old && old.column !== card.column;
+  const arrives = card.column === "working" && card.agent && !(old && old.agent && old.agent.id === card.agent.id);
+  const free = !gestures.still() && !S.acting.has(card.id), acts = free && (!old || moved || type === "sent_back" || arrives);
+  if (acts) S.acting.add(card.id);
+  S.glide = free && (!old || moved);
+  S.cards.set(card.id, card);
+  render();
+  S.glide = false;
+  if (acts) {
+    const el = cardEl(card.id), to = seen(el), piece = cardCharacter(card.id), steps = [];
+    if (to) {
+      if (moved && el.dataset.blOutcome) gestures.clearMark(el);
+      if (moved && from) steps.push((el) => gestures.carry(el, from, to, piece));
+      if (!old || moved) steps.push((el) => gestures.settle(el, piece));
+      if (moved && card.column === "done") steps.push((el) => gestures.complete(el));
+      else if (type === "sent_back") steps.push((el) => gestures.sendBack(el));
+      if (arrives && !(moved && from)) steps.push((el) => gestures.workOn(el, piece));
+    }
+    gesture(card.id, steps);
+  }
+  const words = { title: card.title, column: columnName(card.column) };
+  if (!old) say(t("sayCreated", words));
+  else if (type === "sent_back") say(t("saySentBack", words));
+  else if (moved) say(t(card.column === "done" ? "sayDone" : "sayMoved", words));
+}
+function receive(event) {
+  if (event.type === "reset") return load();
+  const gone = event.id ?? (event.card || event.agent || {}).id;
+  if (event.type === "removed") { if (S.cards.delete(gone)) { say(t("sayRemoved")); render(); } }
+  else if (event.type === "agent_gone") { S.agents.delete(gone); render(); }
+  else {
+    if (event.agent) S.agents.set(event.agent.id, event.agent);
+    if (event.t3) S.t3 = event.t3;
+    if (event.card) place(event.card, event.type); else render();
+  }
+  refresh();
+}
+
+// ---------- what the person does ----------
+const path = (id) => "/api/cards/" + encodeURIComponent(id);
+const actions = {
+  open: openCard, t3: openT3, reload: load,
+  async create(values) { const card = await source.ask("POST", "/api/cards", clean(values)); place(card, "created"); return card; },
+  async edit(id, changes, version) {
+    try { const card = await source.ask("PATCH", path(id), { ...changes, version }); place(card, "edited"); return card; }
+    catch (error) { if (error.status === 409 || error.status === 404) await load(); throw error; }
+  },
+  async remove(id) { await source.ask("DELETE", path(id)); S.cards.delete(id); render(); },
+  /** Shows at once, and goes back if the server refuses. */
+  async move(id, column, dropped) {
+    const card = S.cards.get(id);
+    if (!card || card.readOnly || card.column === column) return false;
+    const guess = { ...card, column, doneAt: column === "done" ? new Date(Date.now() + S.skew).toISOString() : null };
+    place(guess, "moved", dropped);
+    try { place(await source.ask("PATCH", path(id), { column, version: card.version }), "moved"); return true; }
+    catch (error) {
+      if (S.cards.get(id) === guess) place(card, "moved");
+      if (error.status === 401) status("locked");
+      if (error.status === 409 || error.status === 404) load();
+      toast(explain(error), { bad: true });
+      return false;
+    }
+  },
+  async toggleDone(id) {
+    const card = S.cards.get(id);
+    if (!card) return;
+    const back = card.column === "done" ? "next" : card.column, done = card.column !== "done";
+    if (await actions.move(id, done ? "done" : "next") && done) toast(t("completed", { title: card.title.slice(0, 60) }), { action: { name: t("undo"), run: () => actions.move(id, back) } });
+  },
+  async demo(on) { try { await source.ask("POST", "/api/demo", { on }); await load(); byId("board").focus(); } catch (error) { toast(explain(error), { bad: true }); } },
+  async t3Find(origin) {
+    const before = S.t3, answer = await source.ask("POST", "/api/t3/find", origin ? { origin } : {});
+    if (S.t3 === before) S.t3 = answer; // an event that came meanwhile is newer than this answer
+    render();
+  },
+  async t3Connect() { return source.ask("POST", "/api/t3/connect"); },
+  async t3Disconnect() { const answer = await source.ask("POST", "/api/t3/disconnect"); await load(); return answer; },
+};
+const clean = (values) => Object.fromEntries(Object.entries(values).filter(([, value]) => value != null && value !== ""));
+
+// ---------- dragging with a mouse; the keyboard and touch use the Column field ----------
+function dragging() {
+  let d = null;
+  const columns = byId("columns");
+  columns.addEventListener("dragstart", (event) => event.preventDefault());
+  columns.addEventListener("pointerdown", (event) => {
+    const card = event.target.closest(".card.movable");
+    if (event.button !== 0 || event.pointerType !== "mouse" || !card || event.target.closest(".chip")) return;
+    const r = card.getBoundingClientRect();
+    d = { card, x: event.clientX, y: event.clientY, left: r.left, top: r.top, width: r.width, copy: null, over: null };
+  });
+  addEventListener("pointermove", (event) => {
+    if (!d) return;
+    if (!d.copy) {
+      if (Math.hypot(event.clientX - d.x, event.clientY - d.y) < 6) return;
+      d.copy = d.card.cloneNode(true);
+      d.copy.classList.add("copy");
+      Object.assign(d.copy.style, { left: d.left + "px", top: d.top + "px", width: d.width + "px" });
+      byId("stage").append(d.copy);
+      document.body.classList.add("dragging");
+      d.card.classList.add("lifted");
+    }
+    d.copy.style.transform = `translate(${event.clientX - d.x}px, ${event.clientY - d.y}px)`;
+    const over = document.elementFromPoint(event.clientX, event.clientY)?.closest(".column") || null;
+    if (over !== d.over) { d.over?.classList.remove("target"); over?.classList.add("target"); d.over = over; }
+  });
+  const end = (drop) => {
+    if (!d) return;
+    const { card, copy, over } = d, spot = copy && copy.getBoundingClientRect();
+    d = null;
+    if (!copy) return;
+    copy.remove(); card.classList.remove("lifted"); over?.classList.remove("target"); document.body.classList.remove("dragging");
+    addEventListener("click", swallow, true); setTimeout(() => removeEventListener("click", swallow, true), 0);
+    if (drop && over) actions.move(card.dataset.id, over.dataset.column, spot);
+  };
+  const swallow = (event) => { event.stopPropagation(); event.preventDefault(); };
+  addEventListener("pointerup", () => end(true));
+  addEventListener("pointercancel", () => end(false));
+  addEventListener("keydown", (event) => { if (event.key === "Escape") end(false); });
+}
+
+translate();
+mount(actions);
+mountPanel(actions);
+dragging();
+byId("new").addEventListener("click", openNew);
+byId("t3-open").addEventListener("click", openT3);
+byId("leave").addEventListener("click", leave);
+byId("theme").addEventListener("click", (event) => toggleTheme(event.currentTarget));
+addEventListener("online", () => source.hurry());
+document.addEventListener("visibilitychange", () => source.hidden(document.hidden));
+render();
+load();

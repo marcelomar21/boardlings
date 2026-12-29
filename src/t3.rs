@@ -1,0 +1,778 @@
+//! The T3 Code connection, through the door T3 Code documents for outside agents: OAuth with PKCE, then MCP, read only.
+//! Two tools are called, `t3_thread_list` and `t3_project_list`. Messages are never read.
+use crate::client::{self, Answer, Line, Origin, Owner, Silence};
+use crate::demo::Demo;
+use crate::paths;
+use crate::store::{fail, Card, Column, Fail, Pull, Reason, Res, Source, State as Doing, Store, Worker};
+use crate::util::{self, clip, lock};
+use hyper::Method;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::Notify;
+
+pub const SCOPE: &str = "orchestration:read";
+const APPROVAL: Duration = Duration::from_secs(10 * 60);
+const PENDING: usize = 8;
+const ANSWER: Duration = Duration::from_secs(10);
+const LOOK_AGAIN: Duration = Duration::from_secs(30);
+const SLOWEST: Duration = Duration::from_secs(60);
+const PAGES: usize = 20;
+const RECENT_S: i64 = 24 * 3600;
+const REVOKE_THERE: &str = "Revoke it in T3 Code, under Settings, Sharing & access.";
+const STRANGER: &str = "Another user of this computer answers at the address of T3 Code. Boardlings sent nothing there.";
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Link {
+    NotFound,
+    Found,
+    Connecting,
+    Connected,
+    Lost,
+    Expired,
+}
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Status {
+    pub state: Link,
+    pub origin: Option<String>,
+    pub since: Option<String>,
+    pub threads: usize,
+    pub message: Option<String>,
+}
+/// What the token file holds. It has no `Debug`, so it cannot be printed by accident.
+#[derive(Serialize, Deserialize, Clone)]
+struct Saved {
+    origin: String,
+    mcp: String,
+    revoke: String,
+    token: String,
+    expires: i64,
+}
+/// Where T3 Code said its doors are; every one of them checked to be at the same origin.
+#[derive(Clone)]
+struct Doors {
+    origin: Origin,
+    mcp: String,
+    authorize: String,
+    token: String,
+    register: String,
+    revoke: String,
+}
+/// A sign-in that waits for the person to approve it.
+struct Pending {
+    doors: Doors,
+    client: String,
+    verifier: String,
+    until: Instant,
+}
+struct Inner {
+    status: Status,
+    origin: Option<Origin>,
+    saved: Option<Saved>,
+    /// Changes whenever the token does, so an answer that was on its way is thrown out.
+    turn: u64,
+    pending: HashMap<String, Pending>,
+}
+pub struct Config {
+    /// `None` means nothing may be stored, so nothing can be connected (`boardlings demo`).
+    pub token: Option<PathBuf>,
+    pub candidates: Vec<Origin>,
+    /// The `t3` program. What it says about the address comes before the candidates.
+    pub cli: Option<PathBuf>,
+    pub port: u16,
+    pub every: Duration,
+    /// `client::owner`, except in tests.
+    pub owner: Owner,
+}
+pub struct T3 {
+    config: Config,
+    store: Arc<Store>,
+    demo: Arc<Demo>,
+    inner: Mutex<Inner>,
+    wake: Notify,
+}
+#[derive(Debug, PartialEq)]
+enum Trouble {
+    Down,
+    /// Another user of this computer answers there.
+    Stranger,
+    /// Our own clock says it ended.
+    Expired,
+    /// Whoever answered says it ended.
+    Refused,
+    Strange,
+}
+impl From<Silence> for Trouble {
+    fn from(s: Silence) -> Self {
+        match s {
+            Silence::Down => Trouble::Down,
+            Silence::Stranger => Trouble::Stranger,
+        }
+    }
+}
+
+async fn page(line: &mut Line, path: &str) -> Result<Value, Silence> {
+    let a = line.call(Method::GET, path, &[("accept", "application/json")], String::new(), Duration::from_secs(5)).await?;
+    a.json().filter(|_| a.status == 200).ok_or(Silence::Down)
+}
+async fn discover(o: &Origin, owner: Owner) -> Result<Doors, Silence> {
+    let mut line = Line::new(o, owner);
+    let r = page(&mut line, "/.well-known/oauth-protected-resource").await?;
+    if r["resource_name"] != "T3 Code" {
+        return Err(Silence::Down);
+    }
+    let s = page(&mut line, "/.well-known/oauth-authorization-server").await?;
+    doors(o, &r, &s).ok_or(Silence::Down)
+}
+fn doors(o: &Origin, r: &Value, s: &Value) -> Option<Doors> {
+    let door = |v: &Value| v.as_str().and_then(|u| o.path_of(u)).map(String::from);
+    let s256 = s["code_challenge_methods_supported"].as_array()?.iter().any(|m| m == "S256");
+    if !s256 || s["issuer"].as_str() != Some(o.to_string().as_str()) {
+        return None;
+    }
+    Some(Doors {
+        origin: o.clone(),
+        mcp: door(&r["resource"])?,
+        authorize: door(&s["authorization_endpoint"]).filter(|p| !p.contains('?'))?,
+        token: door(&s["token_endpoint"])?,
+        register: door(&s["registration_endpoint"])?,
+        revoke: door(&s["revocation_endpoint"])?,
+    })
+}
+/// `t3 <folder>` starts a server, so the subcommand is only called once the help says it exists.
+async fn ask_cli(program: &Path) -> Option<Origin> {
+    let run = async |args: &[&str]| {
+        let mut c = tokio::process::Command::new(program);
+        c.args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+        let o = tokio::time::timeout(Duration::from_secs(5), c.output()).await.ok()?.ok()?;
+        o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    run(&["--help"]).await?.lines().find(|l| l.split_whitespace().next() == Some("mcp"))?;
+    let v: Value = serde_json::from_str(&run(&["mcp", "url", "--json"]).await?).ok()?;
+    Origin::parse(v["url"].as_str()?)
+}
+async fn revoke(o: &Origin, owner: Owner, path: &str, token: &str) -> bool {
+    let f = util::form(&[("token", token), ("token_type_hint", "access_token")]);
+    let a = Line::new(o, owner).call(Method::POST, path, &[("content-type", "application/x-www-form-urlencoded")], f, Duration::from_secs(5)).await;
+    a.is_ok_and(|a| a.status == 200)
+}
+
+impl T3 {
+    pub fn new(config: Config, store: Arc<Store>, demo: Arc<Demo>) -> Res<Self> {
+        let saved = config.token.as_ref().and_then(|p| read_saved(p));
+        let origin = saved.as_ref().and_then(|s| Origin::parse(&s.origin));
+        match saved {
+            // Nothing is known until the first answer, so nobody moves yet.
+            Some(_) => store.mirror_away(Source::T3)?,
+            None => store.purge(Source::T3)?,
+        }
+        let status = Status { state: if saved.is_some() { Link::Connecting } else { Link::NotFound }, origin: origin.as_ref().map(Origin::to_string), since: Some(util::now()), threads: 0, message: None };
+        Ok(Self { config, store, demo, inner: Mutex::new(Inner { status, origin, saved, turn: 0, pending: HashMap::new() }), wake: Notify::new() })
+    }
+    pub fn status(&self) -> Status {
+        lock(&self.inner).status.clone()
+    }
+    /// Changes the state and announces it when it is news.
+    fn set(&self, i: &mut Inner, state: Link, threads: usize, message: Option<&str>) {
+        let since = if i.status.state == state { i.status.since.clone() } else { Some(util::now()) };
+        let new = Status { state, origin: i.origin.as_ref().map(Origin::to_string), since, threads, message: message.map(String::from) };
+        if new != i.status {
+            i.status = new.clone();
+            let _ = self.store.announce("t3", json!({ "t3": new }));
+        }
+    }
+    fn drop_token(&self, i: &mut Inner) -> Option<Saved> {
+        i.turn += 1;
+        if let Some(Err(_)) = self.config.token.as_ref().map(|p| paths::remove(p)) {
+            eprintln!("could not delete the T3 Code token file in the data folder; delete it by hand");
+        }
+        i.saved.take()
+    }
+
+    pub async fn find(&self, asked: Option<&str>) -> Res<Status> {
+        if self.config.token.is_none() {
+            return fail(409, "example_only", "This is the example board. Run `boardlings` to connect T3 Code.");
+        }
+        let asked = match asked.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => Some(Origin::parse(s).ok_or(Fail(422, "bad_origin", "Use an address on this computer, such as http://localhost:3773.".into()))?),
+            None => None,
+        };
+        if lock(&self.inner).saved.is_some() {
+            return match asked {
+                Some(o) if lock(&self.inner).origin.as_ref() != Some(&o) => fail(409, "connected", "Disconnect the current T3 Code first."),
+                _ => {
+                    // The person says T3 Code is back: do not sit out the rest of the wait.
+                    if self.status().state == Link::Lost {
+                        self.wake.notify_one();
+                    }
+                    Ok(self.status())
+                }
+            };
+        }
+        self.look(asked, true).await;
+        Ok(self.status())
+    }
+    async fn look(&self, asked: Option<Origin>, thorough: bool) -> Option<Doors> {
+        let known = lock(&self.inner).origin.clone();
+        let mut found = match asked.as_ref().or(known.as_ref()) {
+            Some(o) => discover(o, self.config.owner).await,
+            None => Err(Silence::Down),
+        };
+        if found.is_err() && asked.is_none() {
+            found = match self.search(thorough).await {
+                // What was known has another owner now: that is the news, even when nobody else answers.
+                Err(_) if found.as_ref().is_err_and(|s| *s == Silence::Stranger) => Err(Silence::Stranger),
+                f => f,
+            };
+        }
+        let stranger = found.as_ref().is_err_and(|s| *s == Silence::Stranger);
+        let doors = found.ok();
+        let mut i = lock(&self.inner);
+        if i.saved.is_none() {
+            let waiting = i.status.state == Link::Connecting && !i.pending.is_empty();
+            match &doors {
+                Some(d) => {
+                    i.origin = Some(d.origin.clone());
+                    // The reason a sign-in failed stays on the screen until something else happens.
+                    let (state, said) = if waiting { (Link::Connecting, None) } else { (Link::Found, i.status.message.clone().filter(|_| i.status.state == Link::Found && !thorough)) };
+                    self.set(&mut i, state, 0, said.as_deref());
+                }
+                None => {
+                    i.origin = None;
+                    i.pending.clear();
+                    let said = if stranger {
+                        STRANGER
+                    } else if asked.is_some() {
+                        "No T3 Code answered at this address."
+                    } else {
+                        "T3 Code was not found on this computer. Open it and look again."
+                    };
+                    self.set(&mut i, Link::NotFound, 0, Some(said));
+                }
+            }
+        }
+        doors
+    }
+    /// Looks for a T3 Code nobody pointed at. Any program can take the usual port, so the word of the `t3` program comes first.
+    /// Starting that program is slow: the regular looks only do it once somebody answers at the usual port.
+    async fn search(&self, thorough: bool) -> Result<Doors, Silence> {
+        let mut usual = Err(Silence::Down);
+        for o in &self.config.candidates {
+            match discover(o, self.config.owner).await {
+                Ok(d) => {
+                    usual = Ok(d);
+                    break;
+                }
+                Err(Silence::Stranger) => usual = Err(Silence::Stranger),
+                Err(Silence::Down) => {}
+            }
+        }
+        if let Some(cli) = self.config.cli.as_ref().filter(|_| thorough || usual.is_ok()) {
+            match ask_cli(cli).await {
+                Some(o) if usual.as_ref().is_ok_and(|d| d.origin == o) => {}
+                Some(o) => usual = discover(&o, self.config.owner).await.or(usual),
+                None => {}
+            }
+        }
+        usual
+    }
+    /// Prepares a sign-in and returns the T3 Code page where the person approves it.
+    pub async fn connect(&self) -> Res<String> {
+        if self.config.token.is_none() {
+            return fail(409, "example_only", "This is the example board. Run `boardlings` to connect T3 Code.");
+        }
+        if lock(&self.inner).saved.is_some() {
+            return fail(409, "connected", "T3 Code is already connected.");
+        }
+        let Some(doors) = self.look(None, true).await else { return fail(503, "not_found", "T3 Code was not found on this computer. Open it and look again.") };
+        let back = self.redirect();
+        let body = json!({ "client_name": "Boardlings", "redirect_uris": [back], "token_endpoint_auth_method": "none", "grant_types": ["authorization_code"], "response_types": ["code"], "scope": SCOPE });
+        let a = Line::new(&doors.origin, self.config.owner).call(Method::POST, &doors.register, &[("content-type", "application/json")], body.to_string(), ANSWER).await;
+        let client = a.ok().filter(|a| a.status == 201 || a.status == 200).and_then(|a| a.json()).and_then(|v| v["client_id"].as_str().map(String::from));
+        let Some(client) = client else { return fail(503, "t3_refused", "T3 Code did not accept the connection request. Try again.") };
+        let (state, verifier) = (util::random(32), util::random(48));
+        let url = format!(
+            "{}{}?{}",
+            doors.origin,
+            doors.authorize,
+            util::form(&[
+                ("response_type", "code"),
+                ("client_id", &client),
+                ("redirect_uri", &back),
+                ("code_challenge", &util::sha_b64(&verifier)),
+                ("code_challenge_method", "S256"),
+                ("state", &state),
+                ("scope", SCOPE),
+                ("resource", &format!("{}{}", doors.origin, doors.mcp)),
+            ])
+        );
+        let mut i = lock(&self.inner);
+        if i.saved.is_some() {
+            return fail(409, "connected", "T3 Code is already connected.");
+        }
+        i.pending.retain(|_, p| p.until > Instant::now());
+        if i.pending.len() >= PENDING {
+            return fail(429, "too_many", "Too many sign-ins are waiting. Finish one or wait ten minutes.");
+        }
+        i.pending.insert(state, Pending { doors, client, verifier, until: Instant::now() + APPROVAL });
+        self.set(&mut i, Link::Connecting, 0, None);
+        Ok(url)
+    }
+    fn redirect(&self) -> String {
+        format!("http://127.0.0.1:{}/t3/callback", self.config.port)
+    }
+    /// Is this the return of a sign-in that started here? Does not use it up.
+    pub fn expects(&self, state: &str) -> bool {
+        lock(&self.inner).pending.get(state).is_some_and(|p| p.until > Instant::now())
+    }
+    /// Finishes a sign-in. The message is ours, never text that came in the address.
+    pub async fn callback(&self, q: &HashMap<String, String>) -> Result<(), String> {
+        let get = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
+        // Taken out first: a state works once, whatever happens next.
+        let p = lock(&self.inner).pending.remove(get("state")).filter(|p| p.until > Instant::now());
+        let Some(p) = p else { return Err("This sign-in link is not valid any more. Start again from the board.".into()) };
+        let refuse = |m: &str| {
+            let mut i = lock(&self.inner);
+            if i.saved.is_none() {
+                self.set(&mut i, Link::Found, 0, Some(m));
+            }
+            Err(m.to_string())
+        };
+        if q.contains_key("iss") && get("iss") != p.doors.origin.to_string() {
+            return refuse("The answer did not come from the T3 Code you connected. Try again.");
+        }
+        if get("error") == "access_denied" {
+            return refuse("The connection was not approved in T3 Code.");
+        }
+        if get("code").is_empty() {
+            return refuse("T3 Code did not finish the sign-in. Try again.");
+        }
+        let f = util::form(&[
+            ("grant_type", "authorization_code"),
+            ("code", get("code")),
+            ("redirect_uri", &self.redirect()),
+            ("client_id", &p.client),
+            ("code_verifier", &p.verifier),
+            ("resource", &format!("{}{}", p.doors.origin, p.doors.mcp)),
+        ]);
+        // The code and the verifier are as good as the token, so whoever gets them is checked too.
+        let a = Line::new(&p.doors.origin, self.config.owner).call(Method::POST, &p.doors.token, &[("content-type", "application/x-www-form-urlencoded")], f, ANSWER).await;
+        if a.as_ref().is_err_and(|s| *s == Silence::Stranger) {
+            return refuse(STRANGER);
+        }
+        let Some(v) = a.ok().filter(|a| a.status == 200).and_then(|a| a.json()) else { return refuse("T3 Code did not finish the sign-in. Try again.") };
+        let token = v["access_token"].as_str().unwrap_or("");
+        if token.is_empty() || token.len() > 8192 || !token.bytes().all(|b| b.is_ascii_graphic()) || !v["token_type"].as_str().unwrap_or("").eq_ignore_ascii_case("bearer") {
+            return refuse("T3 Code did not finish the sign-in. Try again.");
+        }
+        let give_back = |why: &'static str| {
+            let (doors, token, owner) = (p.doors.clone(), token.to_string(), self.config.owner);
+            async move {
+                let done = revoke(&doors.origin, owner, &doors.revoke, &token).await;
+                format!("{why} {}", if done { "Boardlings gave the access back." } else { REVOKE_THERE })
+            }
+        };
+        let scopes: HashSet<&str> = v["scope"].as_str().unwrap_or("").split_whitespace().collect();
+        if scopes != HashSet::from([SCOPE]) {
+            let m = give_back("Boardlings only accepts Read only access. Connect again and choose Read only.").await;
+            return refuse(&m);
+        }
+        let expires = util::now_s() + v["expires_in"].as_f64().filter(|s| *s > 0.0).map_or(30 * 86400, |s| s.min(366.0 * 86400.0) as i64);
+        let saved = Saved { origin: p.doors.origin.to_string(), mcp: p.doors.mcp.clone(), revoke: p.doors.revoke.clone(), token: token.into(), expires };
+        let kept = {
+            let mut i = lock(&self.inner);
+            let free = i.saved.is_none();
+            let wrote = free && self.config.token.as_ref().is_some_and(|f| serde_json::to_string(&saved).is_ok_and(|s| paths::write_private(f, &s).is_ok()));
+            if wrote {
+                i.turn += 1;
+                i.origin = Some(p.doors.origin.clone());
+                i.saved = Some(saved);
+                i.pending.clear();
+                self.set(&mut i, Link::Connecting, 0, None);
+            }
+            wrote
+        };
+        if !kept {
+            let m = give_back("Boardlings could not keep this connection.").await;
+            return refuse(&m);
+        }
+        // Real work replaces the example.
+        if self.demo.set(false).is_err() {
+            eprintln!("could not turn the example off");
+        }
+        self.wake.notify_one();
+        Ok(())
+    }
+    /// Forgets everything here first, then asks T3 Code to forget too. `false`: it has to be revoked there.
+    pub async fn disconnect(&self) -> Res<bool> {
+        let (saved, origin, purged) = {
+            let mut i = lock(&self.inner);
+            i.pending.clear();
+            let s = self.drop_token(&mut i);
+            // A database in trouble must not stop the token from being revoked: this is the last copy of it.
+            (s, i.origin.clone(), self.store.purge(Source::T3))
+        };
+        let revoked = match (&saved, &origin) {
+            (Some(s), Some(o)) => revoke(o, self.config.owner, &s.revoke, &s.token).await,
+            // There was nothing to revoke.
+            _ => saved.is_none(),
+        };
+        let mut i = lock(&self.inner);
+        if i.saved.is_none() {
+            let state = if i.origin.is_some() { Link::Found } else { Link::NotFound };
+            self.set(&mut i, state, 0, (!revoked).then_some("T3 Code could not be reached. Revoke Boardlings there, under Settings, Sharing & access."));
+        }
+        drop(i);
+        purged.map(|()| revoked)
+    }
+
+    /// Keeps the board in step with T3 Code for as long as the program runs.
+    pub async fn run(self: Arc<Self>) {
+        let (mut reader, mut fails, mut first, mut last) = (None::<Reader>, 0u32, true, 0u64);
+        loop {
+            let (saved, origin, turn) = {
+                let mut i = lock(&self.inner);
+                // `boardlings disconnect` in a terminal deletes the file under a running board.
+                if i.saved.is_some() && !self.config.token.as_ref().is_some_and(|p| p.exists()) {
+                    self.drop_token(&mut i);
+                    let _ = self.store.purge(Source::T3);
+                    self.set(&mut i, Link::Found, 0, None);
+                }
+                (i.saved.clone(), i.origin.clone(), i.turn)
+            };
+            if turn != last {
+                (reader, fails, last) = (None, 0, turn);
+            }
+            let (Some(s), Some(o)) = (saved, origin) else {
+                let look = self.config.token.is_some() && {
+                    let mut i = lock(&self.inner);
+                    let had = !i.pending.is_empty();
+                    i.pending.retain(|_, p| p.until > Instant::now());
+                    if had && i.pending.is_empty() {
+                        self.set(&mut i, Link::Found, 0, Some("The approval took more than ten minutes. Try again."));
+                    }
+                    !matches!(i.status.state, Link::Connecting | Link::Expired)
+                };
+                if look {
+                    self.look(None, first).await;
+                }
+                first = false;
+                self.nap(LOOK_AGAIN).await;
+                continue;
+            };
+            let began = Instant::now();
+            let reader = reader.get_or_insert_with(|| Reader::new(&o, self.config.owner));
+            let got = if util::now_s() >= s.expires { Err(Trouble::Expired) } else { reader.read(&s).await };
+            let took = began.elapsed();
+            // This is about to delete the only copy of a token that may still be good: a 401 proves nothing. Give it back first.
+            let left = got == Err(Trouble::Refused) && !revoke(&o, self.config.owner, &s.revoke, &s.token).await;
+            if let Some(rest) = self.take(got, turn, took, &reader.projects, &mut fails, left) {
+                self.nap(rest).await;
+            }
+        }
+    }
+    /// Puts an answer on the board and says how long to rest. `None`: look at the connection again right away.
+    /// `left`: T3 Code may still hold an access we are about to forget.
+    fn take(&self, got: Result<Vec<Value>, Trouble>, turn: u64, took: Duration, projects: &HashMap<String, String>, fails: &mut u32, left: bool) -> Option<Duration> {
+        let mut i = lock(&self.inner);
+        if i.turn != turn || !self.config.token.as_ref().is_some_and(|p| p.exists()) {
+            return None;
+        }
+        let rest = match got {
+            Ok(rows) => {
+                *fails = 0;
+                let cards = to_cards(&rows, projects, util::now_s());
+                let n = cards.len();
+                if let Err(e) = self.store.mirror(Source::T3, cards) {
+                    eprintln!("could not store the T3 Code conversations: {}", e.1);
+                }
+                self.set(&mut i, Link::Connected, n, None);
+                // A large T3 Code is read less often, so reading never takes more than a tenth of the time.
+                self.config.every.max(took * 10).min(SLOWEST)
+            }
+            Err(Trouble::Expired | Trouble::Refused) => {
+                self.drop_token(&mut i);
+                let _ = self.store.purge(Source::T3);
+                let said = "T3 Code ended this connection. Connect again to keep watching.";
+                let there = format!("{said} If Boardlings is still listed in T3 Code, revoke it there, under Settings, Sharing & access.");
+                self.set(&mut i, Link::Expired, 0, Some(if left { &there } else { said }));
+                return None;
+            }
+            Err(t) => {
+                // One silence may be a hiccup. A stranger is not.
+                *fails = if t == Trouble::Stranger { (*fails).max(1) } else { *fails } + 1;
+                if *fails >= 2 {
+                    let _ = self.store.mirror_away(Source::T3);
+                    let n = i.status.threads;
+                    let said = match t {
+                        Trouble::Down => "T3 Code is not answering. Boardlings keeps trying.",
+                        Trouble::Stranger => STRANGER,
+                        _ => "T3 Code answered in a way Boardlings does not understand. One of them may need an update.",
+                    };
+                    self.set(&mut i, Link::Lost, n, Some(said));
+                }
+                (self.config.every * 2u32.pow((*fails).min(6))).min(SLOWEST)
+            }
+        };
+        Some(rest)
+    }
+    /// Sleeps, but wakes up for a new connection.
+    async fn nap(&self, d: Duration) {
+        let _ = tokio::time::timeout(d, self.wake.notified()).await;
+    }
+}
+fn read_saved(p: &Path) -> Option<Saved> {
+    let s: Saved = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?;
+    let door = |d: &str| d.starts_with('/') && d.bytes().all(|b| b.is_ascii_graphic());
+    let ok = Origin::parse(&s.origin).is_some() && door(&s.mcp) && door(&s.revoke) && !s.token.is_empty() && s.token.bytes().all(|b| b.is_ascii_graphic());
+    ok.then_some(s)
+}
+/// `boardlings status` and `boardlings disconnect`, with or without a board running.
+pub fn stored(p: &Path) -> Option<(String, i64)> {
+    read_saved(p).map(|s| (s.origin, s.expires))
+}
+/// Deletes the token and revokes it. `None`: there was no connection.
+pub async fn disconnect_file(p: &Path) -> std::io::Result<Option<bool>> {
+    let saved = read_saved(p);
+    paths::remove(p)?;
+    let Some(s) = saved else { return Ok(None) };
+    let Some(o) = Origin::parse(&s.origin) else { return Ok(Some(false)) };
+    Ok(Some(revoke(&o, client::owner, &s.revoke, &s.token).await))
+}
+
+/// The MCP conversation with T3 Code.
+struct Reader {
+    line: Line,
+    session: Option<String>,
+    ready: bool,
+    /// An older T3 Code refused our filters: ask for the bare list.
+    plain: bool,
+    projects: HashMap<String, String>,
+    asked_projects: Option<Instant>,
+}
+impl Reader {
+    fn new(o: &Origin, owner: Owner) -> Self {
+        Self { line: Line::new(o, owner), session: None, ready: false, plain: false, projects: HashMap::new(), asked_projects: None }
+    }
+    async fn post(&mut self, s: &Saved, body: Value) -> Result<Answer, Trouble> {
+        let auth = format!("Bearer {}", s.token);
+        let mut h = vec![("authorization", auth.as_str()), ("content-type", "application/json"), ("accept", "application/json, text/event-stream")];
+        if self.ready {
+            h.push(("mcp-protocol-version", "2025-06-18"));
+        }
+        if let Some(id) = &self.session {
+            h.push(("mcp-session-id", id));
+        }
+        let a = self.line.call(Method::POST, &s.mcp, &h, body.to_string(), ANSWER).await?;
+        match a.status {
+            401 => Err(Trouble::Refused),
+            500.. => Err(Trouble::Down),
+            _ => Ok(a),
+        }
+    }
+    async fn begin(&mut self, s: &Saved) -> Result<(), Trouble> {
+        (self.session, self.ready) = (None, false);
+        let me = json!({ "name": "boardlings", "version": env!("CARGO_PKG_VERSION") });
+        let a = self.post(s, json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": me } })).await?;
+        if !message(&a, 0).is_some_and(|m| m["result"].is_object()) {
+            return Err(Trouble::Strange);
+        }
+        (self.session, self.ready) = (a.session.filter(|s| s.len() <= 256), true);
+        self.post(s, json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await.map(|_| ())
+    }
+    /// Calls a tool, opening the session again once when T3 Code forgot it. `Ok(None)`: the arguments were refused.
+    async fn tool(&mut self, s: &Saved, name: &str, args: &Value) -> Result<Option<Value>, Trouble> {
+        for fresh in [false, true] {
+            if fresh || !self.ready {
+                self.begin(s).await?;
+            }
+            let a = self.post(s, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } })).await?;
+            if [400, 404].contains(&a.status) && !fresh {
+                continue;
+            }
+            let m = message(&a, 1).ok_or(Trouble::Strange)?;
+            if m["error"]["code"] == -32602 {
+                return Ok(None);
+            }
+            let r = &m["result"];
+            if !r.is_object() || r["isError"] == true {
+                return Err(Trouble::Strange);
+            }
+            if r["structuredContent"].is_object() {
+                return Ok(Some(r["structuredContent"].clone()));
+            }
+            let text = r["content"].as_array().into_iter().flatten().find_map(|c| c["text"].as_str());
+            return text.and_then(|t| serde_json::from_str(t).ok()).map(Some).ok_or(Trouble::Strange);
+        }
+        Err(Trouble::Strange)
+    }
+    /// Every page of a list, by cursor.
+    async fn list(&mut self, s: &Saved, tool: &str, field: &str, args: Value) -> Result<Option<Vec<Value>>, Trouble> {
+        let (mut all, mut cursor, mut pages) = (vec![], Value::Null, 0);
+        while pages < PAGES {
+            pages += 1;
+            let mut a = args.clone();
+            if !cursor.is_null() {
+                a["cursor"] = cursor.clone();
+            }
+            let Some(mut page) = self.tool(s, tool, &a).await? else { return Ok(None) };
+            let Some(rows) = page.get_mut(field).and_then(Value::as_array_mut) else { return Err(Trouble::Strange) };
+            let empty = rows.is_empty();
+            all.append(rows);
+            let next = page["nextCursor"].take();
+            if empty || next.is_null() || next == cursor {
+                break;
+            }
+            cursor = next;
+        }
+        // The list is newest first. What changed while the later pages were read jumped to the top, out of our sight.
+        if pages > 1 {
+            if let Some(Value::Array(mut top)) = self.tool(s, tool, &args).await?.map(|mut p| p[field].take()) {
+                top.append(&mut all);
+                all = top;
+            }
+        }
+        Ok(Some(all))
+    }
+    async fn read(&mut self, s: &Saved) -> Result<Vec<Value>, Trouble> {
+        let mut rows = None;
+        if !self.plain {
+            rows = self.list(s, "t3_thread_list", "threads", json!({ "allProjects": true, "includeSubagents": true, "limit": 100 })).await?;
+            self.plain = rows.is_none();
+        }
+        let rows = match rows {
+            Some(r) => r,
+            None => self.list(s, "t3_thread_list", "threads", json!({ "allProjects": true })).await?.ok_or(Trouble::Strange)?,
+        };
+        let new = rows.iter().filter_map(|r| r["projectId"].as_str()).any(|p| !self.projects.contains_key(p));
+        if new && self.asked_projects.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+            self.asked_projects = Some(Instant::now());
+            // Names are a nicety: the board works without them.
+            if let Ok(Some(l)) = self.list(s, "t3_project_list", "projects", json!({})).await {
+                let name = |p: &Value| Some((first(p, &["id", "projectId"])?, first(p, &["title", "name"])?));
+                self.projects = l.iter().filter_map(name).collect();
+            }
+        }
+        Ok(rows)
+    }
+}
+fn first(v: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|k| v[*k].as_str()).map(str::trim).filter(|s| !s.is_empty()).map(String::from)
+}
+/// The JSON-RPC message with this id, from a plain answer or from an event stream.
+fn message(a: &Answer, id: i64) -> Option<Value> {
+    if !a.event_stream {
+        return a.json().filter(|m| m["id"] == id);
+    }
+    String::from_utf8_lossy(&a.body).replace("\r\n", "\n").split("\n\n").filter_map(|e| serde_json::from_str::<Value>(&e.lines().filter_map(|l| l.strip_prefix("data:")).collect::<Vec<_>>().join("\n")).ok()).find(|m| m["id"] == id)
+}
+
+fn is_live(status: &str) -> bool {
+    ["queued", "preparing", "starting", "running", "waiting"].contains(&status)
+}
+fn plural(n: usize, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+fn known_name(kind: &str) -> String {
+    match kind {
+        "codex" => "Codex".into(),
+        "claude" | "claudeAgent" => "Claude".into(),
+        "cursor" => "Cursor".into(),
+        "opencode" => "OpenCode".into(),
+        "" => "Agent".into(),
+        k => clip(k, 60),
+    }
+}
+/// Turns conversations into cards. Reads field by field: a missing or unknown one never breaks the rest.
+pub fn to_cards(rows: &[Value], projects: &HashMap<String, String>, now: i64) -> Vec<Card> {
+    let mut by_id: HashMap<&str, &Value> = HashMap::new();
+    let mut order = vec![];
+    // Pages can shift while they are read, so the same conversation may come twice: the first is the newest.
+    for r in rows {
+        if let Some(id) = r["threadId"].as_str().filter(|s| !s.is_empty()) {
+            by_id.entry(id).or_insert_with(|| {
+                order.push(id);
+                r
+            });
+        }
+    }
+    let status = |r: &Value| r["status"].as_str().unwrap_or("").to_string();
+    fn parent_of<'a>(r: &'a Value, listed: &HashMap<&str, &Value>) -> Option<&'a str> {
+        let helps = r["relationshipToParent"].as_str().unwrap_or("subagent") == "subagent";
+        r["parentThreadId"].as_str().filter(|p| helps && listed.contains_key(p))
+    }
+    let parent = |r| parent_of(r, &by_id);
+    let mut helpers: HashMap<&str, usize> = HashMap::new();
+    let mut cards = vec![];
+    for id in &order {
+        let mut top = *id;
+        for _ in 0..20 {
+            match parent(by_id[top]) {
+                Some(p) => top = by_id.get_key_value(p).map_or(top, |x| *x.0),
+                None => break,
+            }
+        }
+        if top != *id && is_live(&status(by_id[id])) {
+            *helpers.entry(top).or_default() += 1;
+        }
+    }
+    for id in order {
+        let r = by_id[id];
+        if parent(r).is_some() || r["archived"] == true || r["archivedAt"].is_string() {
+            continue;
+        }
+        let (st, settled) = (status(r), r["settled"] == true || r["settledAt"].is_string());
+        let help = helpers.get(id).copied().unwrap_or(0);
+        let tasks = r["pendingBackgroundTasks"].as_array().map_or(0, Vec::len);
+        let date = |k: &str| r[k].as_str().filter(|d| util::seconds_of(d).is_some()).map(String::from);
+        let ended = if settled { date("settledAt").or_else(|| date("updatedAt")) } else { date("updatedAt") };
+        let recent = ended.as_deref().and_then(util::seconds_of).is_some_and(|s| now - s < RECENT_S);
+        let on_wait = || {
+            if tasks > 0 {
+                format!("Waiting on {}", plural(tasks, "background task"))
+            } else if help > 0 {
+                format!("Waiting on {}", plural(help, "subagent"))
+            } else {
+                "Waiting".into()
+            }
+        };
+        let (column, reason, doing) = match st.as_str() {
+            _ if r["waitingForInput"] == true => (Column::You, Some(Reason::Input), Some((Doing::Waiting, "Needs your answer".into()))),
+            "failed" if !settled => (Column::You, Some(Reason::Failed), Some((Doing::Waiting, "The last run failed".into()))),
+            "running" if help > 0 => (Column::Working, None, Some((Doing::Working, format!("Working with {}", plural(help, "subagent"))))),
+            "running" => (Column::Working, None, Some((Doing::Working, "Working".into()))),
+            "queued" | "preparing" | "starting" => (Column::Working, None, Some((Doing::Working, "Starting".into()))),
+            "waiting" => (Column::Waiting, Some(Reason::Background), Some((Doing::Waiting, on_wait()))),
+            _ if help > 0 && !settled => (Column::Waiting, Some(Reason::Background), Some((Doing::Waiting, on_wait()))),
+            _ if (settled || st == "completed") && recent => (Column::Done, None, None),
+            _ => continue,
+        };
+        // Ids go in addresses: anything unusual is replaced by its digest.
+        let plain = id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
+        let card_id = format!("t3-{}", if plain { id.to_string() } else { util::sha(id)[..32].to_string() });
+        let title = first(r, &["title"]).map_or("Untitled".into(), |t| clip(&t, crate::store::TITLE));
+        let mut c = Card::new(card_id.clone(), Source::T3, title, column);
+        c.project = r["projectId"].as_str().and_then(|p| projects.get(p)).map(|n| clip(n, 80));
+        c.link = r["link"].as_str().and_then(util::web_link);
+        c.reason = reason;
+        c.updated_at = date("updatedAt").unwrap_or_else(util::now);
+        c.created_at = date("createdAt").unwrap_or_else(|| c.updated_at.clone());
+        c.done_at = ended.filter(|_| column == Column::Done);
+        for p in r["pullRequests"].as_array().into_iter().flatten().chain([&r["linkedPullRequest"]]) {
+            let Some(url) = p["url"].as_str().and_then(util::web_link) else { continue };
+            if c.pulls.len() < 10 && !c.pulls.iter().any(|x| x.url == url) {
+                c.pulls.push(Pull { url, state: p["state"].as_str().filter(|s| ["open", "merged", "closed"].contains(s)).map(String::from) });
+            }
+        }
+        c.agent = doing.map(|(state, step)| {
+            let kind = first(r, &["providerInstanceId"]).map_or(String::new(), |k| clip(&k, 60));
+            Worker { id: card_id, name: known_name(&kind), kind, model: first(r, &["model"]).map(|m| clip(&m, 80)), state, step }
+        });
+        cards.push(c);
+    }
+    cards
+}

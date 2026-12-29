@@ -1,0 +1,252 @@
+/* Boardlings characters, their ambient motion, and the few rules the
+   choreography and the theme change need. Everything is prefixed with bl-. */
+
+/* ---------- material ---------- */
+
+.bl {
+  --bl-wood: #e7c79a;
+  --bl-paint: #d8472a;
+  --bl-eye: #241b13;
+  position: relative;
+  display: inline-block;
+  line-height: 0;
+  vertical-align: middle;
+  flex: none;
+  transform-origin: 50% 88.5%; /* the middle of the base: pieces rock, they do not bend */
+}
+
+.bl-art {
+  display: block;
+  overflow: visible;
+}
+
+/* wood: maple, birch, beech, cherry, oak · lacquer: one colour per piece */
+.bl-k-peg     { --bl-wood: #e7c79a; --bl-paint: #d8472a; }
+.bl-k-pawn    { --bl-wood: #eedcbb; --bl-paint: #2e5fcb; }
+.bl-k-spool   { --bl-wood: #ddb685; --bl-paint: #e0a526; }
+.bl-k-bell    { --bl-wood: #ce9668; --bl-paint: #1e8a83; }
+.bl-k-skittle { --bl-wood: #e7c79a; --bl-paint: #d4558a; }
+.bl-k-stack   { --bl-wood: #d3ab73; --bl-paint: #7b50a6; }
+.bl-k-bead    { --bl-wood: #eedcbb; --bl-paint: #5f8d3b; }
+.bl-k-cone    { --bl-wood: #ddb685; --bl-paint: #586a7e; }
+.bl-k-barrel  { --bl-wood: #d3ab73; --bl-paint: #ec8528; }
+.bl-k-goblet  { --bl-wood: #e7c79a; --bl-paint: #56a6dd; }
+.bl-k-finial  { --bl-wood: #ce9668; --bl-paint: #f2eadb; }
+
+.bl-wood { fill: var(--bl-wood); }
+.bl-paint { fill: var(--bl-paint); }
+.bl-grain { fill: none; stroke: #7a5228; stroke-opacity: 0.13; stroke-width: 0.7; }
+.bl-gloss { fill: none; stroke: #fff; stroke-opacity: 0.36; stroke-width: 2.4; stroke-linecap: round; }
+.bl-groove { fill: none; stroke: #3a2614; stroke-opacity: 0.4; stroke-width: 0.9; }
+.bl-groove-lit { fill: none; stroke: #fff; stroke-opacity: 0.3; stroke-width: 0.8; }
+.bl-edge { fill: none; stroke: #3a2614; stroke-opacity: 0.44; stroke-width: 1; stroke-linejoin: round; }
+.bl-shadow { fill: #000; fill-opacity: 0.16; transform-box: fill-box; transform-origin: center; }
+.bl-small .bl-edge { stroke-width: 2.6; stroke-opacity: 0.5; }
+
+/* ---------- gaze ---------- */
+
+.bl-eye-open { fill: var(--bl-eye); transform-box: fill-box; transform-origin: center; }
+.bl-glint { fill: #fff; fill-opacity: 0.85; }
+.bl-lid { display: none; fill: none; stroke: var(--bl-eye); stroke-width: 1.9; stroke-linecap: round; }
+.bl-small .bl-lid { stroke-width: 3; }
+
+.bl-eye-open,
+.bl-glint { animation: bl-blink 5.6s var(--bl-phase, 0s) infinite; }
+.bl-eyes { animation: bl-glance 11s var(--bl-phase, 0s) ease-in-out infinite; }
+
+.bl[data-state="working"] .bl-eyes { animation: none; transform: translate(1.5px, 1.3px); }
+.bl[data-state="waiting"] .bl-eyes { animation: none; transform: translate(0, -1.4px); }
+.bl[data-state="away"] .bl-eyes { animation: none; }
+.bl[data-look="left"] .bl-eyes { animation: none; transform: translate(-1.8px, 0.4px); }
+.bl[data-look="right"] .bl-eyes { animation: none; transform: translate(1.8px, 0.4px); }
+
+.bl[data-state="away"] .bl-eye-open,
+.bl[data-state="away"] .bl-glint,
+.bl[data-react] .bl-eye-open,
+.bl[data-react] .bl-glint { display: none; }
+.bl[data-state="away"] .bl-eye-shut { display: inline; }
+.bl[data-react="happy"] .bl-eye-shut,
+.bl[data-react="sad"] .bl-eye-shut { display: none; }
+.bl[data-react="happy"] .bl-eye-joy { display: inline; }
+.bl[data-react="sad"] .bl-eye-low { display: inline; }
+
+/* ---------- posture: the state is read from the pose, never from colour alone ---------- */
+
+.bl-rig,
+.bl-hop { transform-origin: 48px 85px; }
+
+/* working: rocks on its base while a bead circles it */
+.bl[data-state="working"] .bl-rig { animation: bl-rock 1.15s ease-in-out infinite alternate; }
+
+.bl-orbit { display: none; }
+.bl[data-state="working"] .bl-orbit { display: inline; }
+.bl-orbit-bead { fill: var(--bl-paint); stroke: #3a2614; stroke-opacity: 0.55; stroke-width: 0.9; }
+.bl-small .bl-orbit-bead { stroke-width: 2; }
+.bl-orbit-back { opacity: 0; animation: bl-orbit-back 1.5s steps(1) infinite; }
+.bl-orbit-front { animation: bl-orbit-front 1.5s steps(1) infinite; }
+.bl-orbit-x { transform: translateX(var(--bl-reach)); animation: bl-orbit-x 0.75s ease-in-out infinite alternate; }
+.bl-orbit-bead { animation: bl-orbit-y 0.75s -0.375s ease-in-out infinite alternate; }
+
+/* waiting: tipped on the edge of its base, looking up at a ring that calls for you */
+.bl[data-state="waiting"] .bl-rig {
+  transform-origin: calc(48px - var(--bl-half)) 85px;
+  transform: rotate(-7deg);
+  animation: bl-knock 4.4s var(--bl-phase, 0s) infinite;
+}
+.bl-ping { display: none; }
+.bl[data-state="waiting"] .bl-ping { display: inline; }
+.bl-ping-ring,
+.bl-ping-wave { fill: none; stroke: currentColor; stroke-width: 1.8; transform-box: fill-box; transform-origin: center; }
+.bl-small .bl-ping-ring,
+.bl-small .bl-ping-wave { stroke-width: 3.4; }
+.bl-ping-wave { opacity: 0; animation: bl-ping 2.2s ease-out infinite; }
+
+/* away: knocked over, asleep, colour drained */
+.bl[data-state="away"] .bl-rig {
+  transform: translate(calc(var(--bl-tall) / -2), calc(var(--bl-half) * -1)) rotate(90deg);
+}
+.bl[data-state="away"] .bl-body { filter: saturate(0.32); opacity: 0.72; }
+.bl[data-state="away"] .bl-shadow { transform: scaleX(1.45); fill-opacity: 0.1; }
+
+/* ---------- reactions ---------- */
+
+.bl[data-react="happy"] .bl-hop { animation: bl-joy 0.78s cubic-bezier(0.3, 0, 0.4, 1); }
+.bl[data-react="sad"] .bl-hop { animation: bl-droop 1.9s ease-in-out; }
+
+@keyframes bl-blink {
+  0%, 93%, 100% { transform: scaleY(1); }
+  96% { transform: scaleY(0.08); }
+}
+@keyframes bl-glance {
+  0%, 38%, 100% { transform: translate(0, 0); }
+  42%, 56% { transform: translate(-1.7px, 0.3px); }
+  60%, 76% { transform: translate(1.7px, 0.3px); }
+  80% { transform: translate(0, 0); }
+}
+@keyframes bl-rock {
+  from { transform: rotate(-3.4deg); }
+  to { transform: rotate(3.4deg); }
+}
+@keyframes bl-orbit-x {
+  from { transform: translateX(calc(var(--bl-reach) * -1)); }
+  to { transform: translateX(var(--bl-reach)); }
+}
+@keyframes bl-orbit-y {
+  from { transform: translateY(-3.2px); }
+  to { transform: translateY(3.2px); }
+}
+@keyframes bl-orbit-front {
+  0% { opacity: 1; }
+  50% { opacity: 0; }
+}
+@keyframes bl-orbit-back {
+  0% { opacity: 0; }
+  50% { opacity: 1; }
+}
+@keyframes bl-knock {
+  0%, 58%, 100% { transform: rotate(-7deg); }
+  63% { transform: rotate(0deg); }
+  70% { transform: rotate(-5deg); }
+  75% { transform: rotate(0deg); }
+  88% { transform: rotate(-7deg); }
+}
+@keyframes bl-ping {
+  0% { opacity: 0.9; transform: scale(1); }
+  70%, 100% { opacity: 0; transform: scale(2.5); }
+}
+@keyframes bl-joy {
+  0% { transform: translateY(0) rotate(0deg); }
+  24% { transform: translateY(-15px) rotate(-6deg); }
+  46% { transform: translateY(0) rotate(0deg); }
+  62% { transform: translateY(-6px) rotate(5deg); }
+  78% { transform: translateY(0) rotate(0deg); }
+  88% { transform: rotate(-2.5deg); }
+  100% { transform: rotate(0deg); }
+}
+@keyframes bl-droop {
+  0%, 100% { transform: rotate(0deg); }
+  16%, 80% { transform: rotate(8deg) translateY(0.4px); }
+}
+
+/* ---------- the name ---------- */
+
+.bl-wordmark { display: block; overflow: visible; }
+.bl-word-stroke { fill: none; stroke: currentColor; stroke-width: 7; stroke-linecap: round; stroke-linejoin: round; }
+.bl-word-eye { fill: currentColor; }
+.bl-word-dot { fill: #d8472a; }
+
+/* ---------- choreography ---------- */
+
+/* A card with a piece keeps a lane on its leading side: the piece's square.
+   The lane is narrower than the piece's box, which is mostly air at the sides. */
+[data-bl-worker][data-bl-worker] {
+  position: relative;
+  padding-inline-start: calc(var(--bl-piece, 96px) * 0.7 + 20px);
+  min-block-size: calc(var(--bl-piece, 96px) + 16px);
+}
+.bl-seat {
+  position: absolute;
+  inset-block: 8px;
+  inset-inline-start: 8px;
+  inline-size: calc(var(--bl-piece, 96px) * 0.7);
+  border-radius: 10px;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+.bl-seat > .bl {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 50%;
+  margin: calc(var(--bl-piece, 96px) / -2) 0 0 calc(var(--bl-piece, 96px) / -2);
+  will-change: transform;
+}
+
+[data-bl-moving] { transition: none !important; will-change: transform; }
+[data-bl-held] { z-index: 40; box-shadow: 0 16px 34px rgb(0 0 0 / 0.24), 0 2px 6px rgb(0 0 0 / 0.14) !important; }
+.bl-slot { visibility: hidden; flex: none; }
+.bl[data-bl-busy] .bl-rig { animation: none; }
+.bl[data-bl-busy] .bl-orbit { display: none; }
+
+.bl-tok {
+  position: absolute;
+  inset-inline-start: 50%;
+  inset-block-end: 5%;
+  inline-size: 46%;
+  block-size: 11%;
+  margin-inline-start: -23%;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* The stamp a finished card gets, and the mark of a card that came back. */
+.bl-seal {
+  position: absolute;
+  inset-block-start: var(--bl-seal-top, 10px);
+  inset-inline-end: var(--bl-seal-end, 10px);
+  inline-size: var(--bl-seal-size, 30px);
+  block-size: var(--bl-seal-size, 30px);
+  pointer-events: none;
+}
+.bl-seal svg { display: block; inline-size: 100%; block-size: 100%; overflow: visible; }
+.bl-seal-line { fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.bl-seal-ink { fill: none; stroke: currentColor; stroke-width: 1.4; opacity: 0; }
+
+/* ---------- theme change ---------- */
+
+.bl-veil {
+  position: fixed;
+  inset: 0;
+  inline-size: 100vw;
+  block-size: 100vh;
+  z-index: 2147483000;
+  pointer-events: none;
+}
+
+/* ---------- less motion: poses stay, loops stop ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .bl *,
+  .bl { animation: none !important; }
+  .bl[data-state="waiting"] .bl-ping-wave { opacity: 0.45; transform: scale(1.8); }
+}

@@ -1,0 +1,436 @@
+use boardlings::{access::Access, client, client::Origin, demo::Demo, http, net, paths, shell, store::Fail, store::Source, store::Store, t3, util};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+const PORT: u16 = 4747;
+const HELP: &str = "Boardlings: a living board for your coding agents.
+Works with T3 Code. Not affiliated with or endorsed by T3 Code.
+
+  boardlings                    open the board
+  boardlings demo               open an example board; nothing is saved
+  boardlings status             what is running and what is connected
+  boardlings disconnect         disconnect T3 Code and delete its cards
+  boardlings key new <name>     create a key for an agent; --with-t3 lets it see the T3 Code cards
+  boardlings key list           list the keys
+  boardlings key revoke <name>  end a key
+  boardlings uninstall          delete the program; --purge also deletes your data
+
+Options for boardlings and boardlings demo:
+  --host <address>   also listen on this address; the board then asks for an access key
+  --public-url <url> the https:// address of a proxy in front of the board; the board then asks for an access key
+  --require-key      ask for an access key on this computer too; for computers that several people use
+  --port <number>    use this port (4747, or the next free one)
+  --no-open          do not open the browser
+  --new-access-key   replace the access key
+
+  --version, --help
+
+BOARDLINGS_DATA changes the data folder. BOARDLINGS_T3_ORIGIN changes where T3 Code is looked for.";
+
+type Out<T> = Result<T, String>;
+fn say(e: Fail) -> String {
+    e.2
+}
+fn io(what: &'static str) -> impl Fn(std::io::Error) -> String {
+    move |e| format!("{what}: {e}")
+}
+
+#[derive(Default, Debug, PartialEq)]
+struct Options {
+    host: Option<String>,
+    public: Option<String>,
+    port: Option<u16>,
+    no_open: bool,
+    require_key: bool,
+    new_key: bool,
+    purge: bool,
+    with_t3: bool,
+    words: Vec<String>,
+}
+fn read(args: impl Iterator<Item = String>) -> Out<Options> {
+    let mut o = Options::default();
+    let mut args = args;
+    while let Some(a) = args.next() {
+        let (name, mut inline) = match a.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n.to_string(), Some(v.to_string())),
+            _ => (a, None),
+        };
+        let mut value = |what: &str| inline.take().or_else(|| args.next()).filter(|v| !v.is_empty() && !v.starts_with("--")).ok_or(format!("{name} needs {what}."));
+        match name.as_str() {
+            "--host" => o.host = Some(value("an address")?),
+            "--public-url" => o.public = Some(http::public_host(&value("an address")?).ok_or("--public-url needs an address that starts with https:// and has no path, such as https://board.example.com.")?),
+            "--port" => o.port = Some(value("a number")?.parse().ok().filter(|p| *p > 0).ok_or("--port needs a number from 1 to 65535.")?),
+            "--no-open" => o.no_open = true,
+            "--require-key" => o.require_key = true,
+            "--new-access-key" => o.new_key = true,
+            "--purge" => o.purge = true,
+            "--with-t3" => o.with_t3 = true,
+            "--help" | "-h" => o.words = vec!["help".into()],
+            "--version" | "-V" => o.words = vec!["version".into()],
+            n if n.starts_with('-') => return Err(format!("Unknown option: {n}. See boardlings --help.")),
+            _ => o.words.push(name),
+        }
+        if inline.is_some() {
+            return Err("This option does not take a value. See boardlings --help.".into());
+        }
+    }
+    Ok(o)
+}
+
+#[tokio::main(worker_threads = 2)]
+async fn main() -> ExitCode {
+    let done = match read(std::env::args().skip(1)) {
+        Ok(o) => run(o).await,
+        Err(e) => Err(e),
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+async fn run(o: Options) -> Out<()> {
+    let words: Vec<&str> = o.words.iter().map(String::as_str).collect();
+    let serves = matches!(words.as_slice(), [] | ["demo"]);
+    if !serves && (o.host.is_some() || o.public.is_some() || o.port.is_some() || o.no_open || o.require_key || o.new_key) || (o.purge && words != ["uninstall"]) || (o.with_t3 && !matches!(words.as_slice(), ["key", "new", _])) {
+        return Err("This option does not go with this command. See boardlings --help.".into());
+    }
+    match words.as_slice() {
+        [] => serve(o, false).await,
+        ["demo"] => serve(o, true).await,
+        ["status"] => status(),
+        ["disconnect"] => disconnect().await,
+        ["key", "new", name] => {
+            let key = access()?.new_key(name, o.with_t3).map_err(say)?;
+            println!("{key}");
+            eprintln!("{}", if o.with_t3 { "This agent sees the whole board, with the T3 Code conversations." } else { "This agent does not see the T3 Code cards. To allow it, make a key with --with-t3." });
+            eprintln!("Keep this key now: it is not shown again.\nMCP address: <board address>/mcp, with the header Authorization: Bearer <key>");
+            Ok(())
+        }
+        ["key", "list"] => {
+            for k in access()?.keys().map_err(say)? {
+                println!("{}  created {}{}", k.name, k.created, if k.t3 { "  sees T3 Code" } else { "" });
+            }
+            Ok(())
+        }
+        ["key", "revoke", name] => {
+            if !access()?.revoke(name).map_err(say)? {
+                return Err(format!("There is no key named {name}."));
+            }
+            println!("The key {name} no longer works.");
+            Ok(())
+        }
+        ["uninstall"] => uninstall(o.purge).await,
+        ["help"] => {
+            println!("{HELP}");
+            Ok(())
+        }
+        ["version"] => {
+            println!("boardlings {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        _ => Err("Unknown command. See boardlings --help.".into()),
+    }
+}
+fn folder() -> Out<PathBuf> {
+    let d = paths::data_dir()?;
+    paths::prepare(&d).map_err(io("Could not prepare the data folder"))?;
+    Ok(d)
+}
+fn access() -> Out<Access> {
+    Access::open(Some(&folder()?.join(paths::DATABASE))).map_err(|e| format!("Could not open the database: {e}"))
+}
+
+fn status() -> Out<()> {
+    let d = paths::data_dir()?;
+    match paths::running(&d) {
+        Some(r) => println!("Board: running at {}", r.url),
+        None => println!("Board: not running"),
+    }
+    match t3::stored(&d.join(paths::TOKEN)) {
+        Some((origin, expires)) if expires > util::now_s() => println!("T3 Code: connected to {origin}, read only, until {}", &util::iso(expires)[..10]),
+        Some(_) => println!("T3 Code: the connection expired; connect again on the board"),
+        None => println!("T3 Code: not connected"),
+    }
+    // Looking must not create anything.
+    if d.join(paths::DATABASE).exists() {
+        let names: Vec<String> = access()?.keys().map_err(say)?.into_iter().map(|k| if k.t3 { format!("{} (sees T3 Code)", k.name) } else { k.name }).collect();
+        println!("Agent keys: {}", if names.is_empty() { "none".into() } else { names.join(", ") });
+    }
+    println!("Data: {}", d.display());
+    Ok(())
+}
+async fn disconnect() -> Out<()> {
+    let d = paths::data_dir()?;
+    let r = t3::disconnect_file(&d.join(paths::TOKEN)).await.map_err(io("Could not delete the token file"))?;
+    if d.join(paths::DATABASE).exists() {
+        // A running board notices that the file is gone and clears its screen by itself.
+        Store::open(Some(&d.join(paths::DATABASE))).map_err(|e| format!("Could not open the database: {e}"))?.purge(Source::T3).map_err(say)?;
+    }
+    println!(
+        "{}",
+        match r {
+            None => "T3 Code was not connected.",
+            Some(true) => "Disconnected. T3 Code revoked the access, and its cards were deleted.",
+            Some(false) => "Disconnected here, and the T3 Code cards were deleted. T3 Code did not answer: revoke Boardlings there, under Settings, Sharing & access.",
+        }
+    );
+    Ok(())
+}
+async fn uninstall(purge: bool) -> Out<()> {
+    let d = paths::data_dir()?;
+    if paths::running(&d).is_some() {
+        return Err("Boardlings is running. Stop it first, then uninstall.".into());
+    }
+    let exe = std::env::current_exe().map_err(io("Could not find the program file"))?;
+    if exe.file_stem().and_then(|s| s.to_str()) != Some("boardlings") {
+        return Err(format!("This program was renamed, so it will not delete itself: {}", exe.display()));
+    }
+    if purge && d.exists() {
+        if t3::disconnect_file(&d.join(paths::TOKEN)).await.map_err(io("Could not delete the token file"))? == Some(false) {
+            println!("T3 Code did not answer: revoke Boardlings there, under Settings, Sharing & access.");
+        }
+        for f in paths::FILES {
+            paths::remove(&d.join(f)).map_err(io("Could not delete your data"))?;
+        }
+        // Only when empty: anything else in there is not ours.
+        match std::fs::remove_dir(&d) {
+            Ok(()) => println!("Deleted your data: {}", d.display()),
+            Err(_) => println!("Deleted your data. The folder has other files, so it stays: {}", d.display()),
+        }
+    } else if d.exists() {
+        // The program is about to go, so it cannot be the one to do this later.
+        println!("Your data stays in {}. To delete it too, delete that folder.", d.display());
+    }
+    // Windows does not delete a running program, but it lets it be moved away.
+    #[cfg(windows)]
+    let gone = std::fs::rename(&exe, std::env::temp_dir().join(format!("boardlings-removed-{}.exe", util::new_id())));
+    #[cfg(not(windows))]
+    let gone = std::fs::remove_file(&exe);
+    match gone {
+        Ok(()) => println!("Deleted the program: {}", exe.display()),
+        Err(e) => return Err(format!("Could not delete the program ({e}). Delete it by hand: {}", exe.display())),
+    }
+    #[cfg(not(windows))]
+    clean_shell()?;
+    Ok(())
+}
+/// The installer put its folder in the PATH. The lines stay while there is still a program there.
+#[cfg(not(windows))]
+fn clean_shell() -> Out<()> {
+    let folder = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let Some(home) = folder("HOME").filter(|h| !h.join(".local/bin/boardlings").exists()) else { return Ok(()) };
+    let mut wrong = vec![];
+    for f in shell::files(&home, folder("ZDOTDIR"), folder("XDG_CONFIG_HOME")) {
+        match shell::clean(&f) {
+            Some(Ok(said)) => println!("{said}"),
+            Some(Err(e)) => wrong.push(e),
+            None => {}
+        }
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("\n"))
+    }
+}
+
+/// Every address to listen on for a port, or nothing if one of them is taken.
+fn listen(ips: &[IpAddr], port: u16) -> std::io::Result<Vec<tokio::net::TcpListener>> {
+    // macOS lets one program take 127.0.0.1 and another every address, on the same port. Then one answers for the other.
+    if std::net::TcpStream::connect_timeout(&SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port), Duration::from_millis(200)).is_ok() {
+        return Err(std::io::ErrorKind::AddrInUse.into());
+    }
+    ips.iter().map(|ip| net::listen(SocketAddr::new(*ip, port))).collect()
+}
+/// What was asked for and the board that already runs does not do. Saying yes to `--require-key` would leave it open.
+fn unmet(o: &Options, r: &paths::Running) -> Vec<String> {
+    let mut all = vec![];
+    if let Some(h) = o.host.as_ref().filter(|_| o.host != r.host) {
+        all.push(format!("--host {h}"));
+    }
+    if let Some(p) = o.public.as_ref().filter(|_| o.public != r.public) {
+        all.push(format!("--public-url https://{p}"));
+    }
+    if let Some(p) = o.port.filter(|p| *p != r.port) {
+        all.push(format!("--port {p}"));
+    }
+    if o.require_key && !r.locked {
+        all.push("--require-key".into());
+    }
+    if o.new_key {
+        all.push("--new-access-key".into());
+    }
+    all
+}
+async fn serve(o: Options, example: bool) -> Out<()> {
+    if example && o.new_key {
+        return Err("The example keeps no access key, so there is none to replace.".into());
+    }
+    let folder = if example { None } else { Some(folder()?) };
+    let _lock = match &folder {
+        Some(d) => match paths::lock(d).map_err(io("Could not lock the data folder"))? {
+            Some(l) => Some(l),
+            None => {
+                let r = paths::running(d).ok_or("Another Boardlings is using this data folder.")?;
+                let unmet = unmet(&o, &r);
+                if !unmet.is_empty() {
+                    let (all, key) = (unmet.join(" "), if o.new_key { " The access key was not replaced." } else { "" });
+                    return Err(format!("Boardlings is already running at {}, without {all}.{key} Stop it first, then start it with {all}.", r.url));
+                }
+                println!("Boardlings is already running at {}", r.url);
+                if !o.no_open {
+                    open_browser(&r.url);
+                }
+                return Ok(());
+            }
+        },
+        None => None,
+    };
+    let home = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let mut ips = vec![home];
+    let mut extra = None;
+    if let Some(h) = &o.host {
+        let bare = h.trim_start_matches('[').trim_end_matches(']');
+        let ip = match bare.parse::<IpAddr>() {
+            Ok(ip) => ip,
+            Err(_) => tokio::net::lookup_host((bare, 0)).await.map_err(|_| format!("Could not find the address {h}."))?.next().ok_or(format!("Could not find the address {h}."))?.ip(),
+        };
+        if ip.is_unspecified() {
+            ips = vec![ip];
+        } else if ip != home {
+            ips.push(ip);
+        }
+        if !ip.is_loopback() {
+            extra = Some(bare.to_string());
+        }
+    }
+    let locked = extra.is_some() || o.public.is_some() || o.require_key;
+    let ports = o.port.map_or(PORT..=PORT + 20, |p| p..=p);
+    let mut bound = None;
+    let mut why = String::new();
+    for p in ports {
+        match listen(&ips, p) {
+            Ok(l) => {
+                bound = Some((p, l));
+                break;
+            }
+            Err(e) => why = format!("Could not listen on port {p}: {e}"),
+        }
+    }
+    let (port, listeners) = bound.ok_or(why)?;
+
+    let file = folder.as_ref().map(|d| d.join(paths::DATABASE));
+    let db = |e: boardlings::store::Fail| e.2;
+    let store = Arc::new(Store::open(file.as_deref()).map_err(|e| format!("Could not open the database: {e}"))?);
+    let access = Access::open(file.as_deref()).map_err(|e| format!("Could not open the database: {e}"))?;
+    let token = folder.as_ref().map(|d| d.join(paths::TOKEN));
+    let connected = token.as_ref().is_some_and(|t| t3::stored(t).is_some());
+    let demo = Arc::new(Demo::new(store.clone(), example, connected).map_err(db)?);
+    let (candidates, cli) = match std::env::var("BOARDLINGS_T3_ORIGIN").ok().filter(|v| !v.trim().is_empty()) {
+        Some(v) => (vec![Origin::parse(&v).ok_or("BOARDLINGS_T3_ORIGIN has to be an address on this computer, such as http://localhost:3773.")?], None),
+        None => (["http://localhost:3773", "http://127.0.0.1:3773"].iter().filter_map(|o| Origin::parse(o)).collect(), Some("t3".into())),
+    };
+    let t3 = Arc::new(t3::T3::new(t3::Config { token, candidates, cli, port, every: Duration::from_secs(3), owner: client::owner }, store.clone(), demo.clone()).map_err(db)?);
+    let key = if o.new_key || (locked && !access.has_access_key().map_err(db)?) { Some(access.new_access_key().map_err(db)?) } else { None };
+    let app = Arc::new(http::App::new(store, access, t3, demo, http::Hosts { port, extra: extra.clone(), public: o.public.clone() }, locked));
+    let routes = http::routes(app.clone());
+    let servers: Vec<_> = listeners.into_iter().map(|l| tokio::spawn(net::serve(l, routes.clone(), net::STALLED))).collect();
+    http::background(&app);
+
+    let url = format!("http://127.0.0.1:{port}");
+    if let Some(d) = &folder {
+        paths::write_running(d, &paths::Running { url: url.clone(), port, host: o.host.clone(), public: o.public.clone(), locked }).map_err(io("Could not write to the data folder"))?;
+    }
+    println!("Boardlings is running at {url}");
+    if let Some(p) = &o.public {
+        println!("Through your proxy: https://{p}");
+        println!("The proxy has to pass on the Host it received, unchanged.");
+    } else if let Some(h) = &extra {
+        let any = h.parse::<IpAddr>().is_ok_and(|ip| ip.is_unspecified());
+        if any {
+            println!("Other devices reach it at this computer's address, port {port}.");
+        } else {
+            println!("Other devices: http://{}:{port}", if h.contains(':') { format!("[{h}]") } else { h.clone() });
+        }
+    }
+    match key {
+        Some(k) => println!("Access key (shown only now): {k}"),
+        None if locked => println!("It asks for the access key you already have. Lost it? Start with --new-access-key."),
+        None => {}
+    }
+    if o.new_key {
+        println!("The old key and the sessions opened with it no longer work.");
+        if !locked {
+            println!("This board does not ask for a key now. It does with --require-key, --host or --public-url.");
+        }
+    }
+    if extra.is_some() {
+        println!("What reaches this computer from another one is not encrypted. Use it only on a network you trust.");
+    }
+    println!("Press Ctrl+C to stop.");
+    if !o.no_open {
+        open_browser(&url);
+    }
+    wait_for_stop().await;
+    for s in servers {
+        s.abort();
+    }
+    if let Some(d) = &folder {
+        paths::clear_running(d);
+    }
+    Ok(())
+}
+async fn wait_for_stop() {
+    #[cfg(unix)]
+    if let Ok(mut t) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        tokio::select! { _ = t.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
+        return;
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+/// The address is always printed too, so a computer without a browser loses nothing.
+fn open_browser(url: &str) {
+    use std::process::{Command, Stdio};
+    let mut c = if cfg!(target_os = "macos") {
+        Command::new("open")
+    } else if cfg!(windows) {
+        let mut c = Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    } else {
+        Command::new("xdg-open")
+    };
+    let _ = c.arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+}
+
+/// `--purge` promises to delete everything we write, so the list has to know every file.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    fn args(a: &[&str]) -> Out<Options> {
+        read(a.iter().map(|s| s.to_string()))
+    }
+    #[test]
+    fn reads_the_command_line() {
+        let o = args(&["demo", "--port", "5000", "--host=0.0.0.0", "--no-open"]).unwrap();
+        assert_eq!((o.words, o.port, o.host.as_deref(), o.no_open), (vec!["demo".to_string()], Some(5000), Some("0.0.0.0"), true));
+        assert_eq!(args(&["--public-url", "https://Board.Example/"]).unwrap().public.as_deref(), Some("board.example"));
+        assert!(args(&["--public-url", "http://board.example"]).is_err());
+        for bad in [&["--port"][..], &["--port", "x"], &["--port", "0"], &["--nope"], &["--no-open=1"], &["--host", "--no-open"]] {
+            assert!(args(bad).is_err(), "{bad:?}");
+        }
+    }
+    #[test]
+    fn purge_knows_every_file() {
+        for f in [paths::DATABASE, paths::TOKEN] {
+            assert!(paths::FILES.contains(&f) && Path::new(f).components().count() == 1);
+        }
+    }
+}

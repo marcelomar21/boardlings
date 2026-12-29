@@ -1,0 +1,437 @@
+//! The T3 Code connection, against a made-up T3 Code.
+mod common;
+use boardlings::{paths, t3, util};
+use common::*;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+fn token_file(b: &Board) -> std::path::PathBuf {
+    b.dir.0.join(paths::TOKEN)
+}
+async fn sign_in(b: &Board) -> String {
+    let r = b.send("POST", "/api/t3/connect", json!({})).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()["url"].as_str().unwrap().to_string()
+}
+async fn waiting(f: &T3Code) -> Board {
+    let b = board(Setup { t3: Some(f.port), ..Default::default() }).await;
+    assert_eq!(b.send("POST", "/api/t3/find", json!({})).await.json()["state"], "found");
+    b
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conversations_become_cards_and_follow_along() {
+    let f = t3_code().await;
+    f.set(|f| {
+        f.threads = vec![
+            thread("run", "running", json!({ "title": "<img src=x onerror=alert(1)>", "pullRequests": [{ "url": "https://example.com/pull/1", "state": "open", "new": 1 }, { "url": "javascript:alert(1)", "state": "open" }, { "url": "https://example.com/pull/2", "state": "strange" }] })),
+            thread("kid", "running", json!({ "parentThreadId": "run", "relationshipToParent": "subagent" })),
+            thread("ask", "running", json!({ "waitingForInput": true, "link": "javascript:alert(1)" })),
+            thread("bad", "failed", json!({})),
+            thread("bg", "waiting", json!({ "pendingBackgroundTasks": [{ "taskId": "a", "description": "SECRET COMMAND" }, { "taskId": "b" }] })),
+            thread("end", "completed", json!({})),
+            thread("old", "completed", json!({ "updatedAt": util::iso(util::now_s() - 90_000) })),
+            thread("set", "idle", json!({ "settled": true, "settledAt": util::iso(util::now_s() - 60) })),
+            thread("nap", "idle", json!({})),
+            thread("arc", "running", json!({ "archivedAt": util::iso(util::now_s()) })),
+        ]
+    });
+    let b = connected(&f).await;
+    let s = b.state().await;
+    let mut seen: Vec<(String, String, String, Value)> =
+        s["cards"].as_array().unwrap().iter().map(|c| (c["id"].as_str().unwrap().into(), c["column"].as_str().unwrap().into(), c["agent"]["step"].as_str().unwrap_or("-").into(), c["reason"].clone())).collect();
+    seen.sort_by(|a, b| a.0.cmp(&b.0));
+    let row = |id: &str, col: &str, step: &str, why: Value| (format!("t3-{id}"), col.to_string(), step.to_string(), why);
+    assert_eq!(
+        seen,
+        [
+            row("ask", "you", "Needs your answer", json!("input")),
+            row("bad", "you", "The last run failed", json!("failed")),
+            row("bg", "waiting", "Waiting on 2 background tasks", json!("background")),
+            row("end", "done", "-", Value::Null),
+            row("run", "working", "Working with 1 subagent", Value::Null),
+            row("set", "done", "-", Value::Null),
+        ]
+    );
+    let c = find(&s, "t3-run");
+    // Text stays text: escaping belongs to the page, and nothing here rewrites it.
+    assert_eq!(c["title"], "<img src=x onerror=alert(1)>");
+    assert_eq!((c["project"].as_str(), c["readOnly"].as_bool(), c["agent"]["name"].as_str(), c["agent"]["kind"].as_str(), c["agent"]["model"].as_str()), (Some("corner-shop"), Some(true), Some("Codex"), Some("codex"), Some("model-x")));
+    assert_eq!(c["pulls"], json!([{ "url": "https://example.com/pull/1", "state": "open" }, { "url": "https://example.com/pull/2", "state": null }]));
+    assert!(find(&s, "t3-ask")["link"].is_null() && c["link"].is_string());
+    assert_eq!((s["t3"]["threads"].as_i64(), s["agents"].as_array().unwrap().len()), (Some(6), 4));
+    assert!(!s.to_string().contains("SECRET COMMAND") && !s.to_string().contains("/made/up/path"));
+    // Mirrors cannot be written.
+    for (m, p) in [("PATCH", "/api/cards/t3-run"), ("DELETE", "/api/cards/t3-run"), ("DELETE", "/api/cards/t3-run/work")] {
+        let r = b.send(m, p, json!({ "title": "x" })).await;
+        assert_eq!((r.status, r.json()["error"].as_str()), (409, Some("read_only")), "{m} {p}");
+    }
+    // Nothing changed, so nothing is announced.
+    let seq = b.state().await["seq"].clone();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(b.state().await["seq"], seq);
+    // It ends: the card is done and the character leaves.
+    let mut live = Live::open(b.port, &format!("/api/live?since={seq}"), "").await;
+    f.set(|f| f.threads[0]["status"] = json!("completed"));
+    f.set(|f| f.threads[1]["status"] = json!("completed"));
+    let t = live.until("agent_gone").await;
+    assert!(t.contains("\"type\":\"done\"") && t.contains("\"before\":{\"column\":\"working\"}"), "{t}");
+    f.set(|f| drop(f.threads.remove(0)));
+    live.until("\"removed\"").await;
+    let calls = f.on.lock().unwrap().calls.clone();
+    assert!(calls.iter().all(|c| c == "t3_thread_list" || c == "t3_project_list"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_every_page_and_every_shape_of_answer() {
+    let f = t3_code().await;
+    f.set(|f| {
+        f.page = 7;
+        f.threads = (0..30).map(|n| thread(&format!("n{n}"), "running", json!({}))).collect();
+    });
+    let b = connected(&f).await;
+    assert_eq!(b.state().await["cards"].as_array().unwrap().len(), 30);
+    // An older T3 Code that refuses our filters, answering as an event stream, after forgetting the session.
+    f.set(|f| (f.old, f.event_stream, f.forget_session) = (true, true, true));
+    f.set(|f| drop(f.threads.pop()));
+    b.until("29 cards", |b| b["cards"].as_array().unwrap().len() == 29 && b["t3"]["state"] == "connected").await;
+    assert!(f.on.lock().unwrap().sessions >= 2);
+}
+
+#[test]
+fn missing_and_strange_fields_do_no_harm() {
+    let rows = [
+        json!({}),
+        json!(null),
+        json!("text"),
+        json!({ "threadId": 7, "status": "running" }),
+        json!({ "threadId": "bare", "status": "running" }),
+        json!({ "threadId": "future", "status": "dreaming" }),
+        json!({ "threadId": "odd/../id?x", "status": "running", "title": 5, "link": {}, "pullRequests": "no", "pendingBackgroundTasks": 3, "updatedAt": "yesterday", "model": null }),
+        json!({ "threadId": "loop1", "status": "running", "parentThreadId": "loop2", "relationshipToParent": "subagent" }),
+        json!({ "threadId": "loop2", "status": "running", "parentThreadId": "loop1", "relationshipToParent": "subagent" }),
+        json!({ "threadId": "orphan", "status": "running", "parentThreadId": "elsewhere", "relationshipToParent": "subagent" }),
+        json!({ "threadId": "fork", "status": "running", "parentThreadId": "bare", "relationshipToParent": "fork" }),
+        json!({ "threadId": "end", "status": "completed" }),
+        json!({ "threadId": "bare", "status": "failed" }),
+    ];
+    let cards = t3::to_cards(&rows, &HashMap::new(), util::now_s());
+    let ids: Vec<&str> = cards.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!((ids.len(), ids[0], ids[2], ids[3]), (4, "t3-bare", "t3-orphan", "t3-fork"));
+    assert!(ids[1].len() == 35 && ids[1][3..].bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!((cards[0].title.as_str(), cards[0].agent.as_ref().unwrap().name.as_str()), ("Untitled", "Agent"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_token_stays_in_its_file() {
+    let f = t3_code().await;
+    f.set(|f| f.threads = vec![thread("a", "running", json!({}))]);
+    let b = connected(&f).await;
+    let file = token_file(&b);
+    assert!(std::fs::read_to_string(&file).unwrap().contains(TOKEN));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let mut seen = b.state().await.to_string();
+    for p in ["/t3-token.json", "/api/t3", "/health", "/"] {
+        seen += &b.get(p).await.body;
+    }
+    seen += &b.send("POST", "/api/t3/find", json!({})).await.body;
+    seen += &Live::open(b.port, "/api/live?since=0", "").await.until("connected").await;
+    for e in std::fs::read_dir(&b.dir.0).unwrap().map(|e| e.unwrap()).filter(|e| e.file_name() != paths::TOKEN) {
+        seen += &String::from_utf8_lossy(&std::fs::read(e.path()).unwrap());
+    }
+    assert!(!seen.contains(TOKEN) && !seen.contains("made-up.token"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn asks_for_read_only_and_gives_back_anything_more() {
+    let f = t3_code().await;
+    for scope in ["orchestration:read orchestration:operate", "orchestration:operate", "", "ORCHESTRATION:READ"] {
+        f.set(|f| f.scope = scope.into());
+        let b = waiting(&f).await;
+        let r = b.get(&f.approve(&sign_in(&b).await)).await;
+        assert!(r.status == 400 && r.body.contains("Read only"), "{scope}: {}", r.body);
+        assert!(!token_file(&b).exists());
+        let s = b.state().await;
+        assert_eq!((s["t3"]["state"].as_str(), f.on.lock().unwrap().tokens.len()), (Some("found"), 0));
+        assert!(s["t3"]["message"].as_str().unwrap().contains("Read only"));
+    }
+    assert_eq!(f.on.lock().unwrap().revoked.len(), 4);
+    f.set(|f| f.refuse_revoke = true);
+    let b = waiting(&f).await;
+    assert!(b.get(&f.approve(&sign_in(&b).await)).await.body.contains("Revoke it in T3 Code"));
+    let reg = f.on.lock().unwrap().registered[0].clone();
+    assert_eq!((reg["scope"].as_str(), reg["token_endpoint_auth_method"].as_str()), (Some(t3::SCOPE), Some("none")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forged_return_gets_nothing() {
+    let f = t3_code().await;
+    let b = waiting(&f).await;
+    let url = sign_in(&b).await;
+    let q = query(&url);
+    assert_eq!(q["redirect_uri"], format!("http://127.0.0.1:{}/t3/callback", b.port));
+    assert!(q["state"].len() >= 43 && q["code_challenge"].len() == 43 && !url.contains("verifier"));
+    let good = f.approve(&url);
+    for forged in ["/t3/callback", "/t3/callback?code=x", "/t3/callback?code=x&state=", "/t3/callback?code=x&state=guess"] {
+        let r = b.get(forged).await;
+        assert!(r.status == 400 && r.body.contains("not valid any more"), "{forged}");
+        assert_eq!(b.state().await["t3"]["state"], "connecting");
+    }
+    // Text from the address never reaches the page.
+    let r = b.get("/t3/callback?error=<script>&error_description=<script>alert(1)</script>&state=<script>").await;
+    assert!(!r.body.contains("<script"));
+    // It arrives as a navigation from T3 Code, and only that way when it comes from another site.
+    let nav = [("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "no-cors"), ("Sec-Fetch-Dest", "image")];
+    assert_eq!(raw(b.port, "GET", &good, &nav, None).await.status, 403);
+    let nav = [("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document")];
+    assert_eq!(raw(b.port, "GET", &good, &nav, None).await.status, 200);
+    // Once only.
+    assert_eq!(b.get(&good).await.status, 400);
+    assert_eq!(b.send("POST", "/api/t3/connect", json!({})).await.status, 409);
+
+    // Another issuer, a refusal, and a code that does not match the verifier.
+    let b = waiting(&f).await;
+    let back = f.approve(&sign_in(&b).await);
+    assert!(b.get(&back.replace("&iss=http", "&iss=https")).await.body.contains("did not come from"));
+    assert_eq!(b.get(&back).await.status, 400);
+    let state = query(&sign_in(&b).await)["state"].clone();
+    assert!(b.get(&format!("/t3/callback?error=access_denied&state={state}")).await.body.contains("not approved"));
+    let (one, two) = (f.approve(&sign_in(&b).await), sign_in(&b).await);
+    let code = one.split("code=").nth(1).unwrap().split('&').next().unwrap();
+    assert_eq!(b.get(&format!("/t3/callback?code={code}&state={}", query(&two)["state"])).await.status, 400);
+    assert!(!token_file(&b).exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_return_works_without_our_cookie_when_the_board_is_locked() {
+    let f = t3_code().await;
+    let b = board(Setup { t3: Some(f.port), host: Some("board.example"), ..Default::default() }).await;
+    let key = b.app.access.new_access_key().unwrap();
+    let r = b.send("POST", "/enter", json!({ "key": key })).await;
+    let cookie = r.header("set-cookie").unwrap().split(';').next().unwrap().to_string();
+    let r = raw(b.port, "POST", "/api/t3/connect", &[("X-Boardlings", "1"), ("Cookie", &cookie)], None).await;
+    let good = f.approve(r.json()["url"].as_str().unwrap());
+    assert_eq!(b.get("/t3/callback?code=x&state=guess").await.status, 401);
+    assert_eq!(b.get(&good).await.status, 200);
+    assert_eq!(b.get(&good).await.status, 401);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_talks_to_a_t3_code_on_this_computer() {
+    let f = t3_code().await;
+    let b = board(Setup::default()).await;
+    for o in ["https://example.com", "http://example.com:3773", "http://127.0.0.1@example.com:3773", "http://192.168.0.9:3773", "nonsense"] {
+        assert_eq!(b.send("POST", "/api/t3/find", json!({ "origin": o })).await.status, 422, "{o}");
+    }
+    assert_eq!(b.send("POST", "/api/t3/find", json!({ "origin": 5 })).await.status, 422);
+    assert_eq!(b.send("POST", "/api/t3/connect", json!({})).await.status, 503);
+    // Something else answers at that port: not T3 Code.
+    let other = board(Setup::default()).await;
+    assert_eq!(b.send("POST", "/api/t3/find", json!({ "origin": format!("http://127.0.0.1:{}", other.port) })).await.json()["state"], "not_found");
+    let there = json!({ "origin": format!("http://127.0.0.1:{}/mcp", f.port) });
+    assert_eq!(b.send("POST", "/api/t3/find", there.clone()).await.json()["state"], "found");
+    // Its doors have to be at the same place.
+    f.set(|f| f.issuer = Some("http://example.com".into()));
+    assert_eq!(b.send("POST", "/api/t3/find", there).await.json()["state"], "not_found");
+    assert_eq!(f.on.lock().unwrap().registered.len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn survives_t3_code_going_away() {
+    let f = t3_code().await;
+    f.set(|f| f.threads = vec![thread("a", "running", json!({}))]);
+    let b = connected(&f).await;
+    f.set(|f| f.down = true);
+    // One answer can carry the cards from just before and the state from just after, so wait for both.
+    let s = b.until("lost", |b| b["t3"]["state"] == "lost" && b["agents"][0]["state"] == "away").await;
+    // The card stays, and its character stops pretending.
+    assert_eq!((find(&s, "t3-a")["agent"]["state"].as_str(), s["agents"][0]["state"].as_str()), (Some("away"), Some("away")));
+    f.set(|f| f.down = false);
+    b.until("back", |b| b["t3"]["state"] == "connected" && b["agents"][0]["state"] == "working").await;
+    f.set(|f| f.garbage = true);
+    let s = b.until("lost again", |b| b["t3"]["state"] == "lost").await;
+    assert!(s["t3"]["message"].as_str().unwrap().contains("does not understand"));
+    f.set(|f| f.garbage = false);
+    b.until("back again", |b| b["t3"]["state"] == "connected").await;
+    // Revoked in T3 Code: the token and the cards go.
+    f.set(|f| f.tokens.clear());
+    // One answer can carry the cards from just before and the state from just after: a `reset` follows it.
+    b.until("expired", |b| b["t3"]["state"] == "expired" && b["cards"] == json!([])).await;
+    assert!(!token_file(&b).exists());
+    let r = b.get(&f.approve(&sign_in(&b).await)).await;
+    assert_eq!(r.status, 200);
+    b.until("connected again", |b| b["t3"]["state"] == "connected" && b["cards"].as_array().unwrap().len() == 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disconnecting_clears_both_sides() {
+    let f = t3_code().await;
+    f.set(|f| f.threads = vec![thread("a", "running", json!({}))]);
+    let b = connected(&f).await;
+    b.send("POST", "/api/cards", json!({ "title": "mine" })).await;
+    let r = b.send("POST", "/api/t3/disconnect", json!({})).await;
+    assert_eq!((r.status, r.json()), (200, json!({ "revoked": true })));
+    let s = b.state().await;
+    assert_eq!((s["cards"].as_array().unwrap().len(), s["agents"].as_array().unwrap().len(), s["t3"]["state"].as_str()), (1, 0, Some("found")));
+    assert!(!token_file(&b).exists() && f.on.lock().unwrap().revoked == [TOKEN]);
+
+    // T3 Code is closed: everything here still goes, and the person is told.
+    let b = connected(&f).await;
+    f.set(|f| f.down = true);
+    assert_eq!(b.send("POST", "/api/t3/disconnect", json!({})).await.json(), json!({ "revoked": false }));
+    let s = b.state().await;
+    assert!(s["cards"] == json!([]) && !token_file(&b).exists() && s["t3"]["message"].as_str().unwrap().contains("Revoke"));
+    f.set(|f| f.down = false);
+
+    // `boardlings disconnect` in a terminal, under a running board.
+    let b = connected(&f).await;
+    let mut live = Live::open(b.port, &format!("/api/live?since={}", b.state().await["seq"]), "").await;
+    assert_eq!(t3::disconnect_file(&token_file(&b)).await.unwrap(), Some(true));
+    live.until("\"reset\"").await;
+    b.until("found", |b| b["t3"]["state"] == "found" && b["cards"] == json!([])).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connecting_ends_the_example_and_survives_a_restart() {
+    let f = t3_code().await;
+    f.set(|f| f.threads = vec![thread("a", "running", json!({}))]);
+    let b = board(Setup { t3: Some(f.port), demo: true, background: true, ..Default::default() }).await;
+    assert_eq!(b.state().await["demo"], true);
+    b.get(&f.approve(&sign_in(&b).await)).await;
+    let s = b.until("connected", |b| b["t3"]["state"] == "connected" && b["demo"] == false).await;
+    assert_eq!((s["demo"].as_bool(), s["cards"].as_array().unwrap().len()), (Some(false), 1));
+    let dir = b.dir.clone();
+    // The same folder, opened again, before the first answer from T3 Code.
+    let again = board_in(dir, Setup { t3: Some(f.port), ..Default::default() }).await;
+    let s = again.state().await;
+    assert_eq!((s["t3"]["state"].as_str(), s["agents"][0]["state"].as_str()), (Some("connecting"), Some("away")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_token_never_goes_to_another_user() {
+    let f = t3_code().await;
+    f.set(|f| f.threads = vec![thread("a", "running", json!({}))]);
+    let b = connected(&f).await;
+    // T3 Code closes and another user of this computer takes its port.
+    STRANGERS.lock().unwrap().insert(f.port);
+    f.set(|f| f.hang_up = true);
+    let s = b.until("lost", |b| b["t3"]["state"] == "lost").await;
+    assert!(s["t3"]["message"].as_str().unwrap().contains("Another user"), "{}", s["t3"]);
+    let asked = f.on.lock().unwrap().asked;
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    assert_eq!(f.on.lock().unwrap().asked, asked, "nothing was sent");
+    // The token is still there for when T3 Code is back.
+    assert!(token_file(&b).exists());
+    STRANGERS.lock().unwrap().remove(&f.port);
+    b.until("back", |b| b["t3"]["state"] == "connected").await;
+    // Revoking sends the token too.
+    STRANGERS.lock().unwrap().insert(f.port);
+    b.until("lost again", |b| b["t3"]["state"] == "lost").await;
+    let asked = f.on.lock().unwrap().asked;
+    assert_eq!(b.send("POST", "/api/t3/disconnect", json!({})).await.json(), json!({ "revoked": false }));
+    assert_eq!((f.on.lock().unwrap().asked, token_file(&b).exists()), (asked, false));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_never_goes_through_another_user() {
+    let f = t3_code().await;
+    let b = waiting(&f).await;
+    let back = f.approve(&sign_in(&b).await);
+    STRANGERS.lock().unwrap().insert(f.port);
+    let asked = f.on.lock().unwrap().asked;
+    let r = b.get(&back).await;
+    assert!(r.status == 400 && r.body.contains("Another user"), "{}", r.body);
+    let s = b.send("POST", "/api/t3/find", json!({})).await.json();
+    assert!(s["state"] == "not_found" && s["message"].as_str().unwrap().contains("Another user"), "{s}");
+    assert_eq!(b.send("POST", "/api/t3/connect", json!({})).await.status, 503);
+    assert_eq!(f.on.lock().unwrap().asked, asked, "nothing was sent");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_system_says_who_answers() {
+    use boardlings::client::owner;
+    use std::{net::SocketAddr, time::Duration};
+    use tokio::net::{TcpListener, TcpStream};
+    for at in ["127.0.0.1:0", "0.0.0.0:0"] {
+        let l = TcpListener::bind(at).await.unwrap();
+        let theirs = SocketAddr::from(([127, 0, 0, 1], l.local_addr().unwrap().port()));
+        let c = TcpStream::connect(theirs).await.unwrap();
+        let ours = c.local_addr().unwrap();
+        // Nobody took the connection. That a program of ours listens there is no proof: it may have come later.
+        assert_eq!(owner(ours, theirs).await, Some(false), "{at}");
+        // A T3 Code that needs a moment to take it is waited for.
+        let taken = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            l.accept().await.unwrap()
+        });
+        assert_eq!(owner(ours, theirs).await, Some(true), "{at}");
+        let _taken = taken.await.unwrap();
+        assert_eq!(owner("127.0.0.1:1".parse().unwrap(), theirs).await, Some(false), "a connection that is not there");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_t3_program_is_asked_before_the_usual_port() {
+    use std::os::unix::fs::PermissionsExt;
+    let (usual, real) = (t3_code().await, t3_code().await);
+    let d = Temp::new();
+    let cli = d.0.join("t3");
+    std::fs::write(&cli, format!("#!/bin/sh\ncase \"$1\" in --help) echo '  mcp   For agents' ;; mcp) echo '{{\"url\":\"http://127.0.0.1:{}/mcp\"}}' ;; esac\n", real.port)).unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for background in [false, true] {
+        let b = board(Setup { t3: Some(usual.port), cli: Some(cli.clone()), background, ..Default::default() }).await;
+        if !background {
+            b.send("POST", "/api/t3/find", json!({})).await;
+        }
+        let s = b.until("found", |b| b["t3"]["state"] == "found").await;
+        assert_eq!(s["t3"]["origin"], format!("http://127.0.0.1:{}", real.port));
+    }
+    assert_eq!(usual.on.lock().unwrap().registered.len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_401_does_not_leave_a_good_token_behind() {
+    let f = t3_code().await;
+    let b = connected(&f).await;
+    f.set(|f| f.deny = true);
+    let s = b.until("expired", |b| b["t3"]["state"] == "expired").await;
+    assert_eq!((f.on.lock().unwrap().revoked.as_slice(), token_file(&b).exists()), (&[TOKEN.to_string()][..], false));
+    assert!(!s["t3"]["message"].as_str().unwrap().contains("revoke it"));
+    // It could not be given back: the person is told.
+    f.set(|f| f.deny = false);
+    let b = connected(&f).await;
+    f.set(|f| (f.deny, f.refuse_revoke) = (true, true));
+    let s = b.until("expired", |b| b["t3"]["state"] == "expired").await;
+    assert!(s["t3"]["message"].as_str().unwrap().contains("revoke it there"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_database_does_not_stop_the_revocation() {
+    let f = t3_code().await;
+    let b = connected(&f).await;
+    rusqlite::Connection::open(b.dir.0.join(paths::DATABASE)).unwrap().execute_batch("PRAGMA busy_timeout=5000; DROP TABLE cards").unwrap();
+    let r = b.send("POST", "/api/t3/disconnect", json!({})).await;
+    assert_eq!((r.status, r.json()["error"].as_str()), (503, Some("storage")));
+    assert_eq!((f.on.lock().unwrap().revoked.as_slice(), token_file(&b).exists()), (&[TOKEN.to_string()][..], false));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn looking_again_hurries_the_next_try() {
+    let f = t3_code().await;
+    let b = connected_with(&f, Setup { every: Some(300), ..Default::default() }).await;
+    f.set(|f| f.down = true);
+    b.until("lost", |b| b["t3"]["state"] == "lost").await;
+    // By now the wait between two tries is almost five seconds long.
+    tokio::time::sleep(std::time::Duration::from_millis(4000)).await;
+    f.set(|f| f.down = false);
+    let t = std::time::Instant::now();
+    assert_eq!(b.send("POST", "/api/t3/find", json!({})).await.status, 200);
+    b.until("back", |b| b["t3"]["state"] == "connected").await;
+    assert!(t.elapsed() < std::time::Duration::from_millis(2500), "{:?}", t.elapsed());
+}

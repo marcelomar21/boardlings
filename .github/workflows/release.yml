@@ -1,0 +1,93 @@
+name: Release
+# A tag makes a DRAFT release, which a person publishes. Running it by hand only builds the files.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: macos-15, build: macos-arm64 }
+          - { os: macos-15, build: macos-x64 }
+          - { os: ubuntu-24.04, build: linux-x64 }
+          - { os: ubuntu-24.04-arm, build: linux-arm64 }
+          - { os: windows-2025, build: windows-x64 }
+    name: build (${{ matrix.build }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh scripts/rust.sh
+      - name: The tag matches the version
+        if: github.ref_type == 'tag'
+        run: '[ "$(cargo metadata --locked --no-deps --format-version 1 | jq -r ".packages[0].version")" = "${GITHUB_REF_NAME#v}" ]'
+      - name: Notices
+        run: sh scripts/notices.sh
+      - run: sh scripts/build.sh '${{ matrix.build }}' packages
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.build }}
+          path: packages/*
+          if-no-files-found: error
+          retention-days: 7
+
+  files:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: release
+      - name: No secrets, in the history or in the files
+        run: |
+          sh scripts/scan-secrets.sh
+          node scripts/check-private.mjs
+          sh scripts/scan-packages.sh release
+      - name: Checksums
+        run: |
+          cp install.sh install.ps1 release/
+          cd release
+          [ "$(ls | wc -l)" -eq 7 ]
+          sha256sum * >../SHA256SUMS
+          mv ../SHA256SUMS .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release/*
+          retention-days: 7
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: Draft release
+        run: gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Boardlings $GITHUB_REF_NAME" --notes ''
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -1,0 +1,87 @@
+name: CI
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      systems: ${{ steps.plan.outputs.systems }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: No secrets, in the files or in the history
+        run: |
+          sh scripts/scan-secrets.sh
+          node scripts/check-private.mjs
+          node scripts/test-checks.mjs
+      - name: The macOS and Linux installer
+        run: |
+          sh scripts/test-install.sh dash
+          sh scripts/test-install.sh bash
+      - name: Choose the systems
+        id: plan
+        # macOS and Windows minutes cost more, so a pull request that only changes documents skips them.
+        # A renamed file counts under both names.
+        run: |
+          changed=src/
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then changed=$(git diff --name-only --no-renames HEAD^1 HEAD); fi
+          if sh scripts/only-docs.sh <<<"$changed"; then
+            echo 'systems=[]' >>"$GITHUB_OUTPUT"
+          else
+            echo 'systems=[{"os":"ubuntu-24.04","build":"linux-x64"},{"os":"macos-15","build":"macos-arm64"},{"os":"windows-2025","build":"windows-x64"}]' >>"$GITHUB_OUTPUT"
+          fi
+
+  program:
+    needs: checks
+    if: needs.checks.outputs.systems != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.checks.outputs.systems) }}
+    name: program (${{ matrix.build }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ matrix.build }}-${{ hashFiles('Cargo.lock', 'scripts/rust.sh') }}
+      - name: Rust
+        run: sh scripts/rust.sh
+      - if: runner.os == 'Linux'
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - name: Page tests
+        if: runner.os == 'Linux' && hashFiles('tests-ui/run.mjs') != ''
+        run: node tests-ui/run.mjs
+      - name: Build
+        run: sh scripts/build.sh '${{ matrix.build }}' packages
+      - name: Install, start, update, refuse a wrong checksum, uninstall
+        run: node scripts/e2e-install.mjs packages
+      - name: The same in PowerShell 7
+        if: runner.os == 'Windows'
+        run: E2E_POWERSHELL=pwsh node scripts/e2e-install.mjs packages
+      - name: No secrets in the program
+        if: runner.os == 'Linux'
+        run: sh scripts/scan-packages.sh packages

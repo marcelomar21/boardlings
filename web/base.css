@@ -1,0 +1,71 @@
+/* Tokens and the parts every page shares. The colors are those of the characters: paper, wood shade, ink and one lacquer red.
+   Red means "needs you" and nothing else, always next to a word or an icon. */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f3f0ea, #191815);
+  --surface: light-dark(#fffdf9, #24221e);
+  --sunk: light-dark(#ebe7de, #1f1d1a);
+  --ink: light-dark(#26221d, #f0ebe1);
+  --muted: light-dark(#655d53, #aaa194);
+  --line: light-dark(#ddd6c9, #38342e);
+  --edge: light-dark(#8f8678, #7d7467);
+  --accent: light-dark(#b6391e, #f07a5f);
+  --radius: 14px;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  overflow-wrap: break-word;
+}
+h1, h2, h3, p, ul, ol, dl, dd { margin: 0; padding: 0; }
+ul { list-style: none; }
+button, input, textarea, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+.sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.icon { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.icon .fill { fill: currentColor; stroke: none; }
+.icon .dot { stroke-width: 2; }
+
+.button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: 36px; padding: 6px 14px;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: var(--surface); color: var(--ink);
+  font-size: 13.5px; font-weight: 600; line-height: 1.25; text-decoration: none;
+}
+.button:hover { border-color: var(--edge); }
+.button.strong { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+.button.danger { color: var(--accent); }
+.button.square { width: 36px; padding: 0; flex: none; }
+.button:disabled { opacity: .5; cursor: default; }
+
+input, textarea, select {
+  width: 100%; min-height: 40px; padding: 8px 11px;
+  border: 1px solid var(--edge); border-radius: 9px;
+  background: var(--surface);
+}
+textarea { display: block; resize: vertical; line-height: 1.4; }
+::placeholder { color: var(--muted); opacity: 1; }
+[aria-invalid] { border-color: var(--accent); }
+label { display: block; font-size: 13.5px; font-weight: 600; margin-bottom: 5px; }
+.hint { color: var(--muted); font-size: 13px; }
+.problem, .notice { font-size: 13.5px; }
+.problem { color: var(--accent); }
+.problem:empty, .notice:empty { display: none; }
+
+@media (pointer: coarse) {
+  .button { min-height: 44px; }
+  .button.square { width: 44px; }
+  input, textarea, select { min-height: 44px; font-size: 16px; } /* 16px keeps phones from zooming in */
+}

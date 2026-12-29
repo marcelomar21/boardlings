@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<title>Boardlings</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/base.css">
+<link rel="stylesheet" href="/enter.css">
+<script type="module" src="/enter.js" blocking="render"></script>
+</head>
+<body>
+<main>
+  <p class="brand"><img src="/favicon.svg" width="36" height="36" alt=""> Boardlings</p>
+  <h1 data-t="enterTitle">Enter the access key</h1>
+  <p data-t="enterText">This board asks for a key, so that only people who have it can open it.</p>
+  <form id="form" novalidate>
+    <label for="key" data-t="enterLabel">Access key</label>
+    <input id="key" name="key" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" aria-describedby="hint problem" required autofocus>
+    <p class="hint" id="hint" data-t="enterHint">It was shown once in the terminal. Lost it? Start Boardlings with --new-access-key.</p>
+    <p class="problem" id="problem" role="alert"></p>
+    <button class="button strong" id="go" data-t="enterGo">Open the board</button>
+  </form>
+</main>
+</body>
+</html>

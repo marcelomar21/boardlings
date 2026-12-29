@@ -1,0 +1,95 @@
+# Boardlings
+
+[English](README.md)
+
+**Um painel vivo para os seus agentes de código.** Cada conversa em andamento no [T3 Code](https://github.com/pingdotgg/t3code) vira um cartão, com um bonequinho trabalhando nele. Você vê de relance quem trabalha, quem espera e quem precisa de você.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/board-dark.png">
+  <img src="docs/media/board-light.png" alt="O painel, com agentes inventados: um espera resposta, dois trabalham, um espera um teste">
+</picture>
+
+Ele roda no seu computador. Sem conta, sem nuvem, sem telemetria.
+
+> Funciona com o T3 Code. Não é afiliado ao T3 Code nem endossado por ele.
+
+## Instalar
+
+**macOS e Linux**
+
+```sh
+curl -fsSL https://github.com/marcelomar21/boardlings/releases/latest/download/install.sh | sh
+```
+
+**Windows** (PowerShell)
+
+```powershell
+irm https://github.com/marcelomar21/boardlings/releases/latest/download/install.ps1 | iex
+```
+
+O comando baixa um programa só, confere a soma SHA-256, instala na sua pasta de usuário e abre o painel com um exemplo. Não precisa de Rust nem de administrador. Quer ler o script antes? Abra o endereço no navegador.
+
+**Começar vazio** tira o exemplo. Ctrl+C para o painel. Para rodar de novo, abra um terminal novo e digite `boardlings`, ou `boardlings --no-open` para não abrir o navegador. Para atualizar, instale de novo: seus cartões ficam.
+
+## Ligar ao T3 Code
+
+1. Abra o T3 Code.
+2. No painel, escolha **Conectar o T3 Code**.
+3. O T3 Code abre a página de aprovação dele. Escolha **Read only** (só leitura).
+
+Suas conversas tomam o lugar do exemplo em poucos segundos. Se o T3 Code pedir um código, crie um nele, em **Settings, Sharing & access**.
+
+Para desligar, escolha **Desconectar** no painel ou rode `boardlings disconnect`. Isso apaga o acesso e os cartões que vieram do T3 Code. Você também pode revogar no T3 Code, na mesma página de configurações.
+
+## Usar sem o T3 Code
+
+Crie seus próprios cartões no painel. Qualquer agente que fale MCP também pode mover cartões:
+
+```sh
+boardlings key new meu-agente
+```
+
+Aponte o agente para `http://127.0.0.1:4747/mcp`, com a chave no cabeçalho `Authorization: Bearer <chave>`. Se a porta 4747 estiver ocupada, o painel usa a próxima livre: `boardlings status` mostra qual. O agente vê e muda os cartões do painel, menos os que vieram do T3 Code: para isso, crie a chave com `--with-t3`. Os detalhes estão em [docs/api.md](docs/api.md) (em inglês).
+
+## Privacidade
+
+- O painel só escuta em `127.0.0.1`: outros computadores não chegam a ele. Outras contas deste mesmo computador chegam: se ele é compartilhado, pare o painel e abra com `boardlings --require-key`.
+- Do T3 Code ele lê título, estado, datas, projeto, modelo e links de pull request de cada conversa. **Ele nunca lê suas mensagens.** Veja [docs/t3-code.md](docs/t3-code.md) (em inglês).
+- Ele pede ao T3 Code só acesso de leitura e recusa qualquer coisa além disso.
+- A chave de acesso fica em um arquivo que só você pode ler.
+- **O Boardlings não envia nada para fora**: sem telemetria e sem busca de atualização. Um agente a quem você der uma chave pode ler o painel, e o que ele lê vai para onde esse agente mandar.
+
+## No seu servidor
+
+`boardlings --host <endereço>` também escuta nesse endereço e pede uma chave de acesso, mostrada uma vez. A conexão é HTTP puro: use só em uma rede em que você confia.
+
+Para chegar a ele de fora, ponha um proxy com HTTPS no mesmo computador e diga ao Boardlings qual é o endereço:
+
+```sh
+boardlings --public-url https://board.example.com
+```
+
+Ele continua escutando só em `127.0.0.1`, pede a chave de acesso e aceita só esse endereço. O proxy precisa repassar o `Host` que recebeu e não pode segurar `/api/live`, que fica aberto. **Nunca faça o proxy reescrever o `Host` nem tirar o `Origin` para escapar de um 403**: isso esconde qual site está pedindo, e é essa conferência que barra os outros sites.
+
+## "Desenvolvedor não identificado"
+
+Os programas não são assinados. Os comandos acima normalmente instalam sem aviso. Se você baixar o arquivo pelo navegador, o macOS ou o Windows pode bloquear. No macOS, libere em **Ajustes do Sistema, Privacidade e Segurança**. No Windows, escolha **Mais informações** e depois **Executar assim mesmo**. Faça isso só se o arquivo veio desta página.
+
+Assinar custa dinheiro: [99 dólares por ano](https://developer.apple.com/programs/) na Apple. Na Microsoft são [cerca de 10 dólares por mês](https://azure.microsoft.com/en-us/products/artifact-signing), e pessoa física só contrata em alguns países.
+
+## Remover
+
+Pare o Boardlings primeiro e escolha um:
+
+```sh
+boardlings uninstall          # mantém seus cartões
+boardlings uninstall --purge  # apaga seus cartões também
+```
+
+Os dois apagam o programa e as linhas que o instalador pôs no arquivo do seu shell. No Windows, `%LOCALAPPDATA%\Boardlings\bin` continua no PATH: tire nas variáveis de ambiente da sua conta.
+
+## Contribuir
+
+Ideias, defeitos e pull requests são bem-vindos: comece por [CONTRIBUTING.md](CONTRIBUTING.md) (em inglês). Achou um problema de segurança? Veja [SECURITY.md](SECURITY.md) (em inglês).
+
+[Licença MIT](LICENSE).

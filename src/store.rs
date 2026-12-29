@@ -1,0 +1,646 @@
+//! The domain: every change goes through here, becomes a numbered event and only then reaches the page.
+use crate::util::{self, clip, lock};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::Mutex;
+use tokio::sync::broadcast;
+
+/// Status, short code and a plain sentence.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fail(pub u16, pub &'static str, pub String);
+pub type Res<T> = Result<T, Fail>;
+pub fn fail<T>(status: u16, code: &'static str, message: &str) -> Res<T> {
+    Err(Fail(status, code, message.into()))
+}
+impl From<rusqlite::Error> for Fail {
+    fn from(e: rusqlite::Error) -> Self {
+        eprintln!("database error: {e}");
+        Fail(503, "storage", "The board could not reach its database. Try again.".into())
+    }
+}
+impl From<serde_json::Error> for Fail {
+    fn from(_: serde_json::Error) -> Self {
+        eprintln!("a stored record is malformed");
+        Fail(503, "storage", "A stored record is malformed.".into())
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    You,
+    Agent,
+    T3,
+    Demo,
+}
+impl Source {
+    fn key(self) -> &'static str {
+        match self {
+            Source::You => "you",
+            Source::Agent => "agent",
+            Source::T3 => "t3",
+            Source::Demo => "demo",
+        }
+    }
+}
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Column {
+    You,
+    Next,
+    Working,
+    Waiting,
+    Done,
+}
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    Working,
+    Waiting,
+    Idle,
+    Away,
+}
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Reason {
+    Input,
+    Failed,
+    Background,
+}
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Pull {
+    pub url: String,
+    pub state: Option<String>,
+}
+/// Who is on a card.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Worker {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub model: Option<String>,
+    pub state: State,
+    pub step: String,
+}
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Card {
+    pub id: String,
+    pub source: Source,
+    pub title: String,
+    pub note: String,
+    pub column: Column,
+    pub project: Option<String>,
+    pub link: Option<String>,
+    pub pulls: Vec<Pull>,
+    pub agent: Option<Worker>,
+    pub reason: Option<Reason>,
+    pub read_only: bool,
+    pub created_at: String,
+    pub updated_at: String,
+    pub done_at: Option<String>,
+    pub version: i64,
+}
+impl Card {
+    pub fn new(id: String, source: Source, title: String, column: Column) -> Self {
+        let now = util::now();
+        Self {
+            id,
+            source,
+            title,
+            note: String::new(),
+            column,
+            project: None,
+            link: None,
+            pulls: vec![],
+            agent: None,
+            reason: None,
+            read_only: source == Source::T3,
+            created_at: now.clone(),
+            done_at: (column == Column::Done).then(|| now.clone()),
+            updated_at: now,
+            version: 1,
+        }
+    }
+    /// The same to someone looking at the board: when it was made or last touched does not count.
+    fn looks_like(&self, o: &Card) -> bool {
+        Card { created_at: o.created_at.clone(), updated_at: o.updated_at.clone(), version: o.version, ..self.clone() } == *o
+    }
+}
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Agent {
+    #[serde(flatten)]
+    pub worker: Worker,
+    pub card: Option<String>,
+    pub seen_at: String,
+}
+
+/// Who is making a change.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Actor {
+    You,
+    Agent(String),
+}
+
+pub const TITLE: usize = 200;
+pub const NOTE: usize = 4000;
+const PROJECT: usize = 80;
+const STEP: usize = 120;
+const CARDS: i64 = 2000;
+/// An agent that says nothing for this long is no longer working: the board does not pretend.
+const SILENT_S: i64 = 20 * 60;
+const GONE_S: i64 = 24 * 3600;
+const KEEP_EVENTS: i64 = 1000;
+const REPLAY: i64 = 300;
+/// More new cards than this at once arrive as one `reset` instead of a parade.
+const BULK: usize = 12;
+
+pub struct Store {
+    con: Mutex<Connection>,
+    pub live: broadcast::Sender<News>,
+}
+
+/// A numbered event. `t3`: it tells something about T3 Code, so not every key may see it.
+#[derive(Clone, Debug)]
+pub struct News {
+    pub t3: bool,
+    pub body: Value,
+}
+impl News {
+    fn new(source: Option<&str>, body: Value) -> Self {
+        Self { t3: source == Some(Source::T3.key()) || body["type"] == "t3", body }
+    }
+}
+type Events = Vec<News>;
+
+/// Adds a column to a table made by an earlier version.
+pub fn add_column(c: &Connection, table: &str, name: &str, kind: &str) -> rusqlite::Result<()> {
+    let there = || c.query_row("SELECT count(*) FROM pragma_table_info(?1) WHERE name=?2", [table, name], |r| r.get::<_, i64>(0)).map(|n| n > 0);
+    if there()? {
+        return Ok(());
+    }
+    match c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {name} {kind}")) {
+        // Another `boardlings` command did it at the same moment.
+        Err(_) if there()? => Ok(()),
+        r => r,
+    }
+}
+
+fn seq(t: &Connection) -> Res<i64> {
+    Ok(t.query_row("SELECT seq FROM sqlite_sequence WHERE name='events'", [], |r| r.get(0)).optional()?.unwrap_or(0))
+}
+fn event(t: &Transaction, evs: &mut Events, source: Option<Source>, kind: &str, more: Value) -> Res<()> {
+    let mut b = Map::new();
+    b.insert("at".into(), json!(util::now()));
+    b.insert("type".into(), json!(kind));
+    if let Value::Object(m) = more {
+        b.extend(m);
+    }
+    t.execute("INSERT INTO events(source,body) VALUES(?1,?2)", params![source.map(Source::key), Value::Object(b.clone()).to_string()])?;
+    b.insert("seq".into(), json!(t.last_insert_rowid()));
+    evs.push(News::new(source.map(Source::key), Value::Object(b)));
+    Ok(())
+}
+fn find(t: &Connection, id: &str) -> Res<Option<Card>> {
+    let d: Option<String> = t.query_row("SELECT data FROM cards WHERE id=?1", [id], |r| r.get(0)).optional()?;
+    Ok(d.map(|d| serde_json::from_str(&d)).transpose()?)
+}
+fn card(t: &Connection, id: &str) -> Res<Card> {
+    find(t, id)?.ok_or(Fail(404, "not_found", "This card does not exist.".into()))
+}
+fn put(t: &Transaction, c: &Card) -> Res<()> {
+    t.execute("INSERT INTO cards(id,source,data) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET data=?3", params![c.id, c.source.key(), serde_json::to_string(c)?])?;
+    Ok(())
+}
+fn agent(t: &Connection, id: &str) -> Res<Option<Agent>> {
+    let d: Option<String> = t.query_row("SELECT data FROM agents WHERE id=?1", [id], |r| r.get(0)).optional()?;
+    Ok(d.map(|d| serde_json::from_str(&d)).transpose()?)
+}
+fn all<T: serde::de::DeserializeOwned>(t: &Connection, sql: &str, p: impl rusqlite::Params) -> Res<Vec<T>> {
+    let mut v = vec![];
+    for d in t.prepare(sql)?.query_map(p, |r| r.get::<_, String>(0))? {
+        v.push(serde_json::from_str(&d?)?);
+    }
+    Ok(v)
+}
+/// Stores the agent and announces it when something visible changed.
+fn put_agent(t: &Transaction, evs: &mut Events, source: Source, a: &Agent) -> Res<()> {
+    let old = agent(t, &a.worker.id)?;
+    t.execute("INSERT INTO agents(id,source,data) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET data=?3", params![a.worker.id, source.key(), serde_json::to_string(a)?])?;
+    if old.is_none_or(|o| o.worker != a.worker || o.card != a.card) {
+        event(t, evs, Some(source), "agent", json!({ "agent": a }))?;
+    }
+    Ok(())
+}
+fn drop_agent(t: &Transaction, evs: &mut Events, source: Source, id: &str) -> Res<()> {
+    if t.execute("DELETE FROM agents WHERE id=?1", [id])? > 0 {
+        event(t, evs, Some(source), "agent_gone", json!({ "id": id }))?;
+    }
+    Ok(())
+}
+/// Names what happened to a card, stores it and announces it.
+fn save(t: &Transaction, evs: &mut Events, old: &Card, new: &mut Card) -> Res<()> {
+    if old.looks_like(new) {
+        return Ok(());
+    }
+    new.version = old.version + 1;
+    put(t, new)?;
+    let kind = match (old.column, new.column) {
+        (a, b) if a == b && Card { agent: old.agent.clone(), ..new.clone() }.looks_like(old) => "progress",
+        (a, b) if a == b => "edited",
+        (_, Column::Done) => "done",
+        (Column::Done, _) => "sent_back",
+        _ => "moved",
+    };
+    event(t, evs, Some(new.source), kind, json!({ "card": new, "before": { "column": old.column } }))
+}
+/// Takes whoever is on the card off it.
+fn detach(t: &Transaction, evs: &mut Events, c: &mut Card, state: State, step: &str) -> Res<()> {
+    let Some(w) = c.agent.take() else { return Ok(()) };
+    if let Some(mut a) = agent(t, &w.id)? {
+        a.card = None;
+        a.worker.state = state;
+        a.worker.step = step.into();
+        put_agent(t, evs, c.source_of_agent(&w), &a)?;
+    }
+    Ok(())
+}
+impl Card {
+    fn source_of_agent(&self, w: &Worker) -> Source {
+        // A key's agent can work on a card of yours or of the example.
+        if w.id.starts_with(KEY_AGENT) {
+            Source::Agent
+        } else {
+            self.source
+        }
+    }
+}
+const KEY_AGENT: &str = "agent-";
+
+fn text(v: &Value, name: &str, max: usize) -> Res<String> {
+    let s = match v {
+        Value::Null => "",
+        Value::String(s) => s.trim(),
+        _ => return Err(Fail(422, "bad_field", format!("{name} has to be text."))),
+    };
+    if s.chars().count() > max {
+        return Err(Fail(422, "too_long", format!("{name} is longer than {max} characters.")));
+    }
+    Ok(s.into())
+}
+/// Applies the fields a caller sent. Fields nobody may write are refused by name.
+fn apply(c: &mut Card, body: &Value) -> Res<()> {
+    let Some(o) = body.as_object() else { return fail(400, "bad_json", "Send a JSON object.") };
+    for (k, v) in o {
+        match k.as_str() {
+            "title" => c.title = text(v, "The title", TITLE)?,
+            "note" => c.note = text(v, "The note", NOTE)?,
+            "project" => c.project = Some(text(v, "The project", PROJECT)?).filter(|s| !s.is_empty()),
+            "link" => {
+                let l = text(v, "The link", 2000)?;
+                c.link = if l.is_empty() { None } else { Some(util::web_link(&l).ok_or(Fail(422, "bad_link", "A link starts with http:// or https://.".into()))?) };
+            }
+            "column" => c.column = serde_json::from_value(v.clone()).map_err(|_| Fail(422, "bad_column", "The column is you, next, working, waiting or done.".into()))?,
+            "version" => {}
+            _ => return Err(Fail(422, "unknown_field", format!("{} cannot be written.", clip(k, 40)))),
+        }
+    }
+    if c.title.is_empty() {
+        return fail(422, "no_title", "Give the card a title.");
+    }
+    Ok(())
+}
+fn writable(c: &Card) -> Res<()> {
+    if c.read_only {
+        return fail(409, "read_only", "This card mirrors a T3 Code conversation. Change it there.");
+    }
+    Ok(())
+}
+
+impl Store {
+    /// `None` keeps the board in memory only.
+    pub fn open(path: Option<&Path>) -> rusqlite::Result<Self> {
+        let c = match path {
+            Some(p) => Connection::open(p)?,
+            None => Connection::open_in_memory()?,
+        };
+        c.execute_batch(
+            "PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;
+             CREATE TABLE IF NOT EXISTS cards(ord INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, source TEXT NOT NULL, data TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, source TEXT NOT NULL, data TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT, body TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS touched(id TEXT PRIMARY KEY);
+             CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);",
+        )?;
+        // The agent that made the card. Empty for the others, and for cards from before this column.
+        add_column(&c, "cards", "maker", "TEXT")?;
+        Ok(Self { con: Mutex::new(c), live: broadcast::channel(256).0 })
+    }
+    /// A change happens whole or not at all, and is announced only once stored. The announcement leaves with the lock
+    /// still held, so the channel follows the order of the numbers.
+    fn change<T>(&self, f: impl FnOnce(&Transaction, &mut Events) -> Res<T>) -> Res<T> {
+        let mut c = lock(&self.con);
+        let t = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut evs = vec![];
+        let r = f(&t, &mut evs)?;
+        t.commit()?;
+        for e in evs {
+            let _ = self.live.send(e);
+        }
+        Ok(r)
+    }
+    pub fn setting(&self, k: &str) -> Res<Option<String>> {
+        Ok(lock(&self.con).query_row("SELECT v FROM settings WHERE k=?1", [k], |r| r.get(0)).optional()?)
+    }
+    pub fn set(&self, k: &str, v: &str) -> Res<()> {
+        lock(&self.con).execute("INSERT INTO settings VALUES(?1,?2) ON CONFLICT(k) DO UPDATE SET v=?2", [k, v])?;
+        Ok(())
+    }
+    pub fn count(&self, source: Option<Source>) -> Res<i64> {
+        Ok(lock(&self.con).query_row("SELECT count(*) FROM cards WHERE ?1 IS NULL OR source=?1", [source.map(Source::key)], |r| r.get(0))?)
+    }
+    pub fn board(&self) -> Res<Value> {
+        self.view(true)
+    }
+    /// The board, with or without what came from T3 Code.
+    pub fn view(&self, t3: bool) -> Res<Value> {
+        let mut c = lock(&self.con);
+        let t = c.transaction()?;
+        let cards: Vec<Card> = all(&t, "SELECT data FROM cards WHERE ?1 OR source<>'t3' ORDER BY ord", [t3])?;
+        let agents: Vec<Agent> = all(&t, "SELECT data FROM agents WHERE ?1 OR source<>'t3' ORDER BY rowid", [t3])?;
+        Ok(json!({ "seq": seq(&t)?, "now": util::now(), "cards": cards, "agents": agents }))
+    }
+    pub fn card(&self, id: &str) -> Res<Card> {
+        card(&lock(&self.con), id)
+    }
+    /// What the page missed. `None` means it missed too much and should load the board again.
+    pub fn since(&self, from: i64) -> Res<Option<Events>> {
+        let c = lock(&self.con);
+        let last = seq(&c)?;
+        if from < 0 || from > last || last - from > REPLAY {
+            return Ok(None);
+        }
+        let mut v = vec![];
+        for l in c.prepare("SELECT seq,body,source FROM events WHERE seq>?1 ORDER BY seq")?.query_map([from], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)))? {
+            let (n, b, source) = l?;
+            let mut e: Value = serde_json::from_str(&b)?;
+            e["seq"] = json!(n);
+            v.push(News::new(source.as_deref(), e));
+        }
+        // A hole means those events were wiped (T3 Code was disconnected, the example ended).
+        let whole = v.len() as i64 == last - from && !v.iter().any(|e| e.body["type"] == "reset");
+        Ok(whole.then_some(v))
+    }
+    /// Announces something that is not a card, such as the state of the T3 Code connection.
+    pub fn announce(&self, kind: &str, more: Value) -> Res<()> {
+        self.change(|t, evs| event(t, evs, None, kind, more))
+    }
+
+    // ---- your cards and the agents' ----
+    pub fn create(&self, who: &Actor, body: &Value) -> Res<Card> {
+        self.change(|t, evs| {
+            let source = if matches!(who, Actor::You) { Source::You } else { Source::Agent };
+            let mut c = Card::new(util::new_id(), source, String::new(), Column::Next);
+            if body.get("title").is_none() {
+                return fail(422, "no_title", "Give the card a title.");
+            }
+            apply(&mut c, body)?;
+            let n: i64 = t.query_row("SELECT count(*) FROM cards WHERE source IN ('you','agent')", [], |r| r.get(0))?;
+            if n >= CARDS {
+                return fail(422, "board_full", "The board is full. Delete some cards first.");
+            }
+            c.done_at = (c.column == Column::Done).then(util::now);
+            put(t, &c)?;
+            if let Actor::Agent(name) = who {
+                t.execute("UPDATE cards SET maker=?2 WHERE id=?1", [&c.id, name])?;
+            }
+            event(t, evs, Some(source), "created", json!({ "card": c }))?;
+            Ok(c)
+        })
+    }
+    pub fn edit(&self, id: &str, body: &Value) -> Res<Card> {
+        self.change(|t, evs| {
+            let old = card(t, id)?;
+            writable(&old)?;
+            match body.get("version") {
+                None | Some(Value::Null) => {}
+                Some(v) if v.as_i64() == Some(old.version) => {}
+                Some(_) => return fail(409, "stale", "Someone changed this card first. Load it again."),
+            }
+            let mut c = old.clone();
+            apply(&mut c, body)?;
+            c.updated_at = util::now();
+            if c.column != old.column {
+                c.done_at = (c.column == Column::Done).then(util::now);
+                c.reason = None;
+                if c.column != Column::Working {
+                    let step = if c.column == Column::Done { format!("Finished: {}", clip(&c.title, 80)) } else { String::new() };
+                    detach(t, evs, &mut c, State::Idle, &step)?;
+                }
+            }
+            touch(t, &c)?;
+            save(t, evs, &old, &mut c)?;
+            Ok(c)
+        })
+    }
+    pub fn delete(&self, who: &Actor, id: &str) -> Res<()> {
+        self.change(|t, evs| {
+            let mut c = card(t, id)?;
+            writable(&c)?;
+            if let Actor::Agent(name) = who {
+                let maker: Option<String> = t.query_row("SELECT maker FROM cards WHERE id=?1", [id], |r| r.get(0))?;
+                if maker.as_ref() != Some(name) {
+                    return fail(403, "not_yours", "An agent can only delete the cards it made.");
+                }
+            }
+            detach(t, evs, &mut c, State::Idle, "")?;
+            touch(t, &c)?;
+            t.execute("DELETE FROM cards WHERE id=?1", [id])?;
+            event(t, evs, Some(c.source), "removed", json!({ "id": id }))
+        })
+    }
+    pub fn work(&self, who: &Actor, id: &str, step: &Value) -> Res<Card> {
+        let Actor::Agent(name) = who else { return fail(403, "agents_only", "Only an agent with a key can say it is working.") };
+        let step = text(step, "The step", STEP)?;
+        if step.is_empty() {
+            return fail(422, "no_step", "Say what you are doing.");
+        }
+        let me = Worker { id: format!("{KEY_AGENT}{name}"), name: name.clone(), kind: "agent".into(), model: None, state: State::Working, step };
+        self.change(|t, evs| {
+            let old = card(t, id)?;
+            writable(&old)?;
+            if old.column == Column::Done {
+                return fail(409, "done", "This card is done. Move it back before working on it.");
+            }
+            if old.agent.as_ref().is_some_and(|a| a.id != me.id) {
+                return fail(409, "taken", "Another agent is on this card.");
+            }
+            // An agent is in one place at a time.
+            if let Some(other) = agent(t, &me.id)?.and_then(|a| a.card).filter(|c| c != id) {
+                stop(t, evs, &other, State::Idle, "")?;
+            }
+            let mut c = old.clone();
+            c.agent = Some(me.clone());
+            c.column = Column::Working;
+            c.reason = None;
+            c.updated_at = util::now();
+            touch(t, &c)?;
+            save(t, evs, &old, &mut c)?;
+            put_agent(t, evs, Source::Agent, &Agent { worker: me, card: Some(id.into()), seen_at: util::now() })?;
+            Ok(c)
+        })
+    }
+    pub fn stop_work(&self, who: &Actor, id: &str) -> Res<Card> {
+        self.change(|t, evs| {
+            let c = card(t, id)?;
+            writable(&c)?;
+            if let (Actor::Agent(n), Some(a)) = (who, &c.agent) {
+                if a.id != format!("{KEY_AGENT}{n}") {
+                    return fail(403, "not_yours", "Another agent is on this card.");
+                }
+            }
+            touch(t, &c)?;
+            stop(t, evs, id, State::Idle, "")?;
+            card(t, id)
+        })
+    }
+    /// Silent agents stop working, agents without a key leave, and old events go.
+    pub fn sweep(&self, now: i64, keys: &[String]) -> Res<()> {
+        self.change(|t, evs| {
+            let agents: Vec<Agent> = all(t, "SELECT data FROM agents WHERE source='agent'", [])?;
+            for mut a in agents {
+                let quiet = now - util::seconds_of(&a.seen_at).unwrap_or(0);
+                let known = keys.iter().any(|k| format!("{KEY_AGENT}{k}") == a.worker.id);
+                if known && quiet <= SILENT_S {
+                    continue;
+                }
+                if let Some(c) = a.card.take() {
+                    stop(t, evs, &c, State::Away, "No signal for 20 minutes")?;
+                }
+                if !known || quiet > GONE_S {
+                    drop_agent(t, evs, Source::Agent, &a.worker.id)?;
+                } else if a.worker.state != State::Away {
+                    a.worker.state = State::Away;
+                    put_agent(t, evs, Source::Agent, &a)?;
+                }
+            }
+            t.execute("DELETE FROM events WHERE seq<=?1", [seq(t)? - KEEP_EVENTS])?;
+            Ok(())
+        })
+    }
+
+    // ---- cards that mirror another place ----
+    /// Makes the cards of `source` match `cards`, announcing only what changed.
+    pub fn mirror(&self, source: Source, cards: Vec<Card>) -> Res<()> {
+        self.change(|t, evs| {
+            let old: Vec<Card> = all(t, "SELECT data FROM cards WHERE source=?1", [source.key()])?;
+            let mut old: HashMap<String, Card> = old.into_iter().map(|c| (c.id.clone(), c)).collect();
+            let bulk = cards.iter().filter(|c| !old.contains_key(&c.id)).count() > BULK;
+            let mut busy = HashSet::new();
+            for mut c in cards {
+                match old.remove(&c.id) {
+                    Some(o) => save(t, evs, &o, &mut c)?,
+                    None => {
+                        put(t, &c)?;
+                        event(t, evs, Some(source), "created", json!({ "card": c }))?;
+                    }
+                }
+                if let Some(w) = c.agent {
+                    busy.insert(w.id.clone());
+                    put_agent(t, evs, source, &Agent { worker: w, card: Some(c.id), seen_at: c.updated_at })?;
+                }
+            }
+            for id in old.into_keys() {
+                t.execute("DELETE FROM cards WHERE id=?1", [&id])?;
+                event(t, evs, Some(source), "removed", json!({ "id": id }))?;
+            }
+            let agents: Vec<Agent> = all(t, "SELECT data FROM agents WHERE source=?1", [source.key()])?;
+            for a in agents.iter().filter(|a| !busy.contains(&a.worker.id)) {
+                drop_agent(t, evs, source, &a.worker.id)?;
+            }
+            if bulk {
+                evs.clear();
+                event(t, evs, None, "reset", Value::Null)?;
+            }
+            Ok(())
+        })
+    }
+    /// The place being mirrored went quiet: its agents stop moving, the cards stay.
+    pub fn mirror_away(&self, source: Source) -> Res<()> {
+        let mut cards: Vec<Card> = all(&lock(&self.con), "SELECT data FROM cards WHERE source=?1 ORDER BY ord", [source.key()])?;
+        for a in cards.iter_mut().filter_map(|c| c.agent.as_mut()) {
+            a.state = State::Away;
+        }
+        self.mirror(source, cards)
+    }
+    /// Forgets a source: its cards, its agents and every event that quoted them.
+    pub fn purge(&self, source: Source) -> Res<()> {
+        let k = source.key();
+        self.change(|t, evs| {
+            let n = t.execute("DELETE FROM cards WHERE source=?1", [k])? + t.execute("DELETE FROM agents WHERE source=?1", [k])? + t.execute("DELETE FROM events WHERE source=?1", [k])?;
+            if source == Source::Demo {
+                t.execute("DELETE FROM touched", [])?;
+                // A key's agent may have been playing with an example card.
+                let left: Vec<Agent> = all(t, "SELECT data FROM agents WHERE source='agent'", [])?;
+                for mut a in left {
+                    if a.card.as_deref().is_some_and(|c| matches!(find(t, c), Ok(None))) {
+                        a.card = None;
+                        a.worker.state = State::Idle;
+                        a.worker.step = String::new();
+                        put_agent(t, evs, Source::Agent, &a)?;
+                    }
+                }
+            }
+            if n > 0 {
+                event(t, evs, None, "reset", Value::Null)?;
+            }
+            Ok(())
+        })?;
+        // The write-ahead log would keep the old pages around.
+        lock(&self.con).query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(())
+    }
+    /// Changes one example card from the script, unless someone already played with it.
+    pub fn play(&self, id: &str, f: impl FnOnce(&mut Card)) -> Res<()> {
+        self.change(|t, evs| {
+            if t.query_row("SELECT 1 FROM touched WHERE id=?1", [id], |_| Ok(())).optional()?.is_some() {
+                return Ok(());
+            }
+            let Some(old) = find(t, id)? else { return Ok(()) };
+            let mut c = old.clone();
+            f(&mut c);
+            c.updated_at = util::now();
+            c.done_at = (c.column == Column::Done).then(|| old.done_at.clone().unwrap_or_else(util::now));
+            save(t, evs, &old, &mut c)?;
+            match (&old.agent, c.agent) {
+                (_, Some(w)) => put_agent(t, evs, Source::Demo, &Agent { worker: w, card: Some(c.id), seen_at: c.updated_at }),
+                (Some(w), None) => {
+                    let idle = Worker { state: State::Idle, step: String::new(), ..w.clone() };
+                    put_agent(t, evs, Source::Demo, &Agent { worker: idle, card: None, seen_at: c.updated_at })
+                }
+                _ => Ok(()),
+            }
+        })
+    }
+}
+/// The example script leaves alone a card that a person or a real agent changed.
+fn touch(t: &Transaction, c: &Card) -> Res<()> {
+    if c.source == Source::Demo {
+        t.execute("INSERT OR IGNORE INTO touched VALUES(?1)", [&c.id])?;
+    }
+    Ok(())
+}
+fn stop(t: &Transaction, evs: &mut Events, id: &str, state: State, step: &str) -> Res<()> {
+    let Some(old) = find(t, id)? else { return Ok(()) };
+    let mut c = old.clone();
+    detach(t, evs, &mut c, state, step)?;
+    if c.column == Column::Working {
+        c.column = Column::Next;
+    }
+    c.updated_at = util::now();
+    save(t, evs, &old, &mut c)
+}

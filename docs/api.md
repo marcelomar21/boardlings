@@ -1,0 +1,63 @@
+# API
+
+Everything runs on `http://127.0.0.1:4747` (next free port if taken). JSON in and out. This file is the contract between `src/` and `web/`.
+
+## Rules for every request
+
+- `Host` must be a loopback name with our port, the host given with `--host`, or exactly the one of `--public-url`, which takes the place of `--host` here. Anything else: 403.
+- If `Origin` is present it must be our own: `http://` and the `Host`, or exactly the address given with `--public-url`. No CORS headers are ever sent. `Sec-Fetch-Site: cross-site` is refused, except a top-level `GET /` and the OAuth callback.
+- Writes from the page need `X-Boardlings: 1` and `Content-Type: application/json`. Agents use `Authorization: Bearer <key>`.
+- With `--host`, `--public-url` or `--require-key`, every route except `/enter` and its assets needs the access key (session cookie, HttpOnly, SameSite=Strict, and Secure with `--public-url`).
+- `POST /enter` `{ key }`: 200 sets the session cookie for seven days, 401 wrong key, 429 too many tries. Open without the key: `/enter`, `/enter.js`, `/enter.css`, `/base.css`, `/strings.js`, `/theme.js`, `/favicon.svg`, `/health`.
+- Errors: `{ "error": "short_code", "message": "plain sentence" }` with 400, 401, 403, 404, 409, 413, 422, 429 or 503.
+
+## Reading
+
+- `GET /health` → `{ "ok": true, "version": "0.1.0" }`
+- `GET /api/board` → `{ seq, now, demo, locked, cards[], agents[], t3 }`. `locked`: this board asks for the access key, so the page offers to sign out
+- `GET /api/live?since=<seq>` → server-sent events. `event: change`, `id: <seq>`, `data`: Event. Missed too much: `event: reload`. The page closes its line five seconds after its tab is hidden, and asks for what it missed when it is seen again. Comment every 20 s. Honors `Last-Event-ID`.
+
+### Card
+```
+{ id, source: "you" | "agent" | "t3" | "demo", title, note, column: "you" | "next" | "working" | "waiting" | "done",
+  project: string | null, link: url | null, pulls: [{ url, state: "open" | "merged" | "closed" | null }],
+  agent: { id, name, kind, model, state, step } | null, reason: "input" | "failed" | "background" | null,
+  readOnly: bool, createdAt, updatedAt, doneAt: iso | null, version }
+```
+Cards with `source: "t3"` are mirrors: `readOnly` is true and any write returns 409.
+
+### Agent
+`{ id, name, kind, model, state: "working" | "waiting" | "idle" | "away", step, card: id | null, seenAt }`.
+One per live conversation. `kind` is the provider instance (for example `codex`). The page picks the character from `id`.
+
+### Event
+`{ seq, at, type, card?: Card, before?: { column }, agent?: Agent, t3?: T3, id? }`
+`type`: `created` · `moved` · `done` · `sent_back` · `edited` · `progress` · `agent` · `agent_gone` · `removed` · `t3` · `reset`.
+
+## Writing
+
+- `POST /api/cards` `{ title, note?, column?, project?, link? }` → Card
+- `PATCH /api/cards/:id` changed fields plus optional `version` (409 if stale) → Card
+- `DELETE /api/cards/:id`. An agent can only delete the cards it made
+- `POST /api/cards/:id/work` `{ step }` (agents) · `DELETE /api/cards/:id/work`
+- `POST /api/demo` `{ on: bool }`
+- `POST /api/leave` → 204. Signs out: every session sent with the request ends on the server and the cookie is deleted. A live line of that session closes within 20 seconds.
+
+Limits: title 200 characters, note 4,000, request 64 kB, 12 live lines, 16 requests at once, 256 connections, 5 seconds for a new connection to send its first request. `POST /enter` has a limit of its own: 1 kB, 32 at once, 4 seconds to send it.
+
+## T3 Code
+
+T3: `{ state: "not_found" | "found" | "connecting" | "connected" | "lost" | "expired", origin: url | null, since: iso | null, threads: n, message: string | null }`
+
+- `POST /api/t3/find` `{ origin? }` → T3. Loopback origins only. While `lost`, it tries again now instead of waiting up to a minute; the news arrives as a `t3` event.
+- `POST /api/t3/connect` → `{ url }`, the T3 Code approval page. Open it in a new tab.
+- `GET /t3/callback` finishes the sign-in and shows a small page that says to go back to the board.
+- `POST /api/t3/disconnect` → `{ revoked: bool }`. Local token and T3 cards are always deleted. `false` means T3 Code could not be reached, so it must be revoked there.
+
+The token never leaves its file: not in the API, not in events, not in logs.
+
+## Agents over MCP
+
+A key from `boardlings key new <name>` opens `/mcp` and the routes for reading and for cards above. By default it does **not** see T3 Code: the mirrored cards, their agents and their events are left out, `t3` is `null`, and asking for one of those cards by its id answers 404. `boardlings key new <name> --with-t3` makes a key that sees them. An agent deletes only the cards it made (403 `not_yours`), and connecting T3 Code, the example and signing out belong to the person (403 `person_only`).
+
+`POST /mcp` (Streamable HTTP, stateless) takes such a key. Tools: `board_read`, `card_add`, `card_update`, `card_done`, `work_start`, `work_stop`.
