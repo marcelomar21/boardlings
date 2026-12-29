@@ -62,6 +62,7 @@ test("connect, watch, lose, find again, expire, connect again, disconnect", asyn
     assert.ok(p.opened[n].url.startsWith(t3.origin + "/oauth/authorize"), "the approval page opened in a new tab");
     const page = await fetch(p.opened[n].url).then((r) => r.text()), back = /href="([^"]+)"/.exec(page)[1].replace(/&amp;/g, "&");
     assert.equal((await fetch(back)).status, 200);
+    await p.cdp("Page.bringToFront"); // the person comes back from the approval tab, which had hidden this one
     await p.has("#t3-now", "Connected");
   };
   await approve();

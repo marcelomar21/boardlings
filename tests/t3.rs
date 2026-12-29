@@ -332,12 +332,20 @@ async fn what_is_left_to_revoke_stays_until_the_person_acts() {
 async fn connecting_ends_the_example_and_survives_a_restart() {
     let f = t3_code().await;
     f.set(|f| f.threads = vec![thread("a", "running", json!({}))]);
-    let b = board(Setup { t3: Some(f.port), demo: true, background: true, ..Default::default() }).await;
+    let b = board(Setup { t3: Some(f.port), demo: true, ..Default::default() }).await;
+    // It follows T3 Code in a runtime of its own, which can end the way a program does.
+    let life = tokio::runtime::Runtime::new().unwrap();
+    {
+        let _inside = life.enter();
+        boardlings::http::background(&b.app);
+    }
     assert_eq!(b.state().await["demo"], true);
     b.get(&f.approve(&sign_in(&b).await)).await;
     let s = b.until("connected", |b| b["t3"]["state"] == "connected" && b["demo"] == false).await;
     assert_eq!((s["demo"].as_bool(), s["cards"].as_array().unwrap().len()), (Some(false), 1));
     let dir = b.dir.clone();
+    // Two programs never share a folder: the first one ends, and only then the second one opens.
+    tokio::task::spawn_blocking(move || drop(life)).await.unwrap();
     // The same folder, opened again, before the first answer from T3 Code.
     let again = board_in(dir, Setup { t3: Some(f.port), ..Default::default() }).await;
     let s = again.state().await;

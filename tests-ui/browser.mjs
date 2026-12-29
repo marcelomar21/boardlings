@@ -59,7 +59,7 @@ const KEYS = { Enter: 13, Escape: 27, Tab: 9, ArrowUp: 38, ArrowDown: 40, ArrowL
 async function openPage(send, listeners, { width = 1440, height = 900, scale = 1, dark = false, still = false, touch = false, language = "en-US", beside = null } = {}) {
   // Its own cookies, storage and connections, or those of the page it is opened beside.
   const { browserContextId } = beside || await send("Target.createBrowserContext");
-  const { targetId } = await send("Target.createTarget", { url: "about:blank", browserContextId, width, height });
+  const { targetId } = await send("Target.createTarget", { url: "about:blank", browserContextId, ...(beside ? {} : { width, height }) }); // a tab has the size of its window
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   const cdp = (method, params) => send(method, params, sessionId);
   const problems = [], opened = []; // everything the console complained about, and tabs opened by the page
@@ -97,13 +97,14 @@ async function openPage(send, listeners, { width = 1440, height = 900, scale = 1
       await sleep(40);
     }
   };
-  /** The middle of the first visible match, after bringing it into view. `text` narrows by content. */
+  /** The middle of the first visible match, after bringing it into view and out from under anything fixed. `text` narrows by content. */
   const spot = (selector, text) => until(`${selector} ${text || ""} on screen`, (selector, text) => {
     const el = [...document.querySelectorAll(selector)].find((e) => e.getClientRects().length && !e.disabled && (!text || e.textContent.includes(text)));
     if (!el) return null;
     let r = el.getBoundingClientRect();
-    if (r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth) { el.scrollIntoView({ block: "center", inline: "center" }); r = el.getBoundingClientRect(); }
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    const middle = () => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 }), free = () => { const { x, y } = middle(); return el.contains(document.elementFromPoint(x, y)); };
+    if (r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth || !free()) { el.scrollIntoView({ block: "center", inline: "center" }); r = el.getBoundingClientRect(); }
+    return free() ? middle() : null;
   }, selector, text);
   const mouse = (type, p, more) => cdp("Input.dispatchMouseEvent", { type, x: p.x, y: p.y, button: "left", clickCount: 1, ...more });
   const page = {
