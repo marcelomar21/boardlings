@@ -181,6 +181,47 @@ test("what needs the person, what is done, what the person moves and an agent on
   await soon("Two", "next");
 });
 
+/** Three stopped, and the server has it in Up next. The page still shows it in Working. */
+async function keeping(t) {
+  const it = await pair(t), { b, p, ids, stop } = it, card = `.card[data-id$="${ids.Three}"]`;
+  const server = async () => (await b.ask("GET", "/api/board")).cards.find((c) => c.id === ids.Three).column;
+  await stop("Juniper", "Three");
+  await p.until("it says that it stopped", (s) => document.querySelector(s + " .bl").dataset.state === "idle", card);
+  assert.deepEqual([await server(), (await cards(p, "working"))[0]], ["next", "Three"]);
+  const lands = (column) => p.within(3, "Three in " + column, (s, c) => document.querySelector(s)?.closest(".column").dataset.column === c, card, column);
+  return { ...it, card, server, lands };
+}
+
+test("a card that keeps its place and is finished goes back to where the server had it", async (t) => {
+  const { p, card, server, lands } = await keeping(t);
+  await p.click(card + " .stamp");
+  await lands("done");
+  await p.rest();
+  assert.equal(await server(), "done");
+  await p.click(".toast button", "Undo");
+  await lands("next");
+  await p.rest();
+  assert.equal(await server(), "next");
+});
+
+test("when finishing it fails, the page shows where the server has it, and it does not stay in Working", async (t) => {
+  const { p, card, server, lands } = await keeping(t);
+  await p.run(() => { const real = window.fetch; window.fetch = (url, how) => (how?.method === "PATCH" ? Promise.reject(new TypeError("no network")) : real(url, how)); });
+  await p.click(card + " .stamp");
+  await p.until("it says so", () => document.querySelector(".toast"));
+  await lands("next");
+  await p.rest();
+  assert.deepEqual([await server(), await cards(p, "working")], ["next", ["Four", "One", "Two"]]);
+});
+
+test("a card that keeps its place goes at once where the person drops it", async (t) => {
+  const { p, card, server, lands } = await keeping(t);
+  await p.drag(await p.spot(card + " h3"), await p.spot('.column[data-column="next"] h2'));
+  await lands("next");
+  await p.rest();
+  assert.equal(await server(), "next");
+});
+
 for (const [size, page] of [["a computer", COMPUTER], ["a phone", PHONE]]) test(`on ${size}, the card in use stays in Working while others start and stop`, async (t) => {
   const { p, work, stop } = await pair(t, page, 14);
   const where = () => p.run(() => { const c = document.activeElement.closest(".card"); return c && [c.querySelector("h3").textContent, Math.round(c.getBoundingClientRect().top)]; });

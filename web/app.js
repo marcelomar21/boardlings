@@ -146,10 +146,12 @@ function cardStays({ card, type, over }) {
   if (over || !old || old.column !== "working" || old.version > card.version || !works(old, old.agent?.state)) return false;
   if (card.lostSince || ["you", "done"].includes(card.column) || (card.column === "working" && card.agent?.state === "working")) return false;
   linger("card " + card.id, { type: type === "commented" ? "moved" : type, card });
-  S.cards.set(card.id, { ...card, column: "working", agent: card.agent || { ...old.agent, state: "idle" }, stays: true });
+  S.cards.set(card.id, { ...card, column: "working", agent: card.agent || { ...old.agent, state: "idle" }, stays: card });
   render();
   return true;
 }
+/** The card as the server has it. The one on the page may still be keeping its place, and nothing that the person does starts from there. */
+const actual = (id) => { const card = S.cards.get(id); return card?.stays || card; };
 /** The same in the list of agents. Without `agent`, it is not there any more. */
 function agentStays({ agent, id = agent.id, type, over }) {
   const old = S.agents.get(id);
@@ -208,8 +210,9 @@ const actions = {
   async remove(id) { const card = S.cards.get(id); if (card) await source.ask("DELETE", path(card)); S.cards.delete(id); render(); },
   /** Where the space asks what shows that a card is done, the page asks before it moves anything. */
   async move(id, column, dropped) {
-    const card = S.cards.get(id);
-    if (!card || card.readOnly || card.column === column) return false;
+    const card = actual(id);
+    if (!card || card.readOnly || S.cards.get(id).column === column) return false;
+    if (card.column === column) { mine(card, "moved", dropped); return true; } // it was about to go there by itself
     if (column === "done" && S.rules[card.space]?.proof && card.source !== "demo") { openFinish(id); return false; }
     try { return await actions.put(id, column, { dropped }); }
     catch (error) {
@@ -220,7 +223,7 @@ const actions = {
   },
   /** `false`: somebody finished it first, and nothing was sent. */
   async finish(id, proof) {
-    const card = S.cards.get(id);
+    const card = actual(id);
     if (!card) throw new RequestError(404);
     if (card.column === "done") return false;
     await actions.put(id, "done", { proof });
@@ -229,7 +232,7 @@ const actions = {
   },
   /** Shows at once, and goes back if the server refuses. */
   async put(id, column, { dropped, proof }) {
-    const card = S.cards.get(id);
+    const card = actual(id);
     const guess = { ...card, why: undefined, missing: undefined, waitingFor: undefined, proof, column, doneAt: column === "done" ? new Date(Date.now() + S.skew).toISOString() : null };
     mine(guess, "moved", dropped);
     try {
@@ -246,7 +249,7 @@ const actions = {
     }
   },
   async toggleDone(id) {
-    const card = S.cards.get(id);
+    const card = actual(id);
     if (!card) return;
     const done = card.column !== "done";
     if (await actions.move(id, done ? "done" : "next") && done) told(card);
