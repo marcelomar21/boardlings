@@ -602,6 +602,7 @@ async fn a_day_of_work(exe: &Path) -> Vec<String> {
     let (page, builder, printer) = ("", keys[0].as_str(), keys[1].as_str());
     let mut told: Vec<String> = vec![];
     let mut ids: Vec<String> = vec![];
+    let mut since = 0;
     let call = |name: &str, args: serde_json::Value| json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
     // `{0}`: the first card that was made, and so on.
     let day = [
@@ -665,15 +666,22 @@ async fn a_day_of_work(exe: &Path) -> Vec<String> {
             ids.push(a.json()["id"].as_str().unwrap().into());
         }
         told.push(format!("{method} {path} {}\n{}", a.status, a.body));
+        // Whatever comes after new rules is news. What was before them is not told again.
+        if (method, path.as_str(), a.status) == ("PATCH", "/api/rules", 200) {
+            since = raw(r.1, "GET", "/api/board", &[], None).await.json()["seq"].as_i64().unwrap();
+        }
     }
     // And what an open page heard of all that.
-    let mut l = Live::open(r.1, "/api/live?since=0", "").await;
+    let mut l = Live::open(r.1, &format!("/api/live?since={since}"), "").await;
     told.extend(l.until("\"removed\"").await.lines().filter(|l| l.starts_with("data:")).map(String::from));
     let all = told.join("\n--\n");
     let hours: std::collections::BTreeSet<String> = all.split('"').filter(|w| boardlings::util::seconds_of(w).is_some() && w.len() > 10).map(String::from).collect();
     let all = ids.iter().enumerate().fold(all, |t, (n, id)| t.replace(id.as_str(), &format!("<card {n}>")));
     // One event may come in the same instant as another in one of the runs, so an hour is only an hour.
     let all = hours.iter().fold(all, |t, h| t.replace(h.as_str(), "<hour>"));
+    // The numbers of a space where nothing has happened yet start at the clock.
+    let clocks: std::collections::BTreeSet<String> = all.split(|c: char| !c.is_ascii_digit()).filter(|n| n.len() == 13).map(String::from).collect();
+    let all = clocks.iter().fold(all, |t, n| t.replace(n.as_str(), "<clock>"));
     all.lines().map(String::from).collect()
 }
 /// Whoever does not set up a sign-in gets the same answers as from the version before, to the letter.

@@ -140,7 +140,7 @@ test("text from outside is only ever text, and only http links are links", async
     data.cards.push({ ...base, id: "bad-1", title: "Bad link", link: "javascript:window.pwned=1", pulls: [{ url: "javascript:window.pwned=1", state: "open" }, { url: "data:text/html,x", state: null }], agent, reason: "input", updatedAt: now });
     data.cards.push({ ...base, id: "bad-2", title: "Good link", link: "https://example.com/a?b=<i>", pulls: [{ url: "https://example.com/r/pull/7", state: "merged" }], agent: null });
     data.agents = [{ ...agent, card: "bad-1", seenAt: now }];
-    await p.cdp("Fetch.fulfillRequest", { requestId: m.requestId, responseCode: 200, responseHeaders: [{ name: "content-type", value: "application/json" }], body: Buffer.from(JSON.stringify(data)).toString("base64") });
+    await p.cdp("Fetch.fulfillRequest", { requestId: m.requestId, responseCode: 200, responseHeaders: [{ name: "content-type", value: "application/json" }], body: Buffer.from(JSON.stringify(data)).toString("base64") }).catch(() => {}); // it may be gone by now too
   });
   t.after(intercept);
   await p.go(b.url);

@@ -147,7 +147,7 @@ The agent keys are made and ended on the server, so nobody sees them on the page
 
 Good to know:
 
-- In the settings of a space, **Your name** can be a guest: write their address, or what comes before the `@`, as `Ana Souza` for `ana.souza@example.com`. Then that guest settles the cards that wait for this person, and other guests only comment on them.
+- In the settings of a space, **Your name** can be a guest: write what comes before the `@` of their address, as `Ana Souza` for `ana.souza@example.com`. The whole address works too, but everybody who opens the space reads what is written there. Then that guest settles the cards that wait for this person, and other guests only comment on them.
 - A session lasts seven days on each device. **Sign out** ends that one, and **Sign out of all devices** ends all of that person.
 - Closing an account at the provider does not end a session that is already here. Remove the person from the list too.
 - The list knows people by email address, and keeps the first account that comes in with each one. If your provider gives an old address to somebody new, they do not get in. When it is the same person with a new account, unlink the old one: **Unlink account** under **People**, or `boardlings people release`. Each provider has accounts of its own, so after a change of provider the first one to come in counts again.
