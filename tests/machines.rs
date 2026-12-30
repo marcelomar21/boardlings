@@ -508,6 +508,19 @@ async fn no_nickname_of_an_account_comes_from_another_machine() {
     life.end().await;
 }
 
+/// The name of the machine is nowhere else on this card: not in its title, nor in its project.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_finds_a_card_by_its_machine() {
+    let f = three().await;
+    f.far("m-cellar", "Cellar", far(vec![thread("a", "running", json!({ "title": "damp chat", "projectId": "p2" }))], &[("p2", "wall-paint")]));
+    let b = connected(&f).await;
+    until(&b, "four cards", |b| b["cards"].as_array().unwrap().len() == 4 && card(b, "damp chat")["project"] == "wall-paint").await;
+    let key = b.app.access.new_key("builder", true, "main").unwrap();
+    let read = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "board_read", "arguments": { "search": "CELLAR" } } });
+    let found = b.with_key(&key, "POST", "/mcp", read).await.json()["result"]["structuredContent"].clone();
+    let cards = found["cards"].as_array().unwrap();
+    assert!(cards.len() == 1 && cards[0]["title"] == "damp chat", "{found}");
+}
 /// A conversation is only for reading, whichever machine it comes from: also with the rules of the space on, once it is done, and while
 /// its machine does not answer. The person, a key and a tool all hear the same.
 #[tokio::test(flavor = "multi_thread")]

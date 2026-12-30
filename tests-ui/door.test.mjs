@@ -87,3 +87,17 @@ test("what a door left out is told until the person has read it", async (t) => {
   assert.deepEqual((await b.ask("GET", "/api/board")).leftOut, []);
   assert.equal(await p.run(() => document.activeElement.id), "board");
 });
+
+test("a door with too many cards says so, and what an agent finished does not repeat its text", async (t) => {
+  const { b, p } = await scene(t, {});
+  await b.ask("PATCH", "/api/rules", { asks: [] });
+  const password = b.command(["door", "new", "shop", "--per-hour", "1000"]), key = b.command(["key", "new", "builder"]);
+  let n = 0;
+  await Promise.all([1, 2, 3, 4].map(async () => { while (n < 202) assert.equal(await knock(b, password, { title: "Error " + ++n }), 202); }));
+  await p.until("the notice", () => /^\d errors? from the door shop (was|were) left out since .+ Doors have as many cards here as they may/.test(document.getElementById("bar").textContent));
+  const agent = (path, body, method = "POST") => fetch(b.url + path, { method, headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json());
+  const { card } = await agent("/api/queue/take", { step: "Reading" });
+  assert.match(card.title, /^Error /);
+  assert.equal((await agent("/api/cards/" + card.id, { column: "done" }, "PATCH")).column, "done");
+  await p.until("what it finished", () => [...document.querySelectorAll(".agent-step")].some((x) => x.textContent === "Finished a card from the door shop"));
+});
