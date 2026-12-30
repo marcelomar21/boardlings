@@ -21,7 +21,7 @@ export async function board({ demo = true, host = null, t3 = null, port = null }
   if (!existsSync(PROGRAM)) throw new Error("Build the program first: cargo build");
   const data = mkdtempSync(join(tmpdir(), "boardlings-data-")), nowhere = "http://127.0.0.1:" + (await freePort());
   port ??= await freePort();
-  const it = { port, url: "http://127.0.0.1:" + port, output: "" };
+  const it = { port, url: "http://127.0.0.1:" + port, data, output: "" };
   it.start = async () => {
     it.child = spawn(PROGRAM, ["--no-open", "--port", String(port), ...(host ? ["--host", host] : [])], {
       stdio: ["ignore", "pipe", "pipe"],

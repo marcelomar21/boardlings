@@ -3,6 +3,7 @@ import { Source, RequestError, cardIn, inTheSpace } from "/data.js";
 import { S, current, here, showPick, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName, missingNames } from "/board.js";
 import { mountPanel, openCard, openNew, openT3, openSettings, openFinish, openArchive, refresh, explain } from "/panel.js";
 import { forgetText } from "/form.js";
+import { counts } from "/machines.js";
 import { t } from "/strings.js";
 import { h, byId, memory } from "/util.js";
 import * as gestures from "/choreography.js";
@@ -49,7 +50,7 @@ async function load() {
     if (!listening) { listening = true; source.listen({ change: receive, reload: load, status }); if (document.hidden) source.hidden(true); }
   } catch (error) { failed(error); }
 }
-const count = (column) => [...S.cards.values()].filter((card) => card.column === column && here(card)).length;
+const count = (column) => [...S.cards.values()].filter((card) => card.column === column && here(card) && counts(card)).length;
 function failed(error) {
   if (error.status === 401) return status("locked");
   if (!(error instanceof RequestError)) console.error(error);
@@ -233,12 +234,13 @@ const actions = {
     catch (error) { toast(explain(error), { bad: true }); }
   },
   async demo(on) { try { await source.ask("POST", inTheSpace("/api/demo", current()), { on }); await load(); byId("board").focus(); } catch (error) { toast(explain(error), { bad: true }); } },
-  async t3Find(origin) {
-    const before = S.t3, answer = await source.ask("POST", "/api/t3/find", origin ? { origin } : {});
+  /** `replace`: the person knows that this ends the connection there is. */
+  async t3Find(origin, replace) {
+    const before = S.t3, answer = await source.ask("POST", "/api/t3/find", origin ? { origin, ...(replace && { replace }) } : {});
     if (S.t3 === before) S.t3 = answer; // an event that came meanwhile is newer than this answer
     render();
   },
-  async t3Projects() { return (await source.ask("GET", "/api/t3/projects")).projects; },
+  async t3Projects() { return source.ask("GET", "/api/t3/projects"); },
   async t3Send(id, space) { return (await source.ask("POST", "/api/t3/projects", { id, space })).projects; },
   async t3Connect() { return source.ask("POST", "/api/t3/connect"); },
   async t3Disconnect() { const answer = await source.ask("POST", "/api/t3/disconnect"); await load(); return answer; },

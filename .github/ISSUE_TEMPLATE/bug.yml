@@ -13,5 +13,5 @@ body:
     attributes: { label: "How can we repeat it?" }
   - type: input
     id: system
-    attributes: { label: System and version, placeholder: "macOS 15, boardlings 0.2.0, T3 Code 0.1.16" }
+    attributes: { label: System and version, placeholder: "macOS 15, boardlings 0.3.0, T3 Code 0.1.16" }
     validations: { required: true }

@@ -15,7 +15,7 @@ async fn a_card_from_birth_to_done() {
     assert_eq!((c["title"].as_str(), c["column"].as_str(), c["source"].as_str(), c["version"].as_i64()), (Some("Fix <b>it</b>"), Some("next"), Some("you"), Some(1)));
     let mut keys: Vec<&str> = c.as_object().unwrap().keys().map(String::as_str).collect();
     keys.sort();
-    assert_eq!(keys, ["agent", "column", "createdAt", "doneAt", "id", "link", "note", "project", "pulls", "readOnly", "reason", "source", "title", "updatedAt", "version"]);
+    assert_eq!(keys, ["agent", "column", "createdAt", "doneAt", "id", "link", "lostSince", "machine", "note", "project", "pulls", "readOnly", "reason", "source", "title", "updatedAt", "version"]);
     let p = format!("/api/cards/{}", c["id"].as_str().unwrap());
     let r = b.send("PATCH", &p, json!({ "column": "done", "version": 1 })).await.json();
     assert!(r["doneAt"].is_string() && r["version"] == 2);

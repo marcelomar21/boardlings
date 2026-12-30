@@ -13,7 +13,9 @@ for p in "$1"/boardlings-*.tar.gz "$1"/boardlings-*.zip; do
   esac
   [ -f "$f" ] || { echo "scan-packages: $(basename "$p") has no program" >&2; exit 1; }
   node scripts/check-binary.mjs "$f"
-  strings -a "$f" >"$f.txt"
+  # A table of bits (0x55…, 0x33…) that falls next to `StripPrefixError`, and TruffleHog takes the two
+  # for a key of a service called Fixer. Only a line that is exactly this table is left out.
+  strings -a "$f" | grep -vxF 'UUUUUUUUUUUUUUUU3333333333333333' >"$f.txt"
   strings -a -e l "$f" >"$f.wide.txt"
   count=$((count + 1))
 done

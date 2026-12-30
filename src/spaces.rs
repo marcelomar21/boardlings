@@ -5,7 +5,7 @@ use crate::demo::Demo;
 use crate::paths;
 use crate::store::{fail, Fail, Res, Source, Store};
 use crate::util::{self, lock};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
@@ -32,7 +32,7 @@ pub fn no_space() -> Fail {
 }
 fn broken(id: &str) -> impl Fn(rusqlite::Error) -> Fail + '_ {
     move |e| {
-        eprintln!("could not open the space {id}: {e}");
+        crate::err!("could not open the space {id}: {e}");
         storage()
     }
 }
@@ -73,7 +73,7 @@ impl Spaces {
         let file = self.dir.as_ref().ok_or_else(no_space)?.join(paths::space_file(id));
         let store = Store::open_existing(&file).map_err(|e| if lock(&self.bad).insert(id.into()) { broken(id)(e) } else { storage() })?;
         if lock(&self.bad).remove(id) {
-            eprintln!("the space {id} opens again");
+            crate::err!("the space {id} opens again");
         }
         let store = Arc::new(store);
         let s = Arc::new(Space { id: id.into(), demo: Demo::new(store.clone(), false, false)?, store });
@@ -147,7 +147,7 @@ pub fn create(dir: &Path, access: &Access, name: &str) -> Res<String> {
 /// Deletes what came from T3 Code in every space. It only opens the files: a `Space` would start the example again, over what the person
 /// changed in it.
 pub fn forget_t3(dir: &Path, access: &Access) -> Res<()> {
-    let mut done = Ok(());
+    let mut done = access.keep_seen(&BTreeMap::new());
     for r in access.spaces()? {
         let file = if r.id == MAIN { paths::DATABASE.into() } else { paths::space_file(&r.id) };
         done = done.and(Store::open_existing(&dir.join(file)).map_err(broken(&r.id)).and_then(|s| s.purge(Source::T3)));
