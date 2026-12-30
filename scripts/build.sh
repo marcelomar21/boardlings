@@ -22,6 +22,9 @@ case "$build" in windows-*)
   # short one (RUNNER~1). Git Bash must not rewrite them.
   export CFLAGS="-d1trimfile:$home\\ -d1trimfile:$(cygpath -d "$HOME")\\" MSYS2_ENV_CONV_EXCL=CFLAGS ;;
 esac
+# Without this, a program for macOS has a table with the names of 7,500 functions that nobody calls from outside. It takes 740 KB, and
+# two pieces of names of the cryptography can fall next to each other there and look like a key to the scanners.
+case "$build" in macos-*) flags="$flags${sep}-Clink-arg=-Wl,-no_exported_symbols" ;; esac
 CARGO_ENCODED_RUSTFLAGS=$flags cargo build --release --locked --target "$target"
 node scripts/check-binary.mjs "target/$target/release/boardlings$ext"
 node scripts/package.mjs "target/$target/release/boardlings$ext" "$build" "$out"
