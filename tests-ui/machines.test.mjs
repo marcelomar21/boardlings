@@ -50,17 +50,19 @@ test("a conversation has nothing to write in, from whichever machine, also with 
   await b.ask("PATCH", "/api/rules", { owner: "Ana", personTag: "needs-ana", proof: true });
   await connect(b);
   await p.go(b.url);
-  await p.until("all the cards", () => document.querySelectorAll(".card").length === 6);
-  assert.deepEqual(await p.run(() => [document.querySelectorAll(".card .machine").length, document.querySelectorAll(".card.movable, .card .stamp, .card .act, .card .due, .card-more").length]), [6, 0]);
+  await p.until("all the cards", () => document.querySelectorAll(".card").length === 5 && document.querySelector("#resting .count")?.textContent === "1");
+  assert.deepEqual(await p.run(() => [document.querySelectorAll(".card .machine").length, document.querySelectorAll(".card.movable, .card .stamp, .card .act, .card .due, .card-more").length]), [5, 0]);
   for (const [title, machine] of [["Prune the roses", "This computer"], ["Oil the hinges", BARN], ["Fold the leaflet", "This computer"], ["Sweep the attic", ATTIC]]) {
-    await p.click(".card-open", title);
+    const rests = title === "Sweep the attic"; // it stopped, and that is not done
+    if (rests) await p.click("#resting");
+    await p.click(rests ? ".stored summary" : ".card-open", title);
     await p.has("#drawer .facts", machine);
     assert.equal(await p.run(() => document.querySelectorAll("#drawer form, #drawer .talk, #drawer .why, #drawer textarea, #drawer .danger").length), 0, title);
     await p.key("Escape");
     await p.until("closed", () => !document.getElementById("drawer").open);
   }
   // What is done over there is not for this archive.
-  await p.click(".stored-open");
+  await p.click("#column-done .stored-open");
   await p.has("#drawer", "The archive is empty.");
   assert.equal(await p.run(() => document.querySelectorAll("#drawer .actions .button").length), 0);
   assert.deepEqual(p.problems, []);

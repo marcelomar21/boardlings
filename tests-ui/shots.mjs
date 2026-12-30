@@ -121,7 +121,7 @@ try {
     await shoot(`later-full-card-${look}`, later, page, [cards, tab("working"), (p) => p.click(".card-open", "Make a sign"), (p) => p.click(".form details summary"), (p) => p.run(() => { document.querySelector(".drawer-body").scrollTop = 0; document.querySelector(".drawer").scrollTop = 0; })]);
     await shoot(`later-resting-${look}`, later, page, [cards, (p) => p.click("#resting"), (p) => p.click(".stored summary")]);
     await shoot(`later-search-${look}`, later, page, [cards, tab("done"), (p) => p.type("#search", "the"), (p) => p.has("#archive-found", "archive")]);
-    await shoot(`later-archive-panel-${look}`, later, page, [cards, tab("done"), (p) => p.click(".stored-open"), (p) => p.click(".stored summary", "Paint the back wall")]);
+    await shoot(`later-archive-panel-${look}`, later, page, [cards, tab("done"), (p) => p.click("#column-done .stored-open"), (p) => p.click(".stored summary", "Paint the back wall")]);
     await shoot(`machines-you-${look}`, group, page, [cards, tab("you")]);
     await shoot(`machines-panel-${look}`, group, page, [panel, (p) => p.until("the machines", () => document.querySelector(".machine-group .place")), (p) => p.run(() => document.getElementById("t3-places").scrollIntoView())]);
     if (dark) return;
