@@ -53,7 +53,9 @@ pub fn value(p: &Page, from: usize) -> Option<(usize, usize)> {
         return Some(range);
     }
     if let Some(end) = gone(p, from).or_else(|| quoted(p, from)) {
-        return Some((from, end));
+        // The class of a field in PHP, `"password":"Db":private]`, and not its value: that one is after the `]`.
+        let seen = [":private]", ":protected]"].iter().find(|w| p.text[end..].starts_with(**w)).map_or(0, |w| w.len() - 1);
+        return Some((from, end + seen));
     }
     // A list, as in `["x y", "z"]`, and the letters that code puts before a text, as in `b'x y'`.
     let open = if s.starts_with(['[', '(', '{']) { s.len() - s.trim_start_matches(|c: char| "[({".contains(c) || c.is_whitespace()).len() } else { 0 };
@@ -110,10 +112,10 @@ pub fn second(p: &Page, from: usize) -> Option<(usize, usize)> {
 }
 
 /// What is between a tag that has the name in an attribute and its end: `<entry key="password">x</entry>`. Not what comes after a
-/// tag that has no end, such as `<input name="password">`.
+/// tag that has no end, such as `<input name="password">`, nor a place in a page, `<a name="session">`.
 pub fn tagged(p: &Page, from: usize) -> Option<(usize, usize)> {
     let (before, rest) = (&p.text[..from], &p.text[from..]);
-    let tag = before[before.rfind('<')? + 1..].split(|c: char| c.is_whitespace() || c == '>').next()?;
+    let tag = before[before.rfind('<')? + 1..].split(|c: char| c.is_whitespace() || c == '>').next().filter(|t| !t.eq_ignore_ascii_case("a"))?;
     let start = from + rest.len() - rest.trim_start().len();
     if let Some(data) = p.text[start..].strip_prefix("<![CDATA[") {
         let start = p.text.len() - data.len();
@@ -125,7 +127,7 @@ pub fn tagged(p: &Page, from: usize) -> Option<(usize, usize)> {
 }
 /// The values that a database shows between parentheses: `(id, token)=(7, x)`.
 pub fn key(p: &Page, from: usize) -> Option<(usize, usize)> {
-    Some((from, p.closing(from).unwrap_or_else(|| p.line(from))))
+    Some((from, p.closing(from).or_else(|| p.text[from..].find(')').map(|n| from + n)).unwrap_or_else(|| p.line(from))))
 }
 
 /// What YAML may say of a value before it, `!vault |` and `&main x`, or a note, `# why`, with the value on the next line.

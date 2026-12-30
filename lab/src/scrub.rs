@@ -178,7 +178,7 @@ fn forms() -> &'static [Vec<Form>; 2] {
             // An object of PHP says who may see a field: `[password:protected] => x`, `["password":"Db":private]=>`.
             after("password", &["protected]", "private]"], &format!(r#"(?i)\[\\*["']?(?:[\w .-]*(?:{SECRET}|authorization|cookie)[\w .-]*|{in_quotes})\\*["']?(?::[\w\\"']+)?:(?:protected|private)\][ \t]*=>{next}"#), read::value, said),
             // The row of a database that is there already: `Key (token)=(x) already exists.`
-            after("password", &[")=("], &format!(r"(?i)\((?:[^=\n]*(?:{SECRET}|authorization|cookie)[^=\n]*|(?:{in_key})(?:[^\w=\n][^=\n]*)?)\)=\("), read::key, said),
+            after("password", &[")=("], &format!(r"(?i)\((?:[^=\n]*(?:{SECRET}|authorization|cookie)[^=\n]*|(?:{in_key}|[^=\n]*_auth)(?:[^\w=\n][^=\n]*)?)\)=\("), read::key, said),
             // To the end of the line: what comes after a header is part of it more often than not.
             after("authorization", &["authorization", "cookie", "x-"], &format!(r"(?i)(?:{header}){then}"), read::header, said),
             form("password", &["://"], r#"(?i)[a-z][a-z0-9+.-]*://([^\s/"'<>@:]*:[^\s"'<>]*|[^\s/"'<>@]+)@"#, said),
@@ -809,7 +809,7 @@ mod tests {
             ("<entry key='smtp.pass'>\n  ?\n</entry>", "<entry key='smtp.pass'>~</entry>"),
             ("<string name=\"api_key\">?</string><string name=\"title\">Shop</string>", "<string name=\"api_key\">~</string><string name=\"title\">Shop</string>"),
             ("<entry key=\"token\"><![CDATA[a<b ?]]></entry>", "<entry key=\"token\"><![CDATA[~]]></entry>"),
-            ("<entry key=\\\"token\\\">?<\\/entry>", "<entry key=\\\"token\\\">~\\/entry>"),
+            ("<entry key=\\\"token\\\">?<\\/entry>", "<entry key=\\\"token\\\">~<\\/entry>"),
             // An object of PHP.
             ("[password:protected] => ?\n[port] => 1", "[password:~ => ~\n[port] => 1"),
             ("[pass:private] => ?", "[pass:~ => ~"),
@@ -820,7 +820,7 @@ mod tests {
             ("CREATE ROLE app WITH LOGIN PASSWORD '?' VALID", "CREATE ROLE app WITH LOGIN PASSWORD ~ VALID"),
             ("ALTER USER app PASSWORD 'it''s ?';", "ALTER USER app PASSWORD ~;"),
             ("DETAIL: Key (token)=(?) already exists.", "DETAIL: Key (token)=(~) already exists."),
-            ("Key (shop_id, lower(pass::text))=(7, a) ?) already exists.", "Key (shop_id, lower(pass:~ ~) already exists."),
+            ("Key (shop_id, lower(pass::text))=(7, a) ?) already exists.", "Key (shop_id, lower(pass:~) already exists."),
             // With colors, as a terminal gets them.
             ("password\u{1b}[39m: \u{1b}[32m'two ?'\u{1b}[39m, port: 1", "password: ~, port: 1"),
             ("\u{1b}[1;33mDB_PASS\u{1b}[0m=?", "DB_PASS=~"),
@@ -916,6 +916,7 @@ mod tests {
             "Unexpected token: |\n  12 | const a = b || c\n     |           ^\n    at parse (/srv/app/src/parse.js:12:9)",
             "SyntaxError: Unexpected token: >\n  <Shop / >\n    at parse (/srv/app/src/parse.js:12:9)\n    at run (/srv/app/src/run.js:3:1)",
             "Expected token: >\n  let x = y\n    at 3:14",
+            "<h2><a name=\"session_limit\">How long it lasts</a></h2>",
             "<label><input name=\"password\"> Your password</label> <p key=\"title\">Shop</p>",
             "Key (id)=(48213) already exists. Key (shop_id, email)=(7, x) is not here",
             "ERROR: password column of PASSWORD type is not known",
@@ -1036,6 +1037,7 @@ mod tests {
             ("order 987654321 was not paid", "order [removed: phone] was not paid"),
             ("Unexpected token: punc (,)", "Unexpected token: [removed: password] (,)"),
             ("{\"password\":[\"is too short\"]}", "{\"password\":[removed: password]"),
+            ("<string name=\"forgot_password\">Forgot it?</string>", "<string name=\"forgot_password\">[removed: password]</string>"),
             ("credentials: username: bob", "credentials: [removed: password] bob"),
             ("/orders?page=2&token_type=bearer", "/orders?page=2&token_type=[removed: password]"),
             ("session_id: 48213 not found", "session_id: [removed: password] not found"),
