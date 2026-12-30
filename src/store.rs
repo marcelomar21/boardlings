@@ -168,6 +168,9 @@ pub struct Card {
     /// Version 0.1.0 does not know it, so a card that it wrote or changed is left without one.
     #[serde(default, skip_serializing)]
     pub t3_project: Option<String>,
+    /// The name of its group in T3 Code. It may decide the space too, and is kept and hidden the same way.
+    #[serde(default, skip_serializing)]
+    pub t3_group: Option<String>,
     #[serde(flatten)]
     pub more: More,
     /// Worked out by `Rules::shown`, never stored.
@@ -222,6 +225,7 @@ impl Card {
             machine: None,
             lost_since: None,
             t3_project: None,
+            t3_group: None,
             more: More::default(),
             why: None,
             missing: vec![],
@@ -237,7 +241,16 @@ impl Card {
     }
     /// The same to someone looking at the board: when it was made or last touched, and by whom, does not count.
     fn looks_like(&self, o: &Card) -> bool {
-        Card { created_at: o.created_at.clone(), updated_at: o.updated_at.clone(), version: o.version, t3_project: o.t3_project.clone(), changed_by: o.changed_by.clone(), proved_by: o.proved_by.clone(), ..self.clone() } == *o
+        Card {
+            created_at: o.created_at.clone(),
+            updated_at: o.updated_at.clone(),
+            version: o.version,
+            t3_project: o.t3_project.clone(),
+            t3_group: o.t3_group.clone(),
+            changed_by: o.changed_by.clone(),
+            proved_by: o.proved_by.clone(),
+            ..self.clone()
+        } == *o
     }
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -484,6 +497,9 @@ fn put(t: &Transaction, c: &Card) -> Res<()> {
     let mut data = serde_json::to_value(Card { more: More::default(), why: None, missing: vec![], archived: None, ..c.clone() })?;
     if let Some(p) = &c.t3_project {
         data["t3Project"] = json!(p);
+    }
+    if let Some(g) = &c.t3_group {
+        data["t3Group"] = json!(g);
     }
     if let Some(o) = data.as_object_mut() {
         o.retain(|k, _| !BY.contains(&k.as_str()));
@@ -1291,8 +1307,8 @@ impl Store {
                     Some(o) => {
                         save(t, evs, None, &o, &mut c)?;
                         // Not in what `save` compares: nobody sees it.
-                        if c.t3_project != o.t3_project {
-                            t.execute("UPDATE cards SET data=json_set(data,'$.t3Project',?2) WHERE id=?1", params![c.id, c.t3_project])?;
+                        if c.t3_project != o.t3_project || c.t3_group != o.t3_group {
+                            t.execute("UPDATE cards SET data=json_set(data,'$.t3Project',?2,'$.t3Group',?3) WHERE id=?1", params![c.id, c.t3_project, c.t3_group])?;
                         }
                         if let Some(w) = c.agent.clone() {
                             put_agent(t, evs, source, &Agent { worker: w, card: Some(c.id.clone()), seen_at: c.updated_at.clone(), said: None })?;
@@ -1351,35 +1367,22 @@ impl Store {
         }
         Ok(())
     }
-    /// The person changed what stays off the board. Older events may quote a conversation that is not here any more, so all of them go.
+    /// Takes out the T3 Code cards that do not belong here and gives them back, for the space where they do. Older events may quote a
+    /// conversation that is not here any more, and do not say its project, so all of them go.
     /// `tell`: the open pages read the board again even when another `boardlings` already took the cards out.
-    pub fn leave_out(&self, takes: impl Fn(&Card) -> bool, tell: bool) -> Res<()> {
-        self.change(|t, evs| {
-            let mut gone = tell;
-            for c in cards(t, "WHERE source='t3'", [])?.iter().filter(|c| takes(c)) {
-                gone = true;
+    pub fn take_out(&self, goes: impl Fn(&Card) -> bool, tell: bool) -> Res<Vec<Card>> {
+        let out = self.change(|t, evs| {
+            let mut out = cards(t, "WHERE source='t3' ORDER BY ord", [])?;
+            out.retain(&goes);
+            for c in &out {
                 t.execute("DELETE FROM cards WHERE id=?1", [&c.id])?;
                 t.execute("DELETE FROM agents WHERE id=?1", [&c.id])?;
             }
-            forget_t3_events(t, evs, gone)
+            forget_t3_events(t, evs, tell || !out.is_empty())?;
+            Ok(out)
         })?;
         self.scrub();
-        Ok(())
-    }
-    /// Takes out the cards of a T3 Code project, to give them to another space.
-    pub fn take_project(&self, project: &str) -> Res<Vec<Card>> {
-        let cards = self.change(|t, evs| {
-            let cards = cards(t, "WHERE source='t3' AND data->>'$.t3Project'=?1 ORDER BY ord", [project])?;
-            for c in &cards {
-                t.execute("DELETE FROM cards WHERE id=?1", [&c.id])?;
-                t.execute("DELETE FROM agents WHERE id=?1", [&c.id])?;
-            }
-            // Even with no card left: the events do not say the project of a conversation that is gone.
-            forget_t3_events(t, evs, !cards.is_empty())?;
-            Ok(cards)
-        })?;
-        self.scrub();
-        Ok(cards)
+        Ok(out)
     }
     pub fn adopt(&self, cards: &[Card]) -> Res<()> {
         self.change(|t, evs| {

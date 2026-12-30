@@ -2,8 +2,9 @@
 //! The list of spaces lives in `board.db`, with the keys (`access.rs`), so other `boardlings` commands can change it under a running board.
 use crate::access::{Access, Row, MAIN};
 use crate::demo::Demo;
+use crate::leave_out::LeaveOut;
 use crate::paths;
-use crate::store::{fail, Fail, Res, Source, Store};
+use crate::store::{fail, Card, Fail, Res, Source, Store};
 use crate::util::{self, lock};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -108,6 +109,12 @@ impl Spaces {
         }
         done
     }
+    /// Follows a rule that changed, in the spaces that open. Says whether that was all of them.
+    pub fn place(&self, rule: &LeaveOut, tell: bool) -> Res<bool> {
+        let (open, bad) = self.all()?;
+        let open: Vec<_> = open.iter().map(|s| (s.id.as_str(), &*s.store)).collect();
+        place(&open, rule, tell).map(|()| bad.is_empty())
+    }
     /// Catches up with what the `boardlings space` commands did.
     pub fn sync(&self) -> Res<()> {
         let now = self.list()?;
@@ -158,12 +165,34 @@ pub fn forget_t3(dir: &Path, access: &Access) -> Res<()> {
     }
     done
 }
-/// Takes what the owner leaves out of every space, for a command. A running board notices the change by itself and tells its pages.
+/// Follows the rule of the owner in every space, for a command. A running board notices the change by itself and tells its pages.
 pub fn leave_out(dir: &Path, access: &Access) -> Res<()> {
-    let (rule, mut done) = (access.leave_out()?, Ok(()));
+    let (rule, mut open, mut done) = (access.leave_out()?, vec![], Ok(()));
     for r in access.spaces()? {
         let file = if r.id == MAIN { paths::DATABASE.into() } else { paths::space_file(&r.id) };
-        done = done.and(Store::open_existing(&dir.join(file)).map_err(broken(&r.id)).and_then(|s| s.leave_out(|c| rule.takes(c), false)));
+        match Store::open_existing(&dir.join(file)).map_err(broken(&r.id)) {
+            Ok(s) => open.push((r.id, s)),
+            Err(e) => done = done.and(Err(e)),
+        }
+    }
+    let open: Vec<_> = open.iter().map(|(id, s)| (id.as_str(), s)).collect();
+    done.and(place(&open, &rule, false))
+}
+/// Moves the conversations that are already on the boards to where the rule wants them. They leave every space first: for a moment one may be
+/// nowhere, but never in two places. One that goes to a space that did not open leaves too, and comes with a later reading.
+fn place(open: &[(&str, &Store)], rule: &LeaveOut, tell: bool) -> Res<()> {
+    let (mut out, mut done) = (vec![], Ok(()));
+    for (id, s) in open {
+        match s.take_out(|c| !rule.stays(c, id), tell) {
+            Ok(l) => out.extend(l),
+            Err(e) => done = done.and(Err(e)),
+        }
+    }
+    for (id, s) in open {
+        let l: Vec<Card> = out.extract_if(.., |c| rule.space_of(c) == Some(*id)).collect();
+        if !l.is_empty() {
+            done = done.and(s.adopt(&l));
+        }
     }
     done
 }

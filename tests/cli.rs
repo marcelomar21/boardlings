@@ -182,9 +182,36 @@ fn says_who_it_is_and_refuses_nonsense() {
         &["t3", "leave-out", "--project", "two\nlines"],
         &["t3", "leave-out", "--project", "The name of a project"],
         &["key", "list", "--title", "x"],
+        &["t3", "route", "--title", "x"],
+        &["t3", "route", "--space", "main"],
+        &["t3", "route", "--title", "none", "--space", "main"],
+        &["t3", "route", "--group", "x", "--space", "nowhere"],
+        &["t3", "route", "--project", "p1", "--space", "main"],
+        &["t3", "leave-out", "--group", "x"],
     ] {
         assert!(!run(&d.0, bad).0, "{bad:?}");
     }
+}
+
+#[test]
+fn a_title_or_a_group_gets_a_space() {
+    let t = Temp::new();
+    let said = |args: &[&str]| {
+        let (ok, text) = run(&t.0, args);
+        assert!(ok, "{args:?}: {text}");
+        text
+    };
+    said(&["space", "new", "Garden"]);
+    assert_eq!(said(&["t3", "route"]), "Space by how the title begins: none\nSpace by group: none\n");
+    said(&["t3", "route", "--title", "[plants]", "--title", "[trees]", "--space", "garden"]);
+    let both = "Space by how the title begins:\n  [plants] -> garden\n  [trees] -> garden\nSpace by group:\n  Seeds -> main\n";
+    assert_eq!(said(&["t3", "route", "--group", "Seeds", "--space", "main"]), both);
+    // Each command leaves the rule of the other alone.
+    said(&["t3", "leave-out", "--title", "[private]"]);
+    assert_eq!(said(&["t3", "route"]), both);
+    assert_eq!(said(&["t3", "route", "--title", "none", "--title", "[roots]", "--group", "none", "--space", "garden"]), "Space by how the title begins:\n  [roots] -> garden\nSpace by group: none\n");
+    assert_eq!(said(&["t3", "route", "--title", "none"]), "Space by how the title begins: none\nSpace by group: none\n");
+    assert!(said(&["t3", "leave-out"]).starts_with("Left out, by how the title begins: [private]\n"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

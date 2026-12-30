@@ -17,7 +17,7 @@ Each space has a `store.rs` of its own. `spaces.rs` keeps them, and the guard in
 | `store.rs` | Cards, agents and events. Every change passes here, inside a transaction, and is announced only once stored |
 | `t3.rs` | Finding T3 Code, the sign-in, the reading loop, the linked machines, each on a task of its own, turning conversations into cards. See [t3-code.md](t3-code.md) |
 | `http.rs` | Routes, the guard every request passes, protective headers, the live line, the embedded page |
-| `leave_out.rs` | Which conversations of T3 Code stay off the board: the rule, how a title is compared, and where a project that is left out is kept |
+| `leave_out.rs` | Which conversations of T3 Code stay off the board, and which space each of the others goes to: the rule, how a title is compared, and where a project that is left out is kept |
 | `rules.rs` | What a space asks of a card for an agent, whether finishing takes proof, and which cards only the person settles. Works out the column that is shown |
 | `mcp.rs` | The eleven tools for agents |
 | `door.rs` | The doors for errors: who may knock, what a report may say, and the one answer it gets. See [doors.md](doors.md) |
@@ -114,6 +114,8 @@ A conversation that starts to belong to another space leaves the old one without
 ### Conversations that stay off the board
 
 The rule is in `board.db`, for all spaces. `T3::heed` reads it and takes out what it covers from what was read, before `deal` puts anything in a space, and keeps only the ids, in memory, to count them and to be sure they are in no space. If the rule cannot be read, nothing is written. A running board looks at the rule every second, so that the terminal can change it.
+
+The same rule says which space a conversation is in. `LeaveOut::space_of` is the only one that decides it, by title, group and project, for a reading (`T3::deal`), for a project that is sent somewhere (`T3::send_project`) and for the cards that are already stored (`spaces::place`). A card always leaves the old space before it goes to the new one.
 
 When a conversation goes, SQLite could keep a piece of it: `secure_delete` clears the place of a row, but not a copy that is left behind when rows move inside a page. So `Store::scrub` writes the file again (`VACUUM`) and empties the log beside it, whenever a card of T3 Code leaves a space. If something is in the way, the next reading tries again. `tests/leave_out.rs` looks for the titles in every byte of the data folder, of the copy and of what the program prints.
 

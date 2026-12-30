@@ -105,12 +105,12 @@ boardlings space rename studio "Print shop"
 boardlings space delete studio               # asks first; the cards and keys go too
 ```
 
-With two or more, the top of the board shows them, with how many cards need you in each. **Everything** puts them together, for you only: an agent never sees another space, nor that it exists. The cards you already had are in the main space. Under **T3 Code** you choose where each project goes; the others go to the main one.
+With two or more, the top of the board shows them, with how many cards need you in each. **Everything** puts them together, for you only: an agent never sees another space, nor that it exists. The cards you already had are in the main space. Under **T3 Code** you choose where each project goes; the others go to the main one. `boardlings t3 route` also chooses by how the title begins or by group: see [which space a conversation is in](docs/t3-code.md#which-space-a-conversation-is-in).
 
 ## Privacy
 
 - The board listens only on `127.0.0.1`, so other computers cannot reach it. Other accounts of this same computer can: if you share it, stop the board and start it with `boardlings --require-key`.
-- From T3 Code it reads the title, status, dates, project, model and pull request links of each conversation. **It never reads your messages.** See [docs/t3-code.md](docs/t3-code.md).
+- From T3 Code it reads the title, status, dates, project, group, model and pull request links of each conversation. **It never reads your messages.** See [docs/t3-code.md](docs/t3-code.md).
 - It uses three tools of T3 Code, to list conversations, projects and linked machines. It asks for read access only, and refuses anything more.
 - The access key stays in a file only you can read.
 - **Boardlings sends nothing out**: no telemetry and no update check. Only with `--sign-in`, on a server, does it also ask the account provider you chose who is entering. An agent you give a key to can read the board, and what it reads goes wherever that agent sends it.
