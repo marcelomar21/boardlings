@@ -376,9 +376,15 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
     await p.has("#leave-now", say.leaveNow.one.replace("{n}", 1));
     await check(p, "a project that is left out");
     await p.choose("#place-0", "main");
+    await p.until("it is back", () => document.getElementById("leave-now").hidden);
     await p.key("Escape");
-    await p.run(async () => { const { S, render } = await import("/board.js"); S.spaces[1].broken = true; render(); });
-    await p.has("#bar", say.spaceBroken.replace("{name}", "Studio"));
+    // The page reads the board again after a project comes back, and that would undo what is made up here.
+    await p.until("the bar", async (text) => {
+      const { S, render } = await import("/board.js");
+      S.spaces[1].broken = true;
+      render();
+      return document.getElementById("bar").textContent.includes(text);
+    }, say.spaceBroken.replace("{name}", "Studio"));
     await check(p, "a space that did not open");
     await p.click('.space-pick[data-space="studio"]');
     await sleep(1200); // the board looks at the list once a second
