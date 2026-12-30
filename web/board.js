@@ -495,10 +495,11 @@ function renderStored() {
   if (sought.key !== key) {
     // The same search asked again keeps what it said until the new answer comes.
     Object.assign(sought, { key, asked, found: sought.asked === asked ? sought.found : [] });
+    const last = sought.found; // of these words, whatever is looked for by the time the answer comes
     clearTimeout(sought.wait);
     if (key) sought.wait = setTimeout(async () => {
       // A space that does not answer keeps what it said last, if the same was asked.
-      const found = await Promise.all(places.map(async (space) => ({ space, n: await act.read(space, words, 0).then((page) => page.total, () => sought.found.find((x) => x.space === space)?.n || 0) })));
+      const found = await Promise.all(places.map(async (space) => ({ space, n: await act.read(space, words, 0).then((page) => page.total, () => last.find((x) => x.space === space)?.n || 0) })));
       if (sought.key === key) { sought.found = found.filter((x) => x.n); renderStored(); }
     }, 200);
   }
