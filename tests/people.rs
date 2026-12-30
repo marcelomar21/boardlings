@@ -1,0 +1,368 @@
+//! What each role gets from each door, and that a guest learns nothing about what is not theirs.
+mod common;
+use common::provider::*;
+use common::*;
+use serde_json::{json, Value};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+const ANA: &str = "ana@example.com";
+const BO: &str = "bo@example.com";
+const CY: &str = "cy@example.com";
+
+/// The board of `signed`, with a guest who opens only the studio.
+async fn with_guest(s: Setup) -> (Board, Provider) {
+    let p = provider().await;
+    let b = signed(&p, s).await;
+    b.app.access.set_person(BO, false, false, &["studio".into()], true).unwrap();
+    (b, p)
+}
+/// Somebody who is in, without the way through the provider.
+fn cookie(b: &Board, email: &str) -> String {
+    format!("boardlings_session={}", b.app.access.open_session(email).unwrap().unwrap())
+}
+/// Only the status: some answers never end.
+async fn status(port: u16, method: &str, path: &str, who: &(&str, String), body: &str) -> u16 {
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let write = if method == "GET" { "" } else { "X-Boardlings: 1\r\nContent-Type: application/json\r\n" };
+    let who = if who.1.is_empty() { String::new() } else { format!("{}: {}\r\n", who.0, who.1) };
+    s.write_all(format!("{method} {path} HTTP/1.1\r\nHost: {NAME}\r\nConnection: close\r\n{who}{write}Content-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+    let mut head = [0; 12];
+    tokio::time::timeout(Duration::from_secs(20), s.read_exact(&mut head)).await.expect("no answer").unwrap();
+    std::str::from_utf8(&head[9..]).unwrap().parse().unwrap()
+}
+
+/// Any answer but a refusal: the route itself has tests of its own.
+const DOES: u16 = 0;
+/// Method, path, body, and what comes of it for: nobody, an agent of the studio, a guest of the studio, an owner.
+/// `{here}` is a new card of the studio and `{there}` one of the main space.
+const TABLE: &[(&str, &str, &str, [u16; 4])] = &[
+    // Open to anyone.
+    ("GET", "/health", "", [200, 200, 200, 200]),
+    ("GET", "/enter", "", [200, 200, 200, 200]),
+    ("GET", "/enter.js", "", [200, 200, 200, 200]),
+    ("POST", "/enter", "{\"key\":\"x\"}", [403, 403, 403, 403]),
+    ("POST", "/signin", "{}", [200, 200, 200, 200]),
+    ("GET", "/signin/back?state=x&code=y", "", [400, 400, 400, 400]),
+    // The page has no data. The same one goes to every person.
+    ("GET", "/", "", [303, 200, 200, 200]),
+    ("GET", "/app.js", "", [401, 200, 200, 200]),
+    ("GET", "/people.js", "", [401, 200, 200, 200]),
+    ("GET", "/board.db", "", [401, 404, 404, 404]),
+    // Reading.
+    ("GET", "/api/board", "", [401, 200, 200, 200]),
+    ("GET", "/api/board?space=studio", "", [401, 200, 200, 200]),
+    ("GET", "/api/board?space=main", "", [401, 404, 404, 200]),
+    ("GET", "/api/board?space=nowhere", "", [401, 404, 404, 404]),
+    ("GET", "/api/board?space=all", "", [401, 404, 200, 200]),
+    ("GET", "/api/live", "", [401, 200, 200, 200]),
+    ("GET", "/api/live?space=studio", "", [401, 200, 200, 200]),
+    ("GET", "/api/live?space=main", "", [401, 404, 404, 200]),
+    ("GET", "/api/live?space=all", "", [401, 404, 200, 200]),
+    // Cards.
+    ("POST", "/api/cards?space=studio", "{\"title\":\"x\"}", [401, 201, 201, 201]),
+    ("POST", "/api/cards", "{\"title\":\"x\"}", [401, 201, 201, 201]),
+    ("POST", "/api/cards?space=main", "{\"title\":\"x\"}", [401, 404, 404, 201]),
+    ("POST", "/api/cards?space=all", "{\"title\":\"x\"}", [401, 404, 404, 404]),
+    ("PATCH", "/api/cards/{here}?space=studio", "{\"title\":\"x\"}", [401, 200, 200, 200]),
+    ("PATCH", "/api/cards/{there}?space=main", "{\"title\":\"x\"}", [401, 404, 404, 200]),
+    ("PATCH", "/api/cards/{there}?space=studio", "{\"title\":\"x\"}", [401, 404, 404, 404]),
+    ("DELETE", "/api/cards/{here}?space=studio", "", [401, 403, 200, 200]),
+    ("DELETE", "/api/cards/{there}?space=main", "", [401, 404, 404, 200]),
+    ("DELETE", "/api/cards/{there}?space=studio", "", [401, 404, 404, 404]),
+    ("POST", "/api/cards/{here}/work?space=studio", "{\"step\":\"x\"}", [401, 200, 403, 403]),
+    ("POST", "/api/cards/{there}/work?space=main", "{\"step\":\"x\"}", [401, 404, 404, 403]),
+    ("DELETE", "/api/cards/{here}/work?space=studio", "", [401, 200, 200, 200]),
+    ("DELETE", "/api/cards/{there}/work?space=main", "", [401, 404, 404, 200]),
+    // Only for the owners.
+    ("POST", "/api/demo?space=studio", "{\"on\":false}", [401, 403, 403, 200]),
+    ("GET", "/api/people", "", [401, 403, 403, 200]),
+    ("POST", "/api/people", "{\"email\":\"dee@example.com\",\"role\":\"owner\"}", [401, 403, 403, 200]),
+    ("DELETE", "/api/people/cy@example.com", "", [401, 403, 403, 200]),
+    ("GET", "/api/t3/projects", "", [401, 403, 403, 200]),
+    ("POST", "/api/t3/projects", "{\"id\":\"x\",\"space\":\"studio\"}", [401, 403, 403, DOES]),
+    ("POST", "/api/t3/find", "{\"origin\":1}", [401, 403, 403, 422]),
+    ("POST", "/api/t3/connect", "{}", [401, 403, 403, DOES]),
+    ("POST", "/api/t3/disconnect", "{}", [401, 403, 403, 200]),
+    ("GET", "/t3/callback?state=x", "", [401, 400, 403, 400]),
+    // Only for an agent.
+    ("POST", "/mcp", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}", [401, 200, 401, 401]),
+    ("GET", "/mcp", "", [401, 405, 405, 405]),
+    // A person signs out. An agent has nothing to sign out of.
+    ("POST", "/api/leave", "{}", [401, 403, 204, 204]),
+    ("POST", "/api/leave", "{\"everywhere\":true}", [401, 403, 204, 204]),
+    // What does not exist looks closed to whoever may not look.
+    ("GET", "/api/nothing", "", [401, 404, 403, 404]),
+    ("POST", "/api/board", "{}", [401, 404, 403, 404]),
+];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_route_for_every_role() {
+    let (b, _) = with_guest(Setup::default()).await;
+    let key = b.app.access.new_key("printer", false, "studio").unwrap();
+    // Every route the server has is in the table, so a new one cannot be forgotten here.
+    let source = include_str!("../src/http.rs");
+    let mut routes: Vec<&str> = source[source.find("pub fn routes").unwrap()..].split(".route(").skip(1).map(|r| r.split(',').next().unwrap().trim().trim_matches('"')).collect();
+    for r in &mut routes {
+        *r = match *r {
+            "signin::START" => boardlings::signin::START,
+            "signin::BACK" => boardlings::signin::BACK,
+            r => r,
+        };
+        let head = r.split('{').next().unwrap();
+        let tail = r.split('}').nth(1).unwrap_or("");
+        assert!(
+            TABLE.iter().any(|t| {
+                let p = t.1.split('?').next().unwrap();
+                if r.contains('{') {
+                    p.len() > head.len() && p.starts_with(head) && p.ends_with(tail)
+                } else {
+                    p == *r
+                }
+            }),
+            "{r} is not in the table"
+        );
+    }
+    assert!(routes.len() > 15);
+
+    let mut wrong = vec![];
+    for (method, path, body, want) in TABLE {
+        for (n, role) in ["nobody", "agent", "guest", "owner"].iter().enumerate() {
+            let card = |space: &str| b.app.spaces.get(space).unwrap().store.create(&boardlings::store::Actor::You, &json!({ "title": "A card" })).unwrap().id;
+            let path = path.replace("{here}", &card("studio")).replace("{there}", &card("main"));
+            b.app.access.set_person(CY, false, false, &["main".into()], false).unwrap();
+            let who = match *role {
+                "nobody" => ("Cookie", String::new()),
+                "agent" => ("Authorization", format!("Bearer {key}")),
+                "guest" => ("Cookie", cookie(&b, BO)),
+                _ => ("Cookie", cookie(&b, ANA)),
+            };
+            let got = status(b.port, method, &path, &who, body).await;
+            if if want[n] == DOES { [401, 403].contains(&got) } else { got != want[n] } {
+                wrong.push(format!("{method} {path} for {role}: {got}, not {}", want[n]));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_does_not_know_that_there_are_other_spaces() {
+    let (b, _) = with_guest(Setup { background: true, ..Default::default() }).await;
+    let (ana, bo) = (cookie(&b, ANA), cookie(&b, BO));
+    for (space, title) in [("main", "Pick the paper"), ("studio", "Water the plants")] {
+        assert_eq!(b.at(&ana, "POST", &format!("/api/cards?space={space}"), Some(json!({ "title": title }))).await.status, 201);
+    }
+    let key = b.app.access.new_key("hidden-agent", false, "main").unwrap();
+    let there = b.at(&ana, "GET", "/api/board?space=main", None).await.json()["cards"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(b.with_key(&key, "POST", &format!("/api/cards/{there}/work"), json!({ "step": "hidden step" })).await.status, 200);
+    let secrets = ["Pick the paper", "main", "Main", "hidden", there.as_str(), ANA, "https://"];
+    let mut before = vec![];
+    for path in ["/api/board", "/api/board?space=studio", "/api/board?space=all"] {
+        let r = b.at(&bo, "GET", path, None).await;
+        assert!(r.body.contains("Water the plants") && !secrets.iter().any(|s| r.body.contains(s)), "{path} {}", r.body);
+        let v = r.json();
+        assert_eq!((v["me"].clone(), v["t3"].clone()), (json!({ "email": BO, "role": "guest", "t3": false }), Value::Null));
+        before.push(v);
+    }
+    assert_eq!(before[2]["spaces"], json!([{ "id": "studio", "name": "Studio", "demo": false, "broken": false }]));
+    // One that exists and one that does not are the same answer, to the letter.
+    for (method, path, body) in [("GET", "/api/board?space=", None), ("GET", "/api/live?space=", None), ("POST", "/api/cards?space=", Some(json!({ "title": "x" })))] {
+        let (one, other) = (b.at(&bo, method, &format!("{path}main"), body.clone()).await, b.at(&bo, method, &format!("{path}made-up"), body).await);
+        assert_eq!((one.status, &one.body), (404, &other.body), "{path}");
+        assert_eq!(one.head.replace(|c: char| c.is_ascii_digit(), ""), other.head.replace(|c: char| c.is_ascii_digit(), ""));
+    }
+    let (one, other) = (b.at(&bo, "PATCH", &format!("/api/cards/{there}"), Some(json!({ "title": "x" }))).await, b.at(&bo, "PATCH", "/api/cards/made-up", Some(json!({ "title": "x" }))).await);
+    assert_eq!((one.status, one.body), (404, other.body));
+
+    // The open line, while everything happens in the space of the others and to the list of spaces.
+    let (seq, list) = (&before[2]["seq"], before[2]["list"].as_str().unwrap());
+    let mut live = Live::open_as(b.port, &format!("/api/live?space=all&since=studio:{}&list={list}", seq["studio"]), &head(&bo)).await;
+    b.at(&ana, "POST", "/api/cards?space=main", Some(json!({ "title": "Another hidden one" }))).await;
+    boardlings::spaces::create(&b.dir.0, &b.app.access, "Hidden garden").unwrap();
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    b.app.access.rename_space("main", "Hidden name").unwrap();
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let after = b.at(&bo, "GET", "/api/board?space=all", None).await.json();
+    assert_eq!((&after["list"], &after["spaces"], &after["seq"]), (&before[2]["list"], &before[2]["spaces"], &before[2]["seq"]), "not even a mark that changes");
+    b.at(&ana, "POST", "/api/cards?space=studio", Some(json!({ "title": "The visible one" }))).await;
+    let heard = live.until("The visible one").await;
+    assert!(!heard.contains("reload") && !heard.contains("idden") && !heard.contains("main"), "{heard}");
+    // The name of their own space is news.
+    b.app.access.rename_space("studio", "Atelier").unwrap();
+    live.until("reload").await;
+}
+fn head(cookie: &str) -> String {
+    format!("Host: {NAME}\r\nCookie: {cookie}\r\n")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conversations_only_reach_a_guest_who_may_see_them() {
+    let f = t3_code().await;
+    f.set(|f| f.threads = vec![thread("plants", "running", json!({})), thread("poster", "running", json!({ "projectId": "p2", "title": "Autumn poster" }))]);
+    let p = provider().await;
+    let b = signed(&p, Setup { t3: Some(f.port), background: true, ..Default::default() }).await;
+    let ana = cookie(&b, ANA);
+    b.app.access.send_project("p2", "studio").unwrap();
+    b.app.access.set_person(BO, false, false, &["studio".into()], true).unwrap();
+    b.app.access.set_person(CY, false, true, &["studio".into()], true).unwrap();
+    let r = b.at(&ana, "POST", "/api/t3/connect", Some(json!({}))).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(b.at(&ana, "GET", &f.approve(r.json()["url"].as_str().unwrap()), None).await.status, 200);
+    let mut all = json!({});
+    for _ in 0..300 {
+        all = b.at(&ana, "GET", "/api/board?space=all", None).await.json();
+        if all["cards"].as_array().unwrap().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!((all["cards"].as_array().unwrap().len(), all["t3"]["threads"].as_i64()), (2, Some(2)));
+    let (bo, cy) = (cookie(&b, BO), cookie(&b, CY));
+    for path in ["/api/board", "/api/board?space=all"] {
+        let r = b.at(&bo, "GET", path, None).await;
+        assert!(r.json()["cards"] == json!([]) && r.json()["t3"].is_null() && !r.body.contains("t3-") && !r.body.contains("poster"), "{}", r.body);
+        let r = b.at(&cy, "GET", path, None).await.json();
+        assert_eq!((r["cards"].as_array().unwrap().len(), r["t3"]["threads"].as_i64(), r["cards"][0]["title"].as_str()), (1, Some(1), Some("Autumn poster")), "{r:#}");
+    }
+    for (who, want) in [(&bo, 404), (&cy, 409)] {
+        assert_eq!(b.at(who, "PATCH", "/api/cards/t3-poster?space=studio", Some(json!({ "title": "x" }))).await.status, want);
+    }
+    let seq = b.at(&bo, "GET", "/api/board", None).await.json()["seq"].clone();
+    let (mut sees, mut does_not) = (Live::open_as(b.port, &format!("/api/live?since={seq}"), &head(&cy)).await, Live::open_as(b.port, &format!("/api/live?since={seq}"), &head(&bo)).await);
+    f.set(|f| f.threads[1]["title"] = json!("Winter poster"));
+    sees.until("Winter poster").await;
+    b.at(&ana, "POST", "/api/cards?space=studio", Some(json!({ "title": "By hand" }))).await;
+    let heard = does_not.until("By hand").await;
+    assert!(!heard.contains("poster"), "{heard}");
+    // The owner changes their mind, and the open board reads everything again.
+    b.at(&ana, "POST", "/api/people", Some(json!({ "email": CY, "role": "guest", "spaces": ["studio"], "t3": false }))).await;
+    assert!(sees.rest().await.contains("event: reload"));
+    assert!(!b.at(&cy, "GET", "/api/board", None).await.body.contains("poster"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_is_removed_stops_receiving_at_once() {
+    let (b, p) = with_guest(Setup { background: true, ..Default::default() }).await;
+    let ana = cookie(&b, ANA);
+    // On the board, with two devices open.
+    let (one, two) = (b.inside(&p, BO).await, b.inside(&p, BO).await);
+    let lines = (Live::open_as(b.port, "/api/live?space=all", &head(&one)).await, Live::open_as(b.port, "/api/live?space=studio", &head(&two)).await);
+    let r = b.at(&ana, "DELETE", "/api/people/bo%40example.com", None).await;
+    assert_eq!(r.status, 403, "without our header");
+    let r = raw(b.port, "DELETE", "/api/people/bo%40example.com", &[("Host", NAME), ("Cookie", &ana), OURS], None).await;
+    assert_eq!((r.status, r.json()["people"].as_array().unwrap().len()), (200, 1));
+    b.at(&ana, "POST", "/api/cards?space=studio", Some(json!({ "title": "After the goodbye" }))).await;
+    for l in [lines.0, lines.1] {
+        assert!(!l.rest().await.contains("After the goodbye"));
+    }
+    for c in [&one, &two] {
+        assert_eq!(b.at(c, "GET", "/api/board", None).await.status, 401);
+    }
+    assert_eq!(b.come_in(&p, BO).await.status, 403);
+    // Back on the list, the old sessions stay closed.
+    b.app.access.set_person(BO, false, false, &["studio".into()], true).unwrap();
+    assert_eq!(b.at(&one, "GET", "/api/board", None).await.status, 401);
+
+    // From the terminal: another program, with its own connection to the same file.
+    let terminal = boardlings::access::Access::open(Some(&b.dir.0.join("board.db"))).unwrap();
+    let bo = cookie(&b, BO);
+    let l = Live::open_as(b.port, "/api/live?space=studio", &head(&bo)).await;
+    terminal.remove_person(BO, false).unwrap();
+    // The very next event, without waiting for the board to look at the list.
+    b.at(&ana, "POST", "/api/cards?space=studio", Some(json!({ "title": "After the command" }))).await;
+    assert!(!l.rest().await.contains("After the command"));
+    // And with no event at all.
+    b.app.access.set_person(BO, false, false, &["studio".into()], true).unwrap();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let l = Live::open_as(b.port, "/api/live?space=studio", &head(&cookie(&b, BO))).await;
+    let t = std::time::Instant::now();
+    terminal.remove_person(BO, false).unwrap();
+    l.rest().await;
+    assert!(t.elapsed() < Duration::from_secs(3));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_loses_only_the_space_that_closed() {
+    let (b, _) = with_guest(Setup { background: true, ..Default::default() }).await;
+    let (ana, bo) = (cookie(&b, ANA), cookie(&b, BO));
+    let set = async |spaces: Value| b.at(&ana, "POST", "/api/people", Some(json!({ "email": BO, "role": "guest", "spaces": spaces }))).await.status;
+    let sees = async || b.at(&bo, "GET", "/api/board?space=all", None).await.json()["spaces"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(set(json!(["studio", "main"])).await, 200);
+    assert_eq!(sees().await, ["main", "studio"]);
+    let l = Live::open_as(b.port, "/api/live?space=all", &head(&bo)).await;
+    assert_eq!(set(json!(["main"])).await, 200);
+    assert!(l.rest().await.contains("reload"));
+    assert_eq!((sees().await, b.at(&bo, "GET", "/api/board?space=studio", None).await.status), (vec!["main".to_string()], 404));
+    // Their only space is deleted: they stay in, and see an empty board.
+    assert_eq!(set(json!(["studio"])).await, 200);
+    b.app.access.delete_space("studio").unwrap();
+    assert!(sees().await.is_empty());
+    assert_eq!((b.at(&bo, "GET", "/api/board", None).await.status, b.at(&bo, "POST", "/api/cards", Some(json!({ "title": "x" }))).await.status), (404, 404));
+    // Becoming an owner needs no new sign-in.
+    assert_eq!(b.at(&ana, "POST", "/api/people", Some(json!({ "email": BO, "role": "owner" }))).await.status, 200);
+    assert_eq!(sees().await, ["main"]);
+    assert_eq!(b.at(&bo, "GET", "/api/people", None).await.status, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signs_out_of_one_device_or_of_all() {
+    let (b, p) = with_guest(Setup { spare_key: true, ..Default::default() }).await;
+    let key = b.app.access.new_access_key().unwrap();
+    let spare = async || session(&b.at("", "POST", "/enter", Some(json!({ "key": key }))).await);
+    let (one, two, three) = (b.inside(&p, ANA).await, b.inside(&p, ANA).await, b.inside(&p, ANA).await);
+    let (bo, with_key, with_key_too) = (b.inside(&p, BO).await, spare().await, spare().await);
+    let is_in = async |c: &str| b.at(c, "GET", "/api/board", None).await.status == 200;
+    let l = Live::open_as(b.port, "/api/live", &head(&one)).await;
+    let r = b.at(&one, "POST", "/api/leave", Some(json!({}))).await;
+    assert!(r.status == 204 && r.header("set-cookie").unwrap().contains("Max-Age=0"));
+    l.rest().await;
+    assert!(!is_in(&one).await && is_in(&two).await && is_in(&three).await);
+    let l = Live::open_as(b.port, "/api/live", &head(&three)).await;
+    assert_eq!(b.at(&two, "POST", "/api/leave", Some(json!({ "everywhere": true }))).await.status, 204);
+    l.rest().await;
+    assert!(!is_in(&two).await && !is_in(&three).await);
+    assert!(is_in(&bo).await && is_in(&with_key).await, "nobody else was signed out");
+    assert_eq!(b.at(&with_key, "POST", "/api/leave", Some(json!({ "everywhere": true }))).await.status, 204);
+    assert!(!is_in(&with_key).await && !is_in(&with_key_too).await && is_in(&bo).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_open_lines_of_a_guest_do_not_use_up_those_of_the_owner() {
+    let (b, _) = with_guest(Setup::default()).await;
+    let (ana, bo) = (cookie(&b, ANA), cookie(&b, BO));
+    let mut open = vec![];
+    for _ in 0..12 {
+        open.push(Live::open_as(b.port, "/api/live", &head(&bo)).await);
+    }
+    let r = b.at(&bo, "GET", "/api/live", None).await;
+    assert_eq!((r.status, r.json()["error"].as_str()), (429, Some("too_many_tabs")));
+    Live::open_as(b.port, "/api/live", &head(&ana)).await;
+    drop(open);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_of_people_says_no_in_words() {
+    let (b, _) = with_guest(Setup::default()).await;
+    let ana = cookie(&b, ANA);
+    let r = b.at(&ana, "GET", "/api/people", None).await.json();
+    assert_eq!(r["me"], ANA);
+    assert_eq!(r["people"].as_array().unwrap().iter().map(|p| json!([p["email"], p["role"], p["spaces"], p["t3"]])).collect::<Vec<_>>(), [json!([ANA, "owner", [], true]), json!([BO, "guest", ["studio"], false])]);
+    for (body, status, code) in [
+        (json!({ "email": "bo", "role": "guest", "spaces": ["main"] }), 422, "bad_email"),
+        (json!({ "email": BO, "role": "guest", "spaces": [] }), 422, "no_spaces"),
+        (json!({ "email": BO, "role": "guest", "spaces": ["nowhere"] }), 404, "no_space"),
+        (json!({ "email": BO, "role": "admin" }), 422, "bad_field"),
+        (json!({ "email": BO }), 422, "bad_field"),
+        (json!({ "email": BO, "role": "guest", "spaces": "main" }), 422, "bad_field"),
+        (json!({ "email": BO, "role": "guest", "spaces": ["main"], "t3": "yes" }), 422, "bad_field"),
+        (json!({ "email": ANA, "role": "guest", "spaces": ["main"] }), 409, "last_owner"),
+    ] {
+        let r = b.at(&ana, "POST", "/api/people", Some(body.clone())).await;
+        assert_eq!((r.status, r.json()["error"].as_str()), (status, Some(code)), "{body}");
+    }
+    let gone = async |email: &str| raw(b.port, "DELETE", &format!("/api/people/{email}"), &[("Host", NAME), ("Cookie", &ana), OURS], None).await;
+    let (r, last) = (gone("nobody@example.com").await, gone(ANA).await);
+    assert_eq!((r.status, last.status, last.json()["error"].as_str()), (404, 409, Some("last_owner")));
+    assert_eq!(b.app.access.people().unwrap().len(), 2);
+}

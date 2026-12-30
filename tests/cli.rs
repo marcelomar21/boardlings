@@ -564,3 +564,218 @@ fn uninstall_takes_its_lines_out_of_the_shell_files() {
         assert!(!home.join(".config/fish/config.fish").exists(), "the installer had created it");
     }
 }
+
+// ---- people, and entering with an account ----
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_is_set_up_from_the_terminal() {
+    let t = Temp::new();
+    let secret = t.0.with_extension("secret");
+    std::fs::write(&secret, "made-up-client-secret\n").unwrap();
+    let file = secret.to_str().unwrap();
+    let all = ["--public-url", "https://board.example", "--sign-in", "http://127.0.0.1:9/accounts", "--client-id", "board", "--client-secret-file", file];
+    for (args, says) in [
+        (&["--sign-in", "https://accounts.example.com", "--client-id", "board", "--client-secret-file", file][..], "--public-url"),
+        (&["--public-url", "https://board.example", "--sign-in", "https://accounts.example.com", "--client-secret-file", file], "--client-id"),
+        (&["--public-url", "https://board.example", "--sign-in", "https://accounts.example.com", "--client-id", "board"], "BOARDLINGS_CLIENT_SECRET"),
+        (&["--public-url", "https://board.example", "--sign-in", "http://accounts.example.com", "--client-id", "board", "--client-secret-file", file], "--sign-in"),
+        (&["--spare-key"], "--sign-in"),
+        (&["--client-id", "board"], "--sign-in"),
+        (&["status", "--sign-in", "https://accounts.example.com"], "does not go"),
+        (&["demo", "--public-url", "https://board.example", "--sign-in", "https://accounts.example.com", "--client-id", "board", "--client-secret-file", file], "example"),
+    ] {
+        let (ok, said) = run(&t.0, args);
+        assert!(!ok && said.contains(says) && !said.contains("made-up-client-secret"), "{args:?}\n{said}");
+    }
+    let r = start(&t.0, &all);
+    let said = r.2.join("\n");
+    assert!(said.contains("https://board.example/signin/back") && said.contains("people owner") && !said.contains("Access key") && !said.contains("made-up-client-secret"), "{said}");
+    // The people change under a running board.
+    assert!(run(&t.0, &["space", "new", "Studio"]).0);
+    let (ok, said) = run(&t.0, &["people", "add", "Bo@Example.com", "--space", "studio"]);
+    assert!(ok && said.contains("bo@example.com") && said.contains("No owner"), "{said}");
+    assert!(!run(&t.0, &["people", "add", "cy@example.com"]).0 && !run(&t.0, &["people", "add", "cy@example.com", "--space", "nowhere"]).0 && !run(&t.0, &["people", "owner", "cy"]).0);
+    assert!(run(&t.0, &["people", "owner", "ana@example.com"]).0 && run(&t.0, &["people", "add", "cy@example.com", "--space", "main,studio", "--with-t3"]).0);
+    let (_, said) = run(&t.0, &["people", "list"]);
+    assert_eq!(said.lines().collect::<Vec<_>>(), ["ana@example.com  owner", "bo@example.com  guest  studio", "cy@example.com  guest  main,studio  sees T3 Code"]);
+    assert!(run(&t.0, &["status"]).1.contains("People: ana@example.com (owner), bo@example.com (guest)"));
+    let access = boardlings::access::Access::open(Some(&t.0.join(paths::DATABASE))).unwrap();
+    let cookie = format!("boardlings_session={}", access.open_session("bo@example.com").unwrap().unwrap());
+    let ask = async || raw(r.1, "GET", "/api/board", &[("Host", "board.example"), ("Cookie", &cookie)], None).await.status;
+    assert_eq!(ask().await, 200);
+    assert!(run(&t.0, &["people", "remove", "bo@example.com"]).0 && !run(&t.0, &["people", "remove", "bo@example.com"]).0);
+    assert_eq!(ask().await, 401);
+    // Another start with the same options finds the board. One that asks for something else is told so.
+    assert!(run(&t.0, &[&all[..], &["--no-open"]].concat()).0);
+    let (ok, said) = run(&t.0, &[&all[..], &["--no-open", "--spare-key"]].concat());
+    assert!(!ok && said.contains("--spare-key"), "{said}");
+    drop(r);
+    // The secret from the environment, and the key as a spare.
+    let r = launch(program(exe(), &t.0, &[&all[..6], &["--spare-key", "--no-open"]].concat()).env("BOARDLINGS_CLIENT_SECRET", "made-up-client-secret"));
+    let said = r.2.join("\n");
+    assert!(said.contains("Access key") && !said.contains("people owner"), "{said}");
+    for f in std::fs::read_dir(&t.0).unwrap() {
+        let b = std::fs::read(f.unwrap().path()).unwrap_or_default();
+        assert!(!b.windows(21).any(|w| w == b"made-up-client-secret"));
+    }
+    std::fs::remove_file(&secret).unwrap();
+}
+
+// ---- the copy, and the way back ----
+fn copy_in(folder: &Path) -> std::path::PathBuf {
+    let all: Vec<_> = std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()).collect();
+    assert!(all.len() == 1 && all[0].file_name().unwrap().to_str().unwrap().starts_with("boardlings-") && all[0].extension().is_none(), "{all:?}");
+    all[0].clone()
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn copies_every_space_of_a_running_board_and_brings_it_back() {
+    let (t, safe, new) = (Temp::new(), Temp::new(), Temp::new());
+    let page = [("X-Boardlings", "1"), ("Content-Type", "application/json")];
+    let add = async |r: &Running, path: &str, title: &str| assert_eq!(raw(r.1, "POST", path, &page, Some(&json!({ "title": title }).to_string())).await.status, 201);
+    let r = start(&t.0, &[]);
+    assert_eq!(raw(r.1, "POST", "/api/demo", &page, Some("{\"on\":false}")).await.status, 200);
+    assert!(run(&t.0, &["space", "new", "Studio"]).0 && run(&t.0, &["space", "new", "Garden"]).0 && run(&t.0, &["people", "owner", "ana@example.com"]).0);
+    let printer = String::from_utf8(program(exe(), &t.0, &["key", "new", "printer", "--space", "studio"]).output().unwrap().stdout).unwrap();
+    add(&r, "/api/cards", "In the main one").await;
+    add(&r, "/api/cards?space=studio", "Only in the studio").await;
+    let access = boardlings::access::Access::open(Some(&t.0.join(paths::DATABASE))).unwrap();
+    let session = access.open_session("ana@example.com").unwrap().unwrap();
+    access.set_connected("a-made-up-token", "near").unwrap();
+    std::fs::write(t.0.join(paths::TOKEN), "{\"token\":\"a-made-up-token\"}").unwrap();
+
+    // While somebody writes, all the time.
+    let port = r.1;
+    let writes = tokio::spawn(async move {
+        for n in 0..60 {
+            raw(port, "POST", "/api/cards?space=garden", &page, Some(&json!({ "title": format!("Seed {n}") }).to_string())).await;
+        }
+    });
+    let (data, to) = (t.0.clone(), safe.0.clone());
+    let (ok, said) = tokio::task::spawn_blocking(move || run(&data, &["backup", to.to_str().unwrap()])).await.unwrap();
+    writes.await.unwrap();
+    assert!(ok && said.contains("Main: 1 card\n") && said.contains("Studio: 1 card\n") && said.contains("Garden: "), "{said}");
+    let copy = copy_in(&safe.0);
+    let mut files: Vec<_> = std::fs::read_dir(&copy).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    files.sort();
+    assert_eq!(files, ["board.db", "space-garden.db", "space-studio.db"], "no token, and nothing left over");
+    for f in &files {
+        let b = std::fs::read(copy.join(f)).unwrap();
+        for secret in [session.as_str(), &boardlings::util::sha(&session), "a-made-up-token", &boardlings::util::sha("a-made-up-token"), printer.trim()] {
+            assert!(!b.windows(secret.len()).any(|w| w == secret.as_bytes()), "{f}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(copy.join(f)).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+    assert_eq!(access.session_person(&session).unwrap().unwrap().email, "ana@example.com", "the board itself was left alone");
+    add(&r, "/api/cards", "After the copy").await;
+
+    // Back, in an empty folder. The first board is still running, and is not touched.
+    let c = copy.to_str().unwrap();
+    let (ok, said) = run(&t.0, &["restore", c]);
+    assert!(!ok && said.contains("running"), "{said}");
+    let (ok, said) = run(&new.0, &["restore", c]);
+    assert!(ok && said.contains("Studio: 1 card\n") && said.contains("signs in again"), "{said}");
+    let back = start(&new.0, &[]);
+    let titles_of = async |r: &Running, space: &str| titles(&raw(r.1, "GET", &format!("/api/board?space={space}"), &[], None).await.json());
+    assert_eq!((titles_of(&back, "main").await, titles_of(&back, "studio").await), (vec!["In the main one".to_string()], vec!["Only in the studio".to_string()]));
+    let auth = format!("Bearer {}", printer.trim());
+    assert_eq!(titles(&raw(back.1, "GET", "/api/board", &[("Authorization", &auth)], None).await.json()), ["Only in the studio"], "the keys work, each in its own space");
+    assert_eq!(run(&new.0, &["people", "list"]).1, "ana@example.com  owner\n");
+    let there = boardlings::access::Access::open(Some(&new.0.join(paths::DATABASE))).unwrap();
+    assert!(there.session_person(&session).unwrap().is_none() && there.connected("a-made-up-token").unwrap().is_none());
+    add(&back, "/api/cards?space=garden", "Works as before").await;
+    drop((back, there));
+    // Not over a board that is there.
+    let (ok, said) = run(&new.0, &["restore", c]);
+    assert!(!ok && said.contains("already a board"), "{said}");
+    drop(r);
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_is_whole_or_there_is_none() {
+    let (t, safe, new) = (Temp::new(), Temp::new(), Temp::new());
+    let to = safe.0.to_str().unwrap();
+    let (ok, said) = run(&t.0.join("nothing"), &["backup", to]);
+    assert!(!ok && said.contains("no board") && !t.0.join("nothing").exists(), "{said}");
+    assert!(run(&t.0, &["space", "new", "Studio"]).0);
+    drop(start(&t.0, &[]));
+    let (ok, said) = run(&t.0, &["backup", safe.0.join("not-connected").to_str().unwrap()]);
+    assert!(!ok && said.contains("does not exist") && !safe.0.join("not-connected").exists(), "{said}");
+    // A space that does not open is said, and no half copy is left.
+    let studio = t.0.join(paths::space_file("studio"));
+    let good = std::fs::read(&studio).unwrap();
+    std::fs::write(&studio, "this is not a database, and is long enough to be noticed".repeat(200)).unwrap();
+    let (ok, said) = run(&t.0, &["backup", to]);
+    assert!(!ok && said.contains("space-studio.db") && std::fs::read_dir(&safe.0).unwrap().count() == 0, "{said}");
+    std::fs::write(&studio, good).unwrap();
+    assert!(run(&t.0, &["backup", to]).0);
+
+    // Coming back, the copy is looked at before anything is written.
+    let copy = copy_in(&safe.0);
+    let studio = copy.join(paths::space_file("studio"));
+    let good = std::fs::read(&studio).unwrap();
+    let mut bad = good.clone();
+    let middle = 4096..8192;
+    bad[middle].fill(0xff);
+    let nothing_there = || {
+        let l: Vec<_> = std::fs::read_dir(&new.0).unwrap().map(|e| e.unwrap()).filter(|e| e.metadata().unwrap().len() > 0).map(|e| e.file_name()).collect();
+        assert!(l.is_empty(), "{l:?}");
+    };
+    for broken in [Some(bad), Some(b"short".to_vec()), None] {
+        match broken {
+            Some(b) => std::fs::write(&studio, b).unwrap(),
+            None => std::fs::remove_file(&studio).unwrap(),
+        }
+        let (ok, said) = run(&new.0, &["restore", copy.to_str().unwrap()]);
+        assert!(!ok && said.contains("space-studio.db"), "{said}");
+        nothing_there();
+    }
+    std::fs::write(&studio, good).unwrap();
+    assert!(!run(&new.0, &["restore", new.0.to_str().unwrap()]).0);
+    let (ok, said) = run(&new.0, &["restore", copy.to_str().unwrap()]);
+    assert!(ok, "{said}");
+}
+
+/// Needs version 0.2.0 as it was published. It knows nothing about people, so it must let none of them in, and lose nothing of theirs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_with_people_goes_to_the_version_before_and_back() {
+    let Some(old) = std::env::var_os("BOARDLINGS_020").map(std::path::PathBuf::from) else { return eprintln!("skipped: BOARDLINGS_020 is not set") };
+    let (t, safe, other) = (Temp::new(), Temp::new(), Temp::new());
+    let page = [("X-Boardlings", "1"), ("Content-Type", "application/json")];
+    let locked = ["--public-url", "https://board.example"];
+    let r = start_with(&old, &t.0, &[]);
+    assert_eq!(raw(r.1, "GET", "/health", &[], None).await.json()["version"], "0.2.0");
+    assert!(run_with(&old, &t.0, &["space", "new", "Studio"]).0);
+    for (path, title) in [("/api/cards", "In the main one"), ("/api/cards?space=studio", "Only in the studio")] {
+        assert_eq!(raw(r.1, "POST", path, &page, Some(&json!({ "title": title }).to_string())).await.status, 201);
+    }
+    let before = raw(r.1, "GET", "/api/board?space=all", &[], None).await.json()["cards"].clone();
+    drop(r);
+
+    assert!(run(&t.0, &["people", "owner", "ana@example.com"]).0 && run(&t.0, &["people", "add", "bo@example.com", "--space", "studio"]).0);
+    let access = boardlings::access::Access::open(Some(&t.0.join(paths::DATABASE))).unwrap();
+    let (ana, bo) = (access.open_session("ana@example.com").unwrap().unwrap(), access.open_session("bo@example.com").unwrap().unwrap());
+    let ask = async |r: &Running, s: &str| raw(r.1, "GET", "/api/board?space=all", &[("Host", "board.example"), ("Cookie", &format!("boardlings_session={s}"))], None).await;
+    let r = start_with(&old, &t.0, &locked);
+    assert_eq!((ask(&r, &ana).await.status, ask(&r, &bo).await.status), (401, 401));
+    drop(r);
+    let r = start_with(&old, &t.0, &[]);
+    assert_eq!(raw(r.1, "GET", "/api/board?space=all", &[], None).await.json()["cards"], before, "nothing was lost and nothing was mixed");
+    drop(r);
+    let r = launch(program(exe(), &t.0, &[&locked[..], &["--sign-in", "http://127.0.0.1:9/accounts", "--client-id", "board", "--no-open"]].concat()).env("BOARDLINGS_CLIENT_SECRET", "made-up"));
+    assert_eq!(ask(&r, &ana).await.json()["cards"].as_array().unwrap().len(), before.as_array().unwrap().len());
+    assert!(titles(&ask(&r, &bo).await.json()) == ["Only in the studio"]);
+    drop(r);
+
+    // A folder that only 0.2.0 ever used can be copied too, and 0.2.0 opens what was brought back.
+    let r = start_with(&old, &other.0, &[]);
+    assert_eq!(raw(r.1, "POST", "/api/cards", &page, Some("{\"title\":\"Older\"}")).await.status, 201);
+    let (ok, said) = run(&other.0, &["backup", safe.0.to_str().unwrap()]);
+    assert!(ok, "{said}");
+    drop(r);
+    let back = Temp::new();
+    assert!(run(&back.0, &["restore", copy_in(&safe.0).to_str().unwrap()]).0);
+    let r = start_with(&old, &back.0, &[]);
+    assert!(titles(&raw(r.1, "GET", "/api/board", &[], None).await.json()).contains(&"Older".to_string()));
+}

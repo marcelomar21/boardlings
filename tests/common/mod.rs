@@ -1,5 +1,6 @@
 //! A board on a free port, a raw HTTP client that sends exactly what it is told, and a made-up T3 Code.
 #![allow(dead_code)]
+pub mod provider;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -129,6 +130,9 @@ pub struct Setup {
     pub host: Option<&'static str>,
     pub public: Option<&'static str>,
     pub background: bool,
+    /// People enter with an account of this made-up provider.
+    pub provider: Option<provider::Provider>,
+    pub spare_key: bool,
 }
 pub async fn board(s: Setup) -> Board {
     board_in(Arc::new(Temp::new()), s).await
@@ -157,7 +161,11 @@ pub async fn board_in(dir: Arc<Temp>, s: Setup) -> Board {
     };
     let link = Arc::new(t3::T3::new(config, spaces.clone(), access.clone()).unwrap());
     let hosts = http::Hosts { port, extra: s.host.map(String::from), public: s.public.map(|p| http::public_host(p).unwrap()) };
-    let app = Arc::new(http::App::new(spaces, access, link, hosts, s.host.is_some() || s.public.is_some()));
+    let app = http::App::new(spaces, access, link, hosts, s.host.is_some() || s.public.is_some());
+    let app = Arc::new(match &s.provider {
+        Some(p) => app.with_sign_in(provider::door(p), s.spare_key),
+        None => app,
+    });
     tokio::spawn(net::serve(l, http::routes(app.clone()), Duration::from_secs(5)));
     if s.background {
         http::background(&app);
@@ -201,8 +209,12 @@ pub fn find<'a>(b: &'a Value, id: &str) -> &'a Value {
 pub struct Live(TcpStream, String);
 impl Live {
     pub async fn open(port: u16, path: &str, headers: &str) -> Self {
+        Self::open_as(port, path, &format!("Host: 127.0.0.1:{port}\r\n{headers}")).await
+    }
+    /// With the `Host` among the headers.
+    pub async fn open_as(port: u16, path: &str, headers: &str) -> Self {
         let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        s.write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{headers}\r\n").as_bytes()).await.unwrap();
+        s.write_all(format!("GET {path} HTTP/1.1\r\n{headers}\r\n").as_bytes()).await.unwrap();
         let mut l = Self(s, String::new());
         l.until("hello").await;
         l
