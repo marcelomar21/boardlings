@@ -4,9 +4,9 @@
 
 **Um painel vivo para os seus agentes de código.** Cada conversa em andamento no [T3 Code](https://github.com/pingdotgg/t3code) vira um cartão, com um bonequinho trabalhando nele. Você vê de relance quem trabalha, quem espera e quem precisa de você.
 
-[![O painel em movimento, com agentes inventados: os bonequinhos levam os cartões de uma coluna para outra, e um espera resposta](docs/media/demo.webp)](docs/media/demo.mp4)
+![O painel em movimento, com agentes inventados: os bonequinhos levam os cartões de uma coluna para outra, e um espera resposta](docs/media/demo.webp)
 
-[Veja o vídeo inteiro](docs/media/demo.mp4) (20 segundos, sem som).
+[Baixe o vídeo](https://github.com/marcelomar21/boardlings/raw/main/docs/media/demo.mp4) (MP4, 20 segundos, sem som).
 
 Ele roda no seu computador. Sem conta, sem nuvem, sem telemetria.
 
