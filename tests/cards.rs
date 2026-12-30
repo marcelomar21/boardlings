@@ -571,6 +571,43 @@ fn a_word_left_on_a_card_without_the_tag_frees_nothing() {
     }
 }
 
+/// The list is about how the board looks. The cards keep every tag, for whoever reads them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_space_says_which_tags_stay_off_the_board() {
+    let d = desk().await;
+    let set = async |v: Value| d.b.send("PATCH", "/api/rules", json!({ "hiddenTags": v })).await;
+    assert_eq!(d.b.get("/api/rules").await.json()["hiddenTags"], json!([]), "nothing is hidden until somebody says so");
+    let seq = d.b.state().await["seq"].as_i64().unwrap();
+    let mut live = Live::open(d.b.port, &format!("/api/live?since={seq}"), "").await;
+    let r = set(json!(["Paper", "  size-*  ", "paper", "", "*"])).await;
+    assert_eq!((r.status, &r.json()["hiddenTags"]), (200, &json!(["Paper", "size-*", "*"])), "{}", r.body);
+    live.until("\"reset\"").await;
+    let c = d.add(Way::Page, json!({ "title": "Print", "tags": ["paper", "size-a4"] })).await;
+    assert_eq!(c["tags"], json!(["paper", "size-a4"]));
+    // The others stay when one is sent, whichever it is.
+    let r = d.b.send("PATCH", "/api/rules", json!({ "owner": "Ana", "personTag": "needs-ana", "asks": ["context"], "proof": true })).await.json();
+    assert_eq!(r["hiddenTags"], json!(["Paper", "size-*", "*"]));
+    let r = set(json!(["paper"])).await.json();
+    assert_eq!((&r["owner"], &r["asks"][0]["id"], &r["proof"], &r["hiddenTags"]), (&json!("Ana"), &json!("context"), &json!(true), &json!(["paper"])));
+    assert_eq!(d.b.state().await["rules"], r);
+    let most = |n: usize| json!((0..n).map(|i| format!("tag {i}")).collect::<Vec<_>>());
+    assert_eq!(set(most(30)).await.status, 200);
+    for (bad, code) in [(most(31), "bad_hidden"), (json!(["x".repeat(31)]), "bad_hidden"), (json!(["a,b"]), "bad_tag"), (json!("paper"), "bad_field"), (json!([7]), "bad_field")] {
+        let r = set(bad.clone()).await;
+        assert_eq!((r.status, r.json()["error"].as_str()), (422, Some(code)), "{bad}");
+    }
+    assert_eq!(d.b.get("/api/rules").await.json()["hiddenTags"], most(30));
+    assert_eq!(d.b.with_key(&d.key, "PATCH", "/api/rules", json!({ "hiddenTags": [] })).await.status, 403, "only the person");
+    // Another program changes only this, and the open pages hear of it.
+    let other = Store::open_existing(&d.b.dir.0.join("board.db")).unwrap();
+    let seq = d.b.state().await["seq"].as_i64().unwrap();
+    let mut live = Live::open(d.b.port, &format!("/api/live?since={seq}"), "").await;
+    other.change_rules(&json!({ "hiddenTags": null })).unwrap();
+    d.b.app.spaces.sync().unwrap();
+    live.until("\"reset\"").await;
+    assert_eq!(d.b.get("/api/rules").await.json()["hiddenTags"], json!([]));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn changing_the_rules_tells_every_open_page() {
     let d = desk().await;

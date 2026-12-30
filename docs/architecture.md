@@ -41,6 +41,24 @@ Each change gets the next number. A page that lost its line sends the last numbe
 
 A character moves only because of an event. An agent that says nothing for 20 minutes is taken off its card, and when T3 Code stops answering its agents are shown as away.
 
+### A closed card, and the order of Needs you
+
+A closed card shows up to two tags, and `+N` for the others. The space can leave some out (`hiddenTags`), and those do not count in the N. When the card says that only the person can settle it, the tag that made it so is left out too. All this is decided on the page (`tagsOf`, in `board.js`): the API always gives all the tags, and so do the open card, the archive and the search.
+
+**Needs you** goes by what is urgent, in one space and in *Everything* alike:
+
+1. a due date that passed or is today, the oldest first
+2. an agent that stopped to wait for an answer or an approval. Not when its machine is out of reach, because nobody would hear the answer
+3. a due date to come, the closest first
+4. what only the person can settle
+5. everything else, drafts included. Conversations of a machine out of reach go last
+
+Inside each one the oldest card goes first. No card is hidden by this. Today is the day where the browser is. The page looks at it every half a minute and when the person comes back to it, so the order also changes at midnight.
+
+A card does not move while the person is on it: under a finger, open in the panel, or with the keyboard on it and in sight. What was above it stays above, what is new goes below, and the page scrolls as much as it takes for the card to stay under the eyes. When the person leaves it, or does nothing for two minutes, everything goes to its place. A change that the person makes on the page moves the card at once.
+
+From the press of a finger or of the mouse button on a card to its release, no card changes place, in any column: a browser loses the click when what was pressed moves meanwhile. What the cards say goes on being new. The events that would add, move or take away a card wait in line, and are played when the click arrives, before it is dealt with. The wait also ends when the press is cancelled, the window loses the focus, the mouse comes back without its button down, or nothing is heard of the press for five seconds.
+
 ## Cards for agents
 
 The person or an agent says that a card is for an agent. The space says what such a card has to answer. `rules.rs` puts both together when a card is read, and nothing of it is stored: a draft is stored in `next` like any other card, and shows in `you` while an answer is missing. So a change of the rules reaches every card at once, and open pages hear a `reset`. The same goes for the cards that only the person can settle.
@@ -50,6 +68,8 @@ What an agent may not do with such a card is decided in one place, `Rules::open_
 The queue is a question to the same table, not a second list. Taking a card is `work_start` in the same transaction that looked for it, and SQLite lets one writer in at a time, so two agents never get the same one. An agent that goes silent for 20 minutes is taken off the card, which returns to the queue.
 
 These fields are in a column of their own, `more`, that version 0.3.0 and the ones before it do not touch. It opens the board and leaves out what it does not know: there, a draft and a card for the person look like any other card in `next`. Back in the new version, the fields are where they were, except the ones that went with a column the card left there: its proof, whom it waited for, and that the person had passed it on.
+
+The tags that a space leaves out of a closed card are not kept with its other rules, but in a line of their own, `hidden-tags`. Version 0.4.0 writes the rules again whole when the person changes one there, and would lose what it does not know. It never touches that line: there the closed cards show all their tags, and back in 0.5.0 the list is as it was.
 
 On the page, what is being written in **New card** stays in the browser until it is added or started over. It is forgotten on **Sign out**.
 

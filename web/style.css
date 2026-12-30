@@ -111,12 +111,14 @@
 .machine { overflow-wrap: anywhere; }
 .step { font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .reason[data-reason="only-you"], .reason[data-reason="draft"], .reason[data-reason="unknown"] { color: var(--accent); }
-.card-more { display: flex; flex-wrap: wrap; gap: 3px 10px; font-size: 12.5px; line-height: 1.35; color: var(--muted); }
+.card-more { display: flex; flex-wrap: wrap; gap: 3px 6px; font-size: 12.5px; line-height: 1.35; color: var(--muted); }
+.card-more > :not(.tagged) { margin-right: 4px; } /* tags are close to each other, so two and a number fit in a line */
 .card-more li { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; overflow-wrap: anywhere; }
 .card-more .icon { width: 13px; height: 13px; }
 /* Red is for what needs the person. A date that passed stands out by its shape and its words. */
 .due[data-late="true"] { padding: 1px 7px; border-radius: 6px; background: var(--ink); color: var(--bg); font-weight: 600; }
 .tagged { padding: 0 6px; border: 1px solid var(--line); border-radius: 6px; }
+.tags-left { position: relative; z-index: 1; cursor: pointer; } /* over the button of the card, so its names show under the mouse */
 .who { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .who-name { font-weight: 600; }
 .who-model::before { content: "· "; }

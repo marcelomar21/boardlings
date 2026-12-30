@@ -28,7 +28,7 @@ function keepText(values) { text = values; if (values) memory.set(KEPT, JSON.str
 export const forgetText = () => keepText(null);
 
 const words = (value) => value.replace(/\s+/g, " ").trim();
-const split = (value) => value.split(",").map(words).filter(Boolean);
+export const split = (value) => value.split(",").map(words).filter(Boolean);
 const audience = (card) => card.for || (card.source === "agent" ? "agent" : "you");
 let turn = 0;
 

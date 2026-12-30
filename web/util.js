@@ -97,9 +97,11 @@ export const byId = (id) => document.getElementById(id);
 
 /** Puts `nodes` inside `parent` in order, moving only what is out of place. */
 export function reconcile(parent, nodes) {
+  // What leaves goes first. Otherwise all that comes after it would count as out of place, and moving a card takes the keyboard off it.
+  const stay = new Set(nodes);
+  for (const node of [...parent.childNodes]) if (!stay.has(node)) node.remove();
   let at = parent.firstChild;
   for (const node of nodes) { if (node === at) at = at.nextSibling; else parent.insertBefore(node, at); }
-  while (at) { const next = at.nextSibling; at.remove(); at = next; }
 }
 /** What makes an element still the same one after a redraw. A link to another address, or a button for another thing, is not. */
 const same = (a, b) => a.nodeName === b.nodeName && (a.nodeType !== 1 || ["class", "href", "data-part", "data-space"].every((name) => a.getAttribute(name) === b.getAttribute(name)));

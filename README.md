@@ -62,15 +62,20 @@ A card can also have a due date, a next step, who it is waiting for, who is in c
 
 Open a card to talk about it with your agents, and to see its history: what changed, who changed it and when. In the **Done** column, **Archive** keeps what is finished out of the way. You can search it and bring cards back, and nothing goes there by itself.
 
-The button with the sliders, at the top, opens **Space settings**: what a card for an agent has to say, which cards only you can settle, and whether finishing a card takes proof, a link or a sentence. The same on the command line:
+The button with the sliders, at the top, opens **Space settings**: what a card for an agent has to say, which cards only you can settle, which tags do not show on a closed card, and whether finishing a card takes proof, a link or a sentence. The same on the command line:
 
 ```sh
 boardlings space set main --ask context --ask deliver --ask "Budget: Up to 200"
 boardlings space set main --owner Ana --person-tag needs-ana
 boardlings space set main --proof on
+boardlings space set main --hide-tag 'size-*' --hide-tag draft
 ```
 
 With the second one, a card tagged `needs-ana` and with Ana in charge goes to **Needs you**, and stays out of the queue. An agent cannot start it, finish it or take the tag off. Move it to **Up next** yourself to pass it on.
+
+With the last one, a closed card does not show `draft` nor the tags that begin with `size-`. They stay in the open card, in the archive and in the search. Keep the quotes, or your terminal reads the `*`. `--hide-tag none` shows them all again. A closed card has room for two tags, and `+3` says how many more there are.
+
+**Needs you** starts with what is late or due today. Then come the agents that stopped to wait for your answer, the next due dates, what only you can settle, and the rest. The card you are using stays where it is until you leave it.
 
 ## Errors from your programs
 
