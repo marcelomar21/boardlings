@@ -56,7 +56,7 @@ export async function launch() {
 }
 
 const KEYS = { Enter: 13, Escape: 27, Tab: 9, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, " ": 32 };
-async function openPage(send, listeners, { width = 1440, height = 900, scale = 1, dark = false, still = false, touch = false, language = "en-US", beside = null } = {}) {
+async function openPage(send, listeners, { width = 1440, height = 900, scale = 1, dark = false, still = false, touch = false, language = "en-US", beside = null, anyCertificate = false } = {}) {
   // Its own cookies, storage and connections, or those of the page it is opened beside.
   const { browserContextId } = beside || await send("Target.createBrowserContext");
   const { targetId } = await send("Target.createTarget", { url: "about:blank", browserContextId, ...(beside ? {} : { width, height }) }); // a tab has the size of its window
@@ -79,6 +79,7 @@ async function openPage(send, listeners, { width = 1440, height = 900, scale = 1
   await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: dark ? "dark" : "light" }, { name: "prefers-reduced-motion", value: still ? "reduce" : "no-preference" }] });
   await cdp("Emulation.setUserAgentOverride", { userAgent: "Mozilla/5.0 (boardlings tests) Chrome", acceptLanguage: language });
   await cdp("Emulation.setLocaleOverride", { locale: language });
+  if (anyCertificate) await cdp("Security.setIgnoreCertificateErrors", { ignore: true });
   if (touch) await cdp("Emulation.setTouchEmulationEnabled", { enabled: true });
 
   const run = async (fn, ...args) => {

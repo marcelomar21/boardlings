@@ -1,0 +1,139 @@
+// Entering with an account, and the list of people, in a real browser through https.
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { launch } from "./browser.mjs";
+import { enterAs, fakeProvider, signedBoard } from "./signin.mjs";
+
+const ANA = "ana@example.com", BO = "bo@example.com";
+let browser, provider, b;
+const fill = async (b) => {
+  b.command(["space", "new", "Studio"]);
+  b.command(["space", "new", "Garden"]);
+  b.command(["people", "owner", ANA]);
+  for (const [space, title] of [["main", "Pick the paper"], ["studio", "Water the plants"], ["garden", "Sort the seeds"]]) await b.ask("POST", "/api/cards?space=" + space, { title, column: "you" });
+};
+before(async () => {
+  [browser, provider] = await Promise.all([launch(), fakeProvider([ANA, BO, "dee@example.com"])]);
+  b = await signedBoard(provider, { fill });
+});
+after(async () => { await browser?.close(); await b?.close(); await provider?.close(); });
+const open = async (options = {}) => { const p = await browser.page({ anyCertificate: true, ...options }); await p.go(b.url); return p; };
+const at = (p, path) => p.until("the page " + path, (path) => location.pathname === path, path);
+const visible = (p, selector) => p.run((s) => [...document.querySelectorAll(s)].filter((e) => e.getClientRects().length).map((e) => e.innerText.trim()), selector);
+/** A console line about a status is not a mistake of the page. */
+const clean = (p) => assert.deepEqual(p.problems.filter((x) => !/the server responded with a status of (401|403|409|422)/.test(x)), []);
+const fits = (p) => p.run(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll("dialog[open]")].every((d) => d.scrollWidth <= d.clientWidth));
+
+test("an owner enters, changes the list, and a guest sees only what was chosen", async () => {
+  const ana = await open();
+  await at(ana, "/enter");
+  assert.deepEqual([await visible(ana, "h1"), await visible(ana, "button, input")], [["Sign in"], ["Continue with your account"]], "no key is asked for");
+  await enterAs(ana, ANA);
+  assert.equal(await ana.run(() => location.pathname + location.search), "/", "nothing of the sign-in stays in the address");
+  assert.deepEqual(await visible(ana, "#me"), [ANA]);
+  assert.equal((await visible(ana, ".space-pick")).length, 4);
+
+  await ana.click("#people");
+  await ana.has(".person", ANA);
+  assert.ok(await ana.run(() => [...document.querySelectorAll("#drawer input, #drawer select")].every((e) => e.labels.length === 1)), "every field has a name");
+  await ana.click("#drawer form .button.strong");
+  await ana.has("#person-problem", "email address");
+  await ana.type("#person-email", BO);
+  await ana.click("#drawer form .button.strong");
+  await ana.has("#person-problem", "at least one space");
+  await ana.click("label[for=person-space-studio]");
+  await ana.click("#drawer form .button.strong");
+  await ana.has(".person", "Guest. Opens: Studio");
+  await ana.has(".toast", "They can sign in now");
+
+  const bo = await open({ language: "pt-BR", width: 390, height: 844, touch: true });
+  assert.deepEqual(await visible(bo, "h1, #account button"), ["Entre", "Continuar com sua conta"]);
+  assert.ok(await fits(bo));
+  await enterAs(bo, BO);
+  await bo.has(".card", "Water the plants");
+  const text = await bo.run(() => document.documentElement.outerHTML);
+  for (const hidden of ["Pick the paper", "Sort the seeds", "Garden", ANA]) assert.ok(!text.includes(hidden), hidden);
+  assert.deepEqual(await visible(bo, ".space-pick, #t3-open, #people, #bar button"), [], "one space, and nothing of the owners");
+  assert.ok(await fits(bo));
+
+  // A second space, on the open page. There is no "Everything": those two are not everything.
+  await ana.click(".person:nth-child(2) .button");
+  await ana.click("label[for=person-space-garden]");
+  await ana.click("#drawer form .button.strong");
+  await bo.until("both spaces", () => document.querySelectorAll(".space-pick").length === 2);
+  assert.deepEqual((await visible(bo, ".space-name")).sort(), ["Garden", "Studio"]);
+  await bo.click(".space-pick", "Garden");
+  await bo.has(".card", "Sort the seeds");
+  assert.deepEqual(await visible(bo, ".card h3"), ["Sort the seeds"]);
+  // And out of it again.
+  await ana.click(".person:nth-child(2) .button");
+  await ana.click("label[for=person-space-garden]");
+  await ana.click("#drawer form .button.strong");
+  await bo.has(".toast", "não está mais aberto");
+  await bo.has(".card", "Water the plants");
+
+  // The keyboard stops at the safe answer first.
+  await ana.click(".person:nth-child(2) .button.danger");
+  assert.equal(await ana.run(() => document.activeElement.textContent), "Keep it");
+  await ana.click(".person:nth-child(2) .button.danger");
+  await ana.until("the list without them", () => document.querySelectorAll(".person").length === 1);
+  await at(bo, "/enter");
+  await ana.click(".person .button.danger");
+  await ana.click(".person .button.danger");
+  await ana.has(".person .problem", "last owner");
+  clean(ana); clean(bo);
+  await ana.close(); await bo.close();
+});
+test("whoever is not on the list is told so, and may use another account", async () => {
+  const p = await open({ width: 390, height: 844 });
+  await p.click("#account-go");
+  await p.click("a", "dee@example.com");
+  await p.has("p", "not on the list");
+  assert.ok(await fits(p));
+  await p.click(".after a");
+  await at(p, "/enter");
+  provider.asked.length = 0;
+  await p.click("#account-go");
+  await p.has("h1", "Choose an account");
+  assert.equal(provider.asked[0].prompt, "select_account");
+  await p.click("a", ANA);
+  await p.has("#me", ANA);
+  clean(p);
+  await p.close();
+});
+test("signs out of every device, and the open board on the other one closes", async () => {
+  const [one, two] = [await open(), await open()];
+  await enterAs(one, ANA); await enterAs(two, ANA);
+  await one.click("#leave-all");
+  await at(one, "/enter"); await at(two, "/enter");
+  await one.close(); await two.close();
+});
+test("a provider that does not answer is said on the page, and whoever is in goes on", async () => {
+  const [inside, outside] = [await open(), await open()];
+  await enterAs(inside, ANA);
+  await b.stop(); await b.start(); // it forgets what the provider said
+  provider.up = false;
+  await outside.go(b.url);
+  await outside.click("#account-go");
+  await outside.has("#account-problem", "not answering");
+  await inside.go(b.url);
+  await inside.has("#me", ANA);
+  provider.up = true;
+  await inside.close(); await outside.close();
+});
+test("the spare key waits behind the account", async () => {
+  const spare = await signedBoard(provider, { spareKey: true, fill });
+  try {
+    const p = await browser.page({ anyCertificate: true });
+    await p.go(spare.url);
+    assert.deepEqual(await visible(p, "#key"), []);
+    await p.click("#use-key");
+    assert.equal(await p.run(() => document.activeElement.id), "key");
+    await p.type("#key", await spare.key());
+    await p.key("Enter");
+    await p.until("the board", () => document.querySelector(".column"));
+    assert.deepEqual([await visible(p, "#me"), (await visible(p, "#people")).length], [[], 1], "nobody by name, with the rights of an owner");
+    clean(p);
+    await p.close();
+  } finally { await spare.close(); }
+});

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { launch, sleep } from "./browser.mjs";
 import { board } from "./board.mjs";
 import { fakeT3, thread } from "./fake-t3.mjs";
+import { enterAs, fakeProvider, signedBoard } from "./signin.mjs";
 
 const out = process.argv[2], only = process.argv[3] || "";
 if (!out) throw new Error("Give the folder for the pictures.");
@@ -34,13 +35,25 @@ const shared = await board({ demo: false });
 shared.command(["space", "rename", "main", "Home"]);
 shared.command(["space", "new", "Studio"]);
 for (const [space, title, column] of [["main", "Pick a color for the hallway", "you"], ["main", "Buy soil for the balcony", "next"], ["studio", "Approve the autumn poster", "you"], ["studio", "Choose the paper", "you"], ["studio", "Write the release notes", "next"]]) await shared.ask("POST", "/api/cards?space=" + space, { title, column });
+const accounts = await fakeProvider(["ana@example.com", "bo@example.com", "dee@example.com"]);
+const fill = async (b) => {
+  b.command(["space", "rename", "main", "Home"]);
+  b.command(["space", "new", "Studio"]);
+  b.command(["space", "new", "Garden"]);
+  b.command(["people", "owner", "ana@example.com"]);
+  b.command(["people", "add", "bo@example.com", "--space", "studio"]);
+  b.command(["people", "add", "cy@example.com", "--space", "studio,garden", "--with-t3"]);
+  for (const [space, title, column] of [["main", "Pick a color for the hallway", "you"], ["main", "Buy soil for the balcony", "next"], ["studio", "Approve the autumn poster", "you"], ["studio", "Choose the paper", "you"], ["studio", "Write the release notes", "next"], ["garden", "Draw the beds by season", "you"]]) await b.ask("POST", "/api/cards?space=" + space, { title, column });
+};
+const [signed, spare] = await Promise.all([signedBoard(accounts, { fill }), signedBoard(accounts, { spareKey: true })]);
+const as = (email) => (p) => enterAs(p, email), bottom = (p) => p.run(() => scrollTo(0, document.body.scrollHeight)), people = async (p) => { await p.click("#people"); await p.until("the list", () => document.querySelector(".person")); };
 const pick = (name) => async (p) => { await p.click(".space-pick", name); await cards(p); };
 const wrong = [];
 async function shoot(name, b, how, steps = []) {
   if (!name.includes(only)) return;
   const p = await browser.page(how);
   await p.go(b.url);
-  await p.until("content", () => document.querySelector(".column, #form"));
+  await p.until("content", () => document.querySelector(".column, #form, #account"));
   for (const step of steps) await step(p);
   await sleep(700);
   // A picture of a panel without the panel is worse than none.
@@ -69,7 +82,17 @@ try {
     await shoot(`spaces-everything-${look}`, shared, page, [cards]);
     await shoot(`machines-you-${look}`, group, page, [cards, tab("you")]);
     await shoot(`machines-panel-${look}`, group, page, [panel, (p) => p.until("the machines", () => document.querySelector(".machine-group .place")), (p) => p.run(() => document.getElementById("t3-places").scrollIntoView())]);
+    const door = { ...page, anyCertificate: true, language: "pt-BR" };
+    await shoot(`signin-enter-${look}`, signed, door);
+    await shoot(`signin-people-panel-${look}`, signed, door, [as("ana@example.com"), people]);
+    await shoot(`signin-guest-${look}`, signed, door, [as("bo@example.com"), cards]);
     if (dark) return;
+    await shoot(`signin-enter-english-${look}`, signed, { ...door, language: "en-US" });
+    await shoot(`signin-enter-spare-${look}`, spare, door);
+    await shoot(`signin-owner-${look}`, signed, door, [as("ana@example.com"), cards, bottom]);
+    await shoot(`signin-not-listed-${look}`, signed, door, [(p) => p.click("#account-go"), (p) => p.click("a", "dee@"), (p) => p.until("the refusal", () => document.querySelector(".after"))]);
+    await shoot(`signin-change-panel-${look}`, signed, door, [as("ana@example.com"), people, (p) => p.click(".person:nth-child(3) .button"), (p) => p.run(() => document.querySelector("#person-email").closest("form").scrollIntoView())]);
+    await shoot(`signin-remove-panel-${look}`, signed, door, [as("ana@example.com"), people, (p) => p.click(".person:nth-child(2) .button.danger")]);
     await shoot(`machines-working-${look}`, group, page, [cards, tab("working")]);
     await shoot(`machines-card-${look}`, group, page, [(p) => p.click(".card-open", "Which units")]);
     await shoot(`machines-lost-card-${look}`, group, { ...page, language: "pt-BR" }, [(p) => p.click(".card-open", "Pick the paper")]);
@@ -101,8 +124,8 @@ try {
   }
 } finally {
   await browser.close();
-  await Promise.all([demo, empty, linked, found, locked, shared, group].map((b) => b.close()));
-  await Promise.all([t3.close(), several.close()]);
+  await Promise.all([demo, empty, linked, found, locked, shared, group, signed, spare].map((b) => b.close()));
+  await Promise.all([t3.close(), several.close(), accounts.close()]);
 }
 console.log(wrong.length ? wrong.join("\n") : "The console was clean in every picture.");
 process.exit(wrong.length ? 1 : 0);

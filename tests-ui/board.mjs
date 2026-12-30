@@ -21,15 +21,15 @@ export async function board({ demo = true, host = null, t3 = null, port = null }
   if (!existsSync(PROGRAM)) throw new Error("Build the program first: cargo build");
   const data = mkdtempSync(join(tmpdir(), "boardlings-data-")), nowhere = "http://127.0.0.1:" + (await freePort());
   port ??= await freePort();
-  const it = { port, url: "http://127.0.0.1:" + port, output: "" };
+  const it = { port, url: "http://127.0.0.1:" + port, output: "", more: [], env: {} }; // `more` and `env` are for the next start
   it.start = async () => {
-    it.child = spawn(PROGRAM, ["--no-open", "--port", String(port), ...(host ? ["--host", host] : [])], {
+    it.child = spawn(PROGRAM, ["--no-open", "--port", String(port), ...(host ? ["--host", host] : []), ...it.more], {
       stdio: ["ignore", "pipe", "pipe"],
-      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, BOARDLINGS_DATA: data, BOARDLINGS_WEB: join(ROOT, "web"), BOARDLINGS_T3_ORIGIN: t3 || nowhere },
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, BOARDLINGS_DATA: data, BOARDLINGS_WEB: join(ROOT, "web"), BOARDLINGS_T3_ORIGIN: t3 || nowhere, ...it.env },
     });
     for (const s of [it.child.stdout, it.child.stderr]) s.on("data", (d) => { it.output += d; });
     for (let i = 0; ; i++) {
-      try { if ((await fetch(it.url + "/health")).ok) return; } catch { /* not yet */ }
+      try { if ((await fetch("http://127.0.0.1:" + port + "/health")).ok) return; } catch { /* not yet */ }
       if (i > 150 || it.child.exitCode != null) throw new Error("The program did not start.\n" + it.output);
       await sleep(100);
     }
