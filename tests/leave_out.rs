@@ -274,10 +274,11 @@ async fn nothing_of_what_is_left_out_goes_anywhere() {
 
 /// When SQLite moves rows inside a page it may leave a copy of one where no row is, and `secure_delete` does not know of it. That is rare, so
 /// here a row goes without `secure_delete`, which leaves the same. Then any conversation that leaves has to take it along.
+type Way = (&'static str, fn(&Store));
 #[test]
 fn the_file_keeps_no_piece_of_what_left() {
     let t3 = |id: &str| Card { t3_project: Some(format!("of-{id}")), ..Card::new(format!("t3-{id}"), Source::T3, format!("Conversation {id}"), Column::Working) };
-    let ways: [(&str, fn(&Store)); 4] = [
+    let ways: [Way; 4] = [
         ("another rule", |s| s.leave_out(|c| c.id == "t3-b", false).unwrap()),
         ("not in the reading", |s| s.mirror(Source::T3, s.mirrored().unwrap().into_iter().filter(|c| c.id != "t3-b").collect()).unwrap()),
         ("left out of the reading", |s| s.let_go(&["t3-b".to_string()].into()).unwrap()),

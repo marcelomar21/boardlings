@@ -1,6 +1,6 @@
 // Start here: ties the server, the board and the panel together, and carries out what the person asks.
 import { Source, RequestError, cardIn, inTheSpace } from "/data.js";
-import { S, current, here, guest, showPick, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName, missingNames, works, letGo } from "/board.js";
+import { S, current, here, guest, showPick, mount, render, say, hush, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName, missingNames, works, letGo } from "/board.js";
 import { mountPanel, openCard, openNew, openT3, openSettings, openFinish, openArchive, openResting, refresh, explain } from "/panel.js";
 import { author } from "/talk.js";
 import { forgetText } from "/form.js";
@@ -31,7 +31,9 @@ async function leave(everywhere) {
 function apply(board) {
   late.length = 0; // it is all in here
   for (const key of [...leaving.keys()]) settled(key);
+  const before = [...S.cards.values()];
   S.cards = new Map((board.cards || []).map((card) => [card.id, card]));
+  hush(before.filter((card) => !S.cards.has(card.id)).map((card) => card.title));
   S.agents = new Map((board.agents || []).map((agent) => [agent.id, agent]));
   S.spaces = board.spaces || [];
   S.me = board.me || null;
