@@ -1,6 +1,9 @@
 // They panic when whoever reads leaves early. `out!` and `err!`, in src/util.rs, do not.
 #![deny(clippy::print_stdout, clippy::print_stderr)]
-use boardlings::{access::Access, access::MAIN, backup, client, client::Origin, door, door::Terms, door::WhenDone, err, http, net, out, paths, people::By, rules::Rules, rules::KNOWN, shell, signin, spaces, spaces::Spaces, store::Fail, store::Store, t3, util};
+use boardlings::{
+    access::Access, access::MAIN, backup, client, client::Origin, door, door::Terms, door::WhenDone, err, http, net, out, paths, people::By, rules::Rules, rules::KNOWN, shell, signin, spaces, spaces::Spaces, store::Fail, store::Store, t3,
+    util,
+};
 use serde_json::{json, Value};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;

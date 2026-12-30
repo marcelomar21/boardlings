@@ -123,7 +123,7 @@ const TABLE: &[(&str, &str, &str, [u16; 4])] = &[
     ("DELETE", "/api/doors/press?space=main", "", [401, 404, 404, 200]),
     // A door looks at its own password, whoever is there.
     ("POST", "/door/errors", "{\"fingerprint\":\"x\",\"title\":\"x\"}", [401, 401, 401, 401]),
-    ("GET", "/door/errors", "", [405, 405, 405, 405]),
+    ("GET", "/door/errors", "", [404, 404, 404, 404]),
     ("POST", "/api/demo?space=studio", "{\"on\":false}", [401, 403, 403, 200]),
     ("GET", "/api/people", "", [401, 403, 403, 200]),
     ("POST", "/api/people", "{\"email\":\"dee@example.com\",\"role\":\"owner\"}", [401, 403, 403, 200]),
@@ -256,15 +256,16 @@ async fn a_guest_learns_nothing_about_the_doors() {
         ("POST", "/api/doors", Some(json!({ "name": "shop" }))),
         ("PATCH", "/api/doors/shop", Some(json!({ "perHour": 1000 }))),
         ("PATCH", "/api/doors/nobody", Some(json!({ "perHour": 1000 }))),
-        ("DELETE", "/api/doors/shop", None),
-        ("DELETE", "/api/doors/shop/left-out", None),
+        ("DELETE", "/api/doors/shop", Some(json!({}))),
+        ("DELETE", "/api/doors/shop/left-out", Some(json!({}))),
         ("GET", "/api/doors?space=main", None),
         ("GET", "/api/doors?space=nowhere", None),
     ] {
         let nothing = path.replace("/doors", "/made-up");
         let (one, other) = (b.at(&bo, method, path, body.clone()).await, b.at(&bo, method, &nothing, body).await);
         assert_eq!((one.status, &one.body), (other.status, &other.body), "{method} {path}");
-        assert!([403, 404].contains(&one.status), "{method} {path} {}", one.status);
+        let want = if path.contains("space=main") || path.contains("nowhere") { "no_space" } else { "owner_only" };
+        assert_eq!(one.json()["error"], want, "{method} {path}");
     }
     let doors = b.app.access.doors().unwrap();
     assert_eq!(doors.iter().map(|d| (d.name.as_str(), d.per_hour)).collect::<Vec<_>>(), [("shop", 1), ("press", 1)], "and it did nothing");
@@ -303,7 +304,7 @@ async fn a_guest_learns_nothing_about_the_doors() {
     assert_eq!(b.at(&bo, "POST", &format!("/api/cards/{id}/comments"), Some(json!({ "text": "Again?" }))).await.status, 201);
     assert_eq!(b.at(&bo, "GET", &format!("/api/cards/{id}/history"), None).await.json()["history"][0]["who"], json!({ "kind": "door", "name": "shop" }));
     // An owner ends it, and it stops at once.
-    assert_eq!(b.at(&ana, "DELETE", "/api/doors/shop?space=studio", None).await.status, 200);
+    assert_eq!(b.at(&ana, "DELETE", "/api/doors/shop?space=studio", Some(json!({}))).await.status, 200);
     assert_eq!(b.with_key(&passwords[0], "POST", "/door/errors", json!({ "fingerprint": "pay", "title": "x" })).await.status, 401);
 }
 

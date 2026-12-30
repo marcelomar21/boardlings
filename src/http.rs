@@ -125,7 +125,22 @@ pub struct App {
 }
 impl App {
     pub fn new(spaces: Arc<Spaces>, access: Arc<Access>, t3: Arc<T3>, hosts: Hosts, locked: bool) -> Self {
-        Self { spaces, access, t3, hosts, locked, signin: None, key_door: true, lines: Default::default(), slots: Semaphore::new(REQUESTS), places: Default::default(), entries: Semaphore::new(ENTRIES), doors: Semaphore::new(door::PLACES), arriving: Default::default(), wrong: Default::default() }
+        Self {
+            spaces,
+            access,
+            t3,
+            hosts,
+            locked,
+            signin: None,
+            key_door: true,
+            lines: Default::default(),
+            slots: Semaphore::new(REQUESTS),
+            places: Default::default(),
+            entries: Semaphore::new(ENTRIES),
+            doors: Semaphore::new(door::PLACES),
+            arriving: Default::default(),
+            wrong: Default::default(),
+        }
     }
     /// People enter with an account. `spare_key`: and the access key still opens the board, as an owner.
     pub fn with_sign_in(self, signin: SignIn, spare_key: bool) -> Self {
