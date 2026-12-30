@@ -106,7 +106,8 @@ jobs:
           if command -v sha256sum >/dev/null; then echo "$sum  $file" | sha256sum -c -; else echo "$sum  $file" | shasum -a 256 -c -; fi
           mkdir 0.4.0
           case $file in
-            *.zip) unzip -q "$file" -d 0.4.0; program=boardlings.exe ;;
+            # The bash of Windows has no unzip.
+            *.zip) 7z x -y -o0.4.0 "$file" >/dev/null; program=boardlings.exe ;;
             *) tar -xzf "$file" -C 0.4.0; program=boardlings ;;
           esac
           echo "BOARDLINGS_040=$RUNNER_TEMP/0.4.0/$program" >>"$GITHUB_ENV"
