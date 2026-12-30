@@ -75,7 +75,7 @@ One per live conversation. `kind` is the provider instance (for example `codex`)
 - `PATCH /api/cards/:id` changed fields plus optional `version` (409 if stale) → Card. `null` or an empty text takes a field away. In `brief`, only the answers you send change; `tags` replaces the ones there
 - `DELETE /api/cards/:id`. An agent can only delete the cards it made
 - `POST /api/cards/:id/work` `{ step }` (agents) · `DELETE /api/cards/:id/work`
-- `GET /api/queue` → `{ cards[] }`, what an agent can take: cards in `next` for an agent, complete and with nobody on them. The closest `due` first, then the oldest. A card the person added without `for` is not there
+- `GET /api/queue` → `{ now, cards[] }`, what an agent can take: cards in `next` for an agent, complete and with nobody on them. The closest `due` first, then the oldest. A card the person added without `for` is not there
 - `POST /api/queue/take` `{ id?, step? }` (agents) → `{ card }`, the first of the queue or the one named, already in `working`. `card` is `null` when the queue is empty. No two agents get the same card. 409 `taken`, 409 `not_ready` for a card that is not in the queue, 409 `on_a_card` while the agent still has another one. From there it goes on with `/work`, as any other card
 - `GET /api/rules` → Rules · `PATCH /api/rules` `{ owner?, personTag?, asks? }` (the person) → Rules. In `asks`, up to 6: `"context"`, `"deliver"`, `"check"`, or `{ id?, name, example? }`. Keep the `id` to rename a question without losing its answers
 - `POST /api/demo` `{ on: bool }`
