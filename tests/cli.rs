@@ -1275,6 +1275,23 @@ async fn a_sign_in_is_set_up_from_the_terminal() {
         assert!(!b.windows(21).any(|w| w == b"made-up-client-secret"));
     }
     std::fs::remove_file(&secret).unwrap();
+    // A session of the key from before the accounts: it was as good as any other, and with the spare it would be an owner's.
+    let key = said.split("(shown only now): ").nth(1).unwrap().lines().next().unwrap().to_string();
+    drop(r);
+    let of_the_key = |s: &str| format!("__Host-boardlings_session={s}");
+    let r = start(&t.0, &["--public-url", "https://board.example"]);
+    let old = of_the_key(&access.enter(&key).unwrap().unwrap());
+    let in_with = async |port: u16, cookie: &str| raw(port, "GET", "/api/people", &[("Host", "board.example"), ("Cookie", cookie)], None).await.status;
+    let board = async |port: u16, cookie: &str| raw(port, "GET", "/api/board", &[("Host", "board.example"), ("Cookie", cookie)], None).await.status;
+    assert_eq!(board(r.1, &old).await, 200);
+    drop(r);
+    let account = of_the_key(&open_session(&access, "ana@example.com"));
+    let r = launch(program(exe(), &t.0, &[&all[..6], &["--spare-key", "--no-open"]].concat()).env("BOARDLINGS_CLIENT_SECRET", "made-up-client-secret"));
+    assert!(r.2.join("\n").contains("That key enters as an owner"), "{:?}", r.2);
+    assert_eq!((board(r.1, &old).await, in_with(r.1, &old).await), (401, 401), "it has to be entered again");
+    assert_eq!(in_with(r.1, &account).await, 200, "nobody with an account goes out");
+    let again = of_the_key(&access.enter(&key).unwrap().unwrap());
+    assert_eq!(in_with(r.1, &again).await, 200, "and the key is the second door");
 }
 
 // ---- the copy, and the way back ----

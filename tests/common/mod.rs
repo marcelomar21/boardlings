@@ -176,7 +176,7 @@ pub async fn board_in(dir: Arc<Temp>, s: Setup) -> Board {
     let hosts = http::Hosts { port, extra: s.host.map(String::from), public: s.public.map(|p| http::public_host(p).unwrap()) };
     let app = http::App::new(spaces, access, link, hosts, s.host.is_some() || s.public.is_some());
     let app = Arc::new(match &s.provider {
-        Some(p) => app.with_sign_in(provider::door(p), s.spare_key),
+        Some(p) => app.with_sign_in(provider::door(p), s.spare_key).unwrap(),
         None => app,
     });
     tokio::spawn(net::serve(l, http::routes(app.clone()), Duration::from_secs(5)));

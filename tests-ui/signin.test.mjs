@@ -44,6 +44,7 @@ test("an owner enters, changes the list, and a guest sees only what was chosen",
   await ana.click("label[for=person-space-studio]");
   await ana.click("#drawer form .button.strong");
   await ana.has(".person", "Guest. Opens: Studio");
+  assert.deepEqual(await visible(ana, ".person .reason"), [], "nothing more to say of this one");
   await ana.has(".toast", "They can sign in now");
 
   const bo = await open({ language: "pt-BR", width: 390, height: 844, touch: true });
@@ -167,6 +168,15 @@ test("a guest sees whose a card is, and what only the owners change is not there
     await ana.click("#settings");
     await ana.click(".drawer button", "See the doors");
     await ana.has(".doors li", "shop");
+    // Of whom to invite, the list says what they may finish alone.
+    await ana.key("Escape");
+    await ana.click("#people");
+    await ana.has(".person:nth-child(2) .reason", "Also finishes the cards that only one person settles in Garden");
+    await ana.type("#person-email", "Cy.Reis@example.com");
+    await ana.click("label[for=person-space-studio]");
+    await ana.click("#drawer form .button.strong");
+    await ana.has(".toast", "They can sign in now. Also finishes the cards that only one person settles in Studio");
+    await ana.has(".person:nth-child(3) .reason", "in Studio");
     clean(ana);
     await ana.close();
   } finally { await own.close(); }

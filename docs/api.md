@@ -19,7 +19,7 @@ Only with `--sign-in`. Without it none of this exists: `/api/people` is a 404 fo
 
 - `POST /signin` `{ choose? }` → `{ url }`, the page of the account provider, and a cookie that ties the sign-in to this browser for ten minutes. `choose`: ask which account. 503 `silent` when the provider does not answer. At another name than the one of `--public-url`, `url` is the entry page there.
 - `GET /signin/back` is where the provider returns to. It answers with a small page: 200 sets the session cookie for seven days, and 400, 403, 429 or 503 say why not, such as 403 for an address that is not on the list, or that already came in with another account of this provider. It takes nothing else from the address, so it cannot send anybody elsewhere.
-- `POST /enter` answers 403 `no_access_key`, unless the board has `--spare-key`. Whoever enters with the key has the rights of an owner.
+- `POST /enter` answers 403 `no_access_key`, unless the board has `--spare-key`. Whoever enters with the key has the rights of an owner. Its sessions end at every start with `--sign-in`.
 - `GET /api/board` also has `signIn: true` and `me: { email, role: "owner" | "guest", t3 }`, or `null` for the access key. A key of an agent does not get these.
 
 An owner opens everything. A guest opens only the spaces they were given. For a guest, `?space=all` is all of theirs, no `space` is the first of theirs, any other space is a 404 `no_space`, and `spaces`, `list` and `threads` count only theirs. A guest who may not see T3 Code gets `t3: null` and none of its cards, neither at rest nor in the counts, and each of those cards answers 404 by its id.
@@ -41,7 +41,7 @@ An owner opens everything. A guest opens only the spaces they were given. For a 
 
 For owners:
 
-- `GET /api/people` → `{ people: [{ email, role, spaces, t3, created, linked }], me, signIn }`. `linked`: they have come in, so their address opens the board only with that account.
+- `GET /api/people` → `{ people: [{ email, role, spaces, t3, created, linked, settles? }], me, signIn }`. `linked`: they have come in, so their address opens the board only with that account. `settles`: only of a guest, the spaces they open where they settle what only the person settles, because the rules there have their name.
 - `POST /api/people` `{ email, role, spaces?, t3? }` adds or changes somebody → the new list. 422 `bad_email`, `no_spaces` or `too_many_people`, 409 `last_owner`.
 - `DELETE /api/people/:email` → the new list. Their sessions end in the same step, and their live lines close.
 - `DELETE /api/people/:email/account` unlinks the account → the new list. The next one that comes in with this address is the one that stays. Their sessions end too.
@@ -65,6 +65,8 @@ Each space has its own cards, agents, events and example. The first one is `main
 - `GET /health` → `{ "ok": true, "version": "0.4.0" }`
 - `GET /api/board` → `{ seq, now, demo, locked, cards[], agents[], t3, rules, leftOut: LeftOut[] }`. `locked`: this board asks for the access key, so the page offers to sign out
 - `GET /api/live?since=<seq>` → server-sent events. `event: change`, `id: <seq>`, `data`: Event. Missed too much: `event: reload`. The page closes its line five seconds after its tab is hidden, and asks for what it missed when it is seen again. Comment every 20 s. Honors `Last-Event-ID`.
+
+`seq` is the number of the last thing that happened in the space. It is one count for everybody, so it also goes up with what the caller does not see, such as a card of T3 Code: a gap in the numbers says that something happened, and never what, nor on which card. It says nothing of the other spaces.
 
 ### Card
 ```

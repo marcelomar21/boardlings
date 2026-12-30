@@ -1,6 +1,6 @@
 // The people who may enter, and what each one opens. Only an owner gets here, and the server checks it again on every request.
 import { h, icon, byId } from "/util.js";
-import { t } from "/strings.js";
+import { t, list } from "/strings.js";
 import { S, many, spaceName, toast } from "/board.js";
 import { openWith, explain } from "/panel.js";
 
@@ -13,6 +13,8 @@ function whatOpens(person) {
   const names = person.spaces.map(spaceName).join(", ") || t("peopleNothing");
   return person.t3 ? t("peopleGuestT3", { names }) : t("peopleGuest", { names });
 }
+/** The spaces that have the name of this guest, who then finishes there what waits for one person alone. */
+const settled = (person) => person.settles?.length ? list(person.settles.map(spaceName)) : "";
 function choice(id, label, props = {}) {
   const box = h("input", { type: "checkbox", id, ...props });
   return { box, el: h("div", { class: "check" }, box, h("label", { for: id, text: label })) };
@@ -31,7 +33,7 @@ export async function openPeople() {
     if (focus) form.querySelector("input").focus();
   };
   const row = (person, mine) => {
-    const actions = h("div", { class: "actions" }), name = h("p", { class: "person-name" }, person.email, mine && h("span", { class: "tag", text: t("peopleYou") }));
+    const actions = h("div", { class: "actions" }), name = h("p", { class: "person-name" }, person.email, mine && h("span", { class: "tag", text: t("peopleYou") })), settles = settled(person);
     const problem = h("p", { class: "problem", role: "alert" });
     /** A button that asks first. */
     const asks = (key, question, address, done) => {
@@ -54,7 +56,7 @@ export async function openPeople() {
     for (const b of all) b.setAttribute("aria-label", b.textContent + ": " + person.email);
     const rest = () => { problem.textContent = ""; actions.replaceChildren(...all); };
     rest();
-    return h("li", { class: "person" }, name, h("p", { class: "hint", text: whatOpens(person) }), problem, actions);
+    return h("li", { class: "person" }, name, h("p", { class: "hint", text: whatOpens(person) }), settles && h("p", { class: "reason", data: { reason: "settles" } }, icon("person"), h("span", { text: t("peopleSettles", { names: settles }) })), problem, actions);
   };
   /** The form, empty or with somebody who is on the list. */
   const write = (person) => {
@@ -78,7 +80,12 @@ export async function openPeople() {
       if (!body.email) { problem.textContent = t("badEmail"); email.setAttribute("aria-invalid", "true"); return email.focus(); }
       if (body.role === "guest" && !body.spaces.length) { problem.textContent = t("needSpace"); return opens[0]?.box.focus(); }
       go.disabled = true;
-      try { draw(await send("POST", "/api/people", body), true); toast(t(person ? "saved" : "peopleAdded")); }
+      try {
+        const answer = await send("POST", "/api/people", body), settles = settled(answer.people.find((x) => x.email === body.email.toLowerCase()) || {});
+        draw(answer, true);
+        // Said out loud too, since the line on the list may be out of sight.
+        toast([t(person ? "saved" : "peopleAdded"), settles && t("peopleSettles", { names: settles })].filter(Boolean).join(" "));
+      }
       catch (error) { problem.textContent = explain(error); if (error.code === "bad_email") { email.setAttribute("aria-invalid", "true"); email.focus(); } }
       finally { go.disabled = false; }
     } } },

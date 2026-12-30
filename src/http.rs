@@ -143,8 +143,10 @@ impl App {
         }
     }
     /// People enter with an account. `spare_key`: and the access key still opens the board, as an owner.
-    pub fn with_sign_in(self, signin: SignIn, spare_key: bool) -> Self {
-        Self { signin: Some(signin), key_door: spare_key, locked: true, ..self }
+    /// Whoever was in with the key has to show it again: before the accounts that session was as good as any other, and now it is an owner's.
+    pub fn with_sign_in(self, signin: SignIn, spare_key: bool) -> Res<Self> {
+        self.access.end_every_session(None)?;
+        Ok(Self { signin: Some(signin), key_door: spare_key, locked: true, ..self })
     }
     pub fn board(&self, s: &Space, sees: &Sees) -> Res<Value> {
         let mut b = s.store.view(sees.t3)?;
@@ -168,6 +170,19 @@ impl App {
         let Some(guest) = sees.person.as_ref().filter(|p| !p.owner) else { return Ok(true) };
         let Some(name) = s.store.rules()?.owner else { return Ok(false) };
         Ok(self.access.called(&name)?.as_ref() == Some(&guest.email))
+    }
+    /// The spaces where each guest settles what only the person settles, by their address. An owner of the board should know it when they
+    /// invite somebody: the name of the space may have been written long before.
+    pub(crate) fn settlers(&self) -> Res<HashMap<String, Vec<String>>> {
+        let mut all: HashMap<String, Vec<String>> = HashMap::new();
+        for s in self.spaces.all()?.0 {
+            // One that broke does not hide the list. Nobody settles anything there either.
+            let Some(name) = s.store.rules().ok().and_then(|r| r.owner) else { continue };
+            if let Some(email) = self.access.called(&name)? {
+                all.entry(email).or_default().push(s.id.clone());
+            }
+        }
+        Ok(all)
     }
     /// Who is looking, when there is more than one possible answer. An agent does not need it.
     fn tell_who(&self, b: &mut Value, sees: &Sees) {

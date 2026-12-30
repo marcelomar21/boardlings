@@ -4,7 +4,7 @@
 use crate::access::SESSION_DAYS;
 use crate::client::{Answer, Line, Origin, Owner};
 use crate::http::{App, Input, Sees};
-use crate::people::{By, Opened};
+use crate::people::{By, Opened, Person};
 use crate::said::Entry;
 use crate::store::{Fail, Res};
 use crate::util;
@@ -468,7 +468,16 @@ pub(crate) async fn back(State(a): State<Arc<App>>, h: HeaderMap, Query(q): Quer
 
 // ---- the list, for the owners ----
 fn list(a: &App, sees: &Sees) -> Res<Json<Value>> {
-    let all: Vec<Value> = a.access.people()?.into_iter().map(|p| json!({ "email": p.email, "role": p.role(), "t3": p.t3, "spaces": p.spaces, "created": p.created, "linked": p.linked })).collect();
+    let settlers = a.settlers()?;
+    let told = |p: Person| {
+        let mut v = json!({ "email": p.email, "role": p.role(), "t3": p.t3, "spaces": p.spaces, "created": p.created, "linked": p.linked });
+        if !p.owner {
+            // Only where they get in.
+            v["settles"] = json!(settlers.get(&p.email).into_iter().flatten().filter(|s| p.spaces.contains(s)).collect::<Vec<_>>());
+        }
+        v
+    };
+    let all: Vec<Value> = a.access.people()?.into_iter().map(told).collect();
     Ok(Json(json!({ "people": all, "me": sees.person.as_ref().map(|p| &p.email), "signIn": a.signin.is_some() })))
 }
 /// Whoever asks on the board. An owner until the last moment: `people.rs` looks again in the step that writes.
