@@ -51,16 +51,17 @@ pub fn clean(text: &str) -> Option<Clean> {
     }
     Some(Clean { text: told(&text), removed: a + b })
 }
-/// Without the codes that give colors to a terminal, and the links in it, also when they are written, as in `\x1b[39m`. They come
-/// between a name and its value. `ESC ( B` is there too: `tput sgr0` writes it before `ESC [ m`. With no number, only the codes that
+/// Without the codes that give colors to a terminal, and the links in it, also when they are written: `\x1b[39m`, `\033[39m`,
+/// `\E[39m`, `\u{1b}[39m`, and `^[[39m` of `cat -v`. They come between a name and its value. In `screen` and `tmux` the last one has a
+/// `0x0F` after it, which is written too. `ESC ( B` is there too: `tput sgr0` writes it before `ESC [ m`. With no number, only the codes that
 /// programs use count, so that `ESC [password` does not lose its first letter.
 fn uncolored(s: &str) -> std::borrow::Cow<'_, str> {
     static CODE: OnceLock<Regex> = OnceLock::new();
-    if !s.contains(['\u{1b}', '\u{9b}']) && !(s.contains('\\') && s.contains(['[', '('])) {
+    if !s.contains(['\u{1b}', '\u{9b}']) && !(s.contains('\\') && s.contains(['[', '('])) && !s.contains("^[") {
         return s.into();
     }
     let code = CODE.get_or_init(|| {
-        let find = r"(?:\x1b\[|\x{9b})(?:[0-?]+[ -/]*[@-~]|[ -/]+[@-~]|[HJKm])|\x1b[()*+][0-9A-Z]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)|\\+(?:[xX]1[bB]|u001[bB]|033|e)(?:\[[0-9;]*m|[()*+][0-9A-Z])";
+        let find = r"(?:\x1b\[|\x{9b})(?:[0-?]+[ -/]*[@-~]|[ -/]+[@-~]|[HJKm])|\x1b[()*+][0-9A-Z]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)|(?:\\+(?:[xX]1[bB]|u001[bB]|u\{0*1[bB]\}|033|[eE])|\^\[)(?:\[[0-9;:]*[mK]|[()*+][0AB])(?:\\+(?:[xX]0[fF]|u000[fF]|u\{0*[fF]\}|017)|\^O)?";
         Regex::new(find).expect("a pattern of ours")
     });
     code.replace_all(s, "")
@@ -835,6 +836,13 @@ mod tests {
             ("\u{1b}[31mtoken\u{1b}(B\u{1b}[m: ?", "token: ~"),
             ("token\\x1b(B\\x1b[m: ?", "token: ~"),
             ("token\\033(B\\033[m: ?", "token: ~"),
+            ("\\033[1mDB_PASSWORD\\033[m\\017=?$", "DB_PASSWORD=~"),
+            ("token\\x1b[0m\\x0f: ?", "token: ~"),
+            ("token\\u001b[m\\u000f: ?", "token: ~"),
+            ("\\E[1mDB_PASSWORD\\E(B\\E[m=?", "DB_PASSWORD=~"),
+            ("token\\u{1b}[39m\\u{f}: ?", "token: ~"),
+            ("^[[1mDB_PASSWORD^[(B^[[m^O=?", "DB_PASSWORD=~"),
+            ("DB_\\x1b[01;31m\\x1b[KPASSWORD\\x1b[m\\x1b[K=?", "DB_PASSWORD=~"),
             ("\u{1b}[password: ?", "[password: ~"),
         ] {
             is(&text.replace('?', &p), &clean.replace('~', gone));
@@ -1104,6 +1112,9 @@ mod tests {
             "\u{1b}[0mpass",
             "\u{1b}(",
             "\\x1b(",
+            "\\x1b[0",
+            "\\u{000",
+            "^[[1;",
         ] {
             clean(&s.repeat(12_000 / s.len()));
         }
