@@ -11,16 +11,11 @@ pub const NOT_READ_ONLY: [&str; 2] = [
     "Boardlings only accepts Read only access. Connect again and choose Read only. Boardlings gave the access back.",
     "Boardlings only accepts Read only access. Connect again and choose Read only. Revoke it in T3 Code, under Settings, Sharing & access.",
 ];
-pub const NOT_KEPT: [&str; 2] = [
-    "Boardlings could not keep this connection. Boardlings gave the access back.",
-    "Boardlings could not keep this connection. Revoke it in T3 Code, under Settings, Sharing & access.",
-];
+pub const NOT_KEPT: [&str; 2] = ["Boardlings could not keep this connection. Boardlings gave the access back.", "Boardlings could not keep this connection. Revoke it in T3 Code, under Settings, Sharing & access."];
 pub const TOO_SLOW: &str = "The approval took more than ten minutes. Try again.";
 pub const REVOKE_THERE: &str = "T3 Code could not be reached. Revoke Boardlings there, under Settings, Sharing & access.";
-pub const ENDED: [&str; 2] = [
-    "T3 Code ended this connection. Connect again to keep watching.",
-    "T3 Code ended this connection. Connect again to keep watching. If Boardlings is still listed in T3 Code, revoke it there, under Settings, Sharing & access.",
-];
+pub const ENDED: [&str; 2] =
+    ["T3 Code ended this connection. Connect again to keep watching.", "T3 Code ended this connection. Connect again to keep watching. If Boardlings is still listed in T3 Code, revoke it there, under Settings, Sharing & access."];
 pub const SILENT: &str = "T3 Code is not answering. Boardlings keeps trying.";
 pub const STRANGE: &str = "T3 Code answered in a way Boardlings does not understand. One of them may need an update.";
 // Only on the small page T3 Code comes back to.

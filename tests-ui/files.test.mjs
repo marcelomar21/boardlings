@@ -53,13 +53,13 @@ test("no text for the person outside web/strings.js", () => {
   for (const [name, text] of Object.entries(files)) if (name.endsWith(".css")) assert.doesNotMatch(text, /content:\s*["'][^"']*\p{L}/u, name);
 
   const words = /\p{L}{2,}[,.:!?…]*\s+\p{L}{2,}|^\p{Lu}\p{Ll}+/u, part = /(^|\s)\p{L}{3,}(\s|$)/u; // two words, or one with a capital; in a template, a loose word
-  const shown = /(\b(text|title|placeholder|alt)|"(aria-label|title|placeholder)")(:|,) ([^,;{}]*[?:|] )?$|\.(textContent|title|placeholder|ariaLabel) = ([^;]*[?:|] )?$|\b(say|toast)\($|\bh\("\w+", \{[^{}]*\}, $/;
-  const code = /\b(class|rel|"aria-describedby"): ([^,]*[?:] )?$|\b(className|cssText|transform) = [^;]*$|(matchMedia|querySelector|querySelectorAll|closest|matches|startsWith|Error|super)\([^()]*$|\.key [!=]== $|headers: [^}]*$|`[^`]*\$\{[^;]*$/;
+  const shown = /(\b(text|title|placeholder|alt):|"aria-label":|setAttribute\("(aria-label|title|placeholder)",) ([^,;{}]*[?:|] )?$|\.(textContent|title|placeholder|ariaLabel) = ([^;]*[?:|] )?$|\b(say|toast)\($|\bh\("\w+", \{[^{}]*\}, $/;
+  const code = /\b(class|rel|"aria-describedby"): ([^,]*[?:] )?$|\b(className|cssText|transform) = [^;]*$|(matchMedia|querySelector|querySelectorAll|closest|matches|startsWith|Error|super)\([^()]*$|\.key [!=]== $|headers: [^}]*$/;
   const inside = new Set(["Untitled", "Request failed", "Content-Type", "Head", "Text", "danger push"]); // what the server sends, a word for the console, a header, the ends of keys and a class
-  const svg = /^[MmLlHhVvCcSsQqTtAaZz\d\s.,-]+$/;
+  const svg = /^[MmLlHhVvCcSsQqTtAaZz](?=.*\d)[MmLlHhVvCcSsQqTtAaZz\d\s.,-]+$/, asking = /\bt\(([^()]|\([^()]*\))*$/;
   const found = [];
   for (const { file, text, before, template } of literals) {
-    if (text in en || free.has(text) || inside.has(text) || svg.test(text)) continue;
+    if ((text in en && (asking.test(before) || !shown.test(before))) || free.has(text) || inside.has(text) || svg.test(text)) continue;
     const wrong = shown.test(before) ? /\p{L}/u.test(text) : !code.test(before) && (words.test(text) || (template && part.test(text)));
     if (wrong) found.push(`${file}: "${text}", after ${before.slice(-50)}`);
   }

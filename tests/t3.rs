@@ -179,12 +179,12 @@ async fn a_forged_return_gets_nothing() {
     let good = f.approve(&url);
     for forged in ["/t3/callback", "/t3/callback?code=x", "/t3/callback?code=x&state=", "/t3/callback?code=x&state=guess"] {
         let r = b.get(forged).await;
-        assert!(r.status == 400 && r.body.contains("not valid any more"), "{forged}");
+        assert!(r.status == 400 && r.body.contains("data-t=\"t3_old_link\">This sign-in link is not valid any more"), "{forged}");
         assert_eq!(b.state().await["t3"]["state"], "connecting");
     }
     // Text from the address never reaches the page.
-    let r = b.get("/t3/callback?error=<script>&error_description=<script>alert(1)</script>&state=<script>").await;
-    assert!(!r.body.contains("alert") && !r.body.contains("<script>") && r.body.contains("data-t=\"t3_old_link\""), "{}", r.body);
+    let r = b.get("/t3/callback?error=%3Cscript%3E&error_description=%3Cscript%3Ealert(1)%3C/script%3E&state=%3Cscript%3E").await;
+    assert!(!r.body.contains("alert") && !r.body.contains("<script>") && r.status == 400 && r.body.contains("not valid any more"), "{}", r.body);
     // It arrives as a navigation from T3 Code, and only that way when it comes from another site.
     let nav = [("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "no-cors"), ("Sec-Fetch-Dest", "image")];
     assert_eq!(raw(b.port, "GET", &good, &nav, None).await.status, 403);
