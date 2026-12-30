@@ -74,6 +74,8 @@ const WAYS: &[(&str, &[&str])] = &[
     ("~\u{1b}[39m: \u{1b}[32m?\u{1b}[39m", ALL),
     ("\u{1b}[1;33m~\u{1b}[0m=?", ALL),
     ("~\\u001b[39m: ?", ALL),
+    ("\u{1b}[1m~\u{1b}(B\u{1b}[m=?", ALL),
+    ("~\\x1b(B\\x1b[m: ?", ALL),
     ("{\"name\":\"~\",\"value\":?}", QUOTED),
     ("- name: ~\n  value: ?", ALL),
     ("- name: ~\n  # why: it is new\n\n  value: ?", ALL),

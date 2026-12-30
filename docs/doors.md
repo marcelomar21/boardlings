@@ -74,8 +74,8 @@ It knows:
 - a value apart from its name: `<property name="password" value="x"/>`, `<add key="DbPassword" value="x"/>`, `<password><![CDATA[x]]></password>`, and in YAML `- name: DB_PASSWORD` with `value: x` on the next line, also with a comment between them
 - a name in an attribute, with the value between the tags: `<property name="connection.password">x</property>`, `<entry key="token">x</entry>`, `<string name="api_key">x</string>`
 - the fields of an object that PHP prints: `[password:protected] => x`, `[password:Db:private] => x`, `["password":protected]=>`
-- cookies in a list, with one in each line
-- names with the colors of a terminal, which leave the text before anything else: `password\x1b[39m: 'x'`
+- cookies in a list, with one in each line, when it has brackets and quotes: `'set-cookie': [`, `'sid=x; Path=/',` and `]`
+- names with the colors of a terminal, which leave the text before anything else: `password\x1b[39m: 'x'`, and what `tput` writes
 - the same with one name right after another, however many: `credentials:` with `password: x` on the next line, `Invalid credentials: password: x`, `secrets={'token': 'x'}`. What comes after the first name goes with the password, so a password such as `abc:x` or `abc=x` goes whole
 - a value that takes more than a word: in quotes, with quotes written inside them (`'it''s x'`, `"it\"s x"`), between three quotes, in a list of texts, or on the lines after `password: |` and `value: >-`
 - the same after `pass`, `passe` and `pw`, when they are the whole name or the end of it: `DB_PASS=x`, `smtp.pass: x`, `smtpPass: 'x'`, `--db-pass x`, `bindpw=x`, `ldappass=x`, `SSHPASS=x`, `PGPASS=x`. So `passed: 12` and `bypass: true` stay

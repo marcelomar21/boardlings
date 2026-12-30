@@ -52,14 +52,15 @@ pub fn clean(text: &str) -> Option<Clean> {
     Some(Clean { text: told(&text), removed: a + b })
 }
 /// Without the codes that give colors to a terminal, and the links in it, also when they are written, as in `\x1b[39m`. They come
-/// between a name and its value.
+/// between a name and its value. `ESC ( B` is there too: `tput sgr0` writes it before `ESC [ m`. With no number, only the codes that
+/// programs use count, so that `ESC [password` does not lose its first letter.
 fn uncolored(s: &str) -> std::borrow::Cow<'_, str> {
     static CODE: OnceLock<Regex> = OnceLock::new();
-    if !s.contains(['\u{1b}', '\u{9b}']) && !(s.contains('\\') && s.contains('[')) {
+    if !s.contains(['\u{1b}', '\u{9b}']) && !(s.contains('\\') && s.contains(['[', '('])) {
         return s.into();
     }
     let code = CODE.get_or_init(|| {
-        let find = r"(?:\x1b\[|\x{9b})[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)|\\+(?:[xX]1[bB]|u001[bB]|033|e)\[[0-9;]*m";
+        let find = r"(?:\x1b\[|\x{9b})(?:[0-?]+[ -/]*[@-~]|[ -/]+[@-~]|[HJKm])|\x1b[()*+][0-9A-Z]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)|\\+(?:[xX]1[bB]|u001[bB]|033|e)(?:\[[0-9;]*m|[()*+][0-9A-Z])";
         Regex::new(find).expect("a pattern of ours")
     });
     code.replace_all(s, "")
@@ -829,6 +830,12 @@ mod tests {
             ("password\u{1b}[39m: \u{1b}[32m'two ?'\u{1b}[39m, port: 1", "password: ~, port: 1"),
             ("\u{1b}[1;33mDB_PASS\u{1b}[0m=?", "DB_PASS=~"),
             ("password\\x1b[39m: \\x1b[32m'two ?'\\x1b[39m, port: 1", "password: ~, port: 1"),
+            // As `tput bold` and `tput sgr0` write them.
+            ("\u{1b}[1mDB_PASSWORD\u{1b}(B\u{1b}[m=?", "DB_PASSWORD=~"),
+            ("\u{1b}[31mtoken\u{1b}(B\u{1b}[m: ?", "token: ~"),
+            ("token\\x1b(B\\x1b[m: ?", "token: ~"),
+            ("token\\033(B\\033[m: ?", "token: ~"),
+            ("\u{1b}[password: ?", "[password: ~"),
         ] {
             is(&text.replace('?', &p), &clean.replace('~', gone));
         }
@@ -923,6 +930,8 @@ mod tests {
             "<h2><a name=\"reset_password\">How to make another</a></h2><button name=\"reset_password\">Make another</button>",
             "Element <input name=\"password\"> is not visible\n    at click (/srv/app/src/login.js:12:9)\n    at run (/srv/app/src/run.js:3:1)",
             "<Field name=\"password\"> has to be in a form\n    at render (/srv/app/src/login.js:12:9)",
+            "<Field name=\"password\">\n    at Field (/srv/app/src/Field.tsx:12:9)\n    at run (/srv/app/src/run.js:3:1)",
+            "<textarea name=\"secret\">: element is not attached to the page",
             "alter user app: the password is too short",
             "<label><input name=\"password\"> Your password</label> <p key=\"title\">Shop</p>",
             "Key (id)=(48213) already exists. Key (shop_id, email)=(7, x) is not here",
@@ -1093,6 +1102,8 @@ mod tests {
             "alter user password ",
             "\\x1b[0m",
             "\u{1b}[0mpass",
+            "\u{1b}(",
+            "\\x1b(",
         ] {
             clean(&s.repeat(12_000 / s.len()));
         }
