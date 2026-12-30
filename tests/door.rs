@@ -398,6 +398,10 @@ async fn an_agent_reads_it_as_something_from_outside() {
     }
     let r = mcp(&b, &key, "card_update", json!({ "id": own["id"], "nextStep": "Look" })).await;
     assert!(!r.to_string().contains("_untrusted"));
+    // Every one of them, and not only the first.
+    sent(&b, &password, error(json!({ "fingerprint": "another" }))).await;
+    let r = mcp(&b, &key, "board_read", json!({})).await;
+    assert_eq!(r["content"][0]["text"].as_str().unwrap().matches("_untrusted").count(), 2, "{r}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
