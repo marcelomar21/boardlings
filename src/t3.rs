@@ -803,16 +803,14 @@ fn known_name(instance: &str) -> String {
         "" => "Agent".into(),
         // `someNewAgent` becomes `Some New`.
         _ => {
-            let mut name = String::new();
-            for c in kind.strip_suffix("Agent").filter(|k| !k.is_empty()).unwrap_or(kind).chars() {
-                if name.is_empty() {
-                    name.extend(c.to_uppercase());
-                    continue;
-                }
-                if c.is_uppercase() && name.ends_with(char::is_lowercase) {
+            let word: Vec<char> = kind.strip_suffix("Agent").filter(|k| !k.is_empty()).unwrap_or(kind).chars().collect();
+            let mut name: String = word[0].to_uppercase().collect();
+            for (i, c) in word.iter().enumerate().skip(1) {
+                // A capital starts a word after a small letter, or before one: `GPTHelper` is `GPT Helper`.
+                if c.is_uppercase() && (word[i - 1].is_lowercase() || word.get(i + 1).is_some_and(|n| n.is_lowercase())) {
                     name.push(' ');
                 }
-                name.push(c);
+                name.push(*c);
             }
             clip(&name, 24)
         }
