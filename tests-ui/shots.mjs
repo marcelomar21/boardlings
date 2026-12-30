@@ -46,12 +46,13 @@ for (const c of [
   { title: "Pick the paper", waitingFor: "Rui", nextStep: "Ask for a sample" },
   { title: "Call the electrician", column: "waiting" },
 ]) await work.ask("POST", "/api/cards", c);
-// The same board, later: things were said, one card needs proof and some are put away.
-const later = await board({ demo: false });
+// The same board, later: things were said, one card needs proof, some are put away and some conversations stopped.
+const later = await board({ demo: false, t3: t3.origin });
+await connect(later);
 await later.ask("PATCH", "/api/rules", { proof: true });
 const builder = later.agent("Juniper"), made = [];
 for (const c of [
-  { title: "Make a sign for the door", for: "agent", brief: { deliver: "A sign with the name and the hours." }, tags: ["paper"] },
+  { title: "Make a sign for the door", for: "agent", brief: { deliver: "A sign with the name and the hours." }, tags: ["paper"], assignee: "Rui", link: "https://example.com/sign", note: "The door has no sign, and people ask next door." },
   { title: "Compare three printers", column: "done", proof: "https://example.com/printers" }, { title: "Pick the paper", column: "done", proof: "The sample is on the table, matte, 200 g." },
   { title: "Paint the back wall", column: "done", proof: "Seen from the street.", project: "workshop" }, { title: "Order the ink", column: "done", proof: "It arrived on Monday." },
 ]) made.push((await later.ask("POST", "/api/cards", c)).id);
@@ -117,6 +118,9 @@ try {
     await shoot(`later-comments-card-${look}`, later, page, [cards, tab("working"), (p) => p.click(".card-open", "Make a sign"), (p) => p.click(".jump"), (p) => p.click(".fold > summary", "History"), (p) => p.run(() => document.querySelector(".talk").scrollIntoView())]);
     await shoot(`later-finish-card-${look}`, later, page, [cards, tab("working"), (p) => p.click(".stamp")]);
     await shoot(`later-done-${look}`, later, page, [cards, tab("done")]);
+    await shoot(`later-full-card-${look}`, later, page, [cards, tab("working"), (p) => p.click(".card-open", "Make a sign"), (p) => p.click(".form details summary"), (p) => p.run(() => { document.querySelector(".drawer-body").scrollTop = 0; document.querySelector(".drawer").scrollTop = 0; })]);
+    await shoot(`later-resting-${look}`, later, page, [cards, (p) => p.click("#resting"), (p) => p.click(".stored summary")]);
+    await shoot(`later-search-${look}`, later, page, [cards, tab("done"), (p) => p.type("#search", "the"), (p) => p.has("#archive-found", "archive")]);
     await shoot(`later-archive-panel-${look}`, later, page, [cards, tab("done"), (p) => p.click(".stored-open"), (p) => p.click(".stored summary", "Paint the back wall")]);
     await shoot(`machines-you-${look}`, group, page, [cards, tab("you")]);
     await shoot(`machines-panel-${look}`, group, page, [panel, (p) => p.until("the machines", () => document.querySelector(".machine-group .place")), (p) => p.run(() => document.getElementById("t3-places").scrollIntoView())]);

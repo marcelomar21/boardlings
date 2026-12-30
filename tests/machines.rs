@@ -583,7 +583,7 @@ async fn what_rests_and_what_was_put_away_stay_in_their_space() {
     let s = until(&b, "both at rest", |b| ["near rest", "attic rest"].iter().all(|t| card(b, t)["resting"] == true)).await;
     assert_eq!((card(&s, "near rest")["space"].as_str(), card(&s, "attic rest")["space"].as_str()), (Some("main"), Some("studio")));
     for (space, own, other) in [("main", "near", "attic"), ("studio", "attic", "near")] {
-        let key = b.app.access.new_key("builder", true, space).unwrap();
+        let key = b.app.access.new_key(&format!("{space}-builder"), true, space).unwrap();
         let tool = async |name: &str, args: Value| {
             let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
             b.with_key(&key, "POST", "/mcp", call).await.json()["result"].clone()

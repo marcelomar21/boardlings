@@ -218,6 +218,12 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
     await p.click(".stored .fold > summary", say.history);
     await p.has("ol.said", say.whatArchived);
     await check(p, "the archive");
+    await p.click(".drawer-top button");
+    await p.type("#search", "sample");
+    await p.has("#archive-found", say.archiveHas.one.replace("{n}", 1));
+    await check(p, "a search that finds one in the archive");
+    await p.click("#archive-found button");
+    await p.click(".stored summary");
     await p.click(".stored .button", say.bringBack);
     await p.has(".toast", say.broughtBack);
     await check(p, "a card that came back");
