@@ -489,11 +489,12 @@ function renderResting() {
   once("resting-found", found, () => redraw(line, ...(found ? [h("span", { role: "status", text: t("restingFound", { n: found }) }), h("button", { type: "button", class: "button", text: t("restingSee"), on: { click: () => act.resting(S.agent ? S.cards.get(S.agent).title : S.search) } })] : [])));
 }
 /** What a search finds in the archive, which only the server has: it is asked once the typing stops. No card in there has an agent. */
-const sought = { key: "", found: [], wait: null };
+const sought = { key: "", asked: "", found: [], wait: null };
 function renderStored() {
-  const words = S.agent ? "" : S.search.trim(), places = S.spaces.filter((x) => here({ space: x.id })).map((x) => x.id), key = words && JSON.stringify([words, places, S.stored]), el = byId("archive-found");
+  const words = S.agent ? "" : S.search.trim(), places = S.spaces.filter((x) => here({ space: x.id })).map((x) => x.id), asked = words && JSON.stringify([words, places]), key = asked && asked + S.stored, el = byId("archive-found");
   if (sought.key !== key) {
-    Object.assign(sought, { key, found: [] });
+    // The same search asked again keeps what it said until the new answer comes.
+    Object.assign(sought, { key, asked, found: sought.asked === asked ? sought.found : [] });
     clearTimeout(sought.wait);
     if (key) sought.wait = setTimeout(async () => {
       const found = await Promise.all(places.map(async (space) => ({ space, n: await act.read(space, words, 0).then((page) => page.total, () => 0) })));

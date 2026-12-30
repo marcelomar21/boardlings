@@ -103,9 +103,11 @@ test("a search says what is in each of the two, and leads to it", async (t) => {
   assert.deepEqual(await titles(p, "#drawer .stored-title"), ["Rewire the lamp"]);
   await shut(p);
 
-  // One more is put away meanwhile, and one space alone says only what is its own.
+  // One more is put away meanwhile: what was found stays until the new answer. One space alone says only what is its own.
+  await p.run(() => { const el = document.getElementById("archive-found"); window.gone = 0; new MutationObserver(() => { if (el.hidden) window.gone++; }).observe(el, { attributes: true, attributeFilter: ["hidden"] }); });
   await stored("main", "Lamp oil");
   await p.has("#archive-found", "Main · 3 cards found in the archive");
+  assert.equal(await p.run(() => window.gone), 0);
   await p.click('.space-pick[data-space="studio"]');
   await p.until("only that one", () => document.getElementById("archive-found").innerText.startsWith("1 card found in the archive"));
   assert.deepEqual([await lines(), await p.run(() => document.getElementById("resting-found").hidden)], [["1 card found in the archive"], true]);
