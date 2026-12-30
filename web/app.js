@@ -1,7 +1,7 @@
 // Start here: ties the server, the board and the panel together, and carries out what the person asks.
 import { Source, RequestError, cardIn, inTheSpace } from "/data.js";
 import { S, current, here, showPick, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName } from "/board.js";
-import { mountPanel, openCard, openNew, openT3, refresh, explain } from "/panel.js";
+import { mountPanel, openCard, openNew, openT3, openResting, refresh, explain } from "/panel.js";
 import { t } from "/strings.js";
 import { h, byId, memory } from "/util.js";
 import * as gestures from "/choreography.js";
@@ -81,7 +81,9 @@ async function gesture(id, steps) {
 function place(card, type, dropped) {
   const old = S.cards.get(card.id);
   if (old && old.version > card.version) return;
-  const from = old && (dropped || seen(cardEl(card.id))), moved = !!old && old.column !== card.column;
+  const rested = old?.column === "resting"; // it was in the drawer, so it comes out from there, and nobody sent it back
+  if (rested && type === "sent_back") type = "moved";
+  const from = old && (dropped || seen(rested ? byId("resting") : cardEl(card.id))), moved = !!old && old.column !== card.column;
   const arrives = card.column === "working" && card.agent && !(old && old.agent && old.agent.id === card.agent.id);
   const free = !gestures.still() && !S.acting.has(card.id), acts = free && (!old || moved || type === "sent_back" || arrives);
   if (acts) S.acting.add(card.id);
@@ -123,7 +125,7 @@ function receive(event) {
 // ---------- what the person does ----------
 const path = ({ own, space }) => inTheSpace("/api/cards/" + encodeURIComponent(own), space);
 const actions = {
-  open: openCard, t3: openT3, reload: load,
+  open: openCard, t3: openT3, resting: openResting, reload: load,
   /** `null` shows every space. */
   space(id) { S.space = id; memory.set("space", id ?? "all"); render(); showPick(); },
   async create({ space, ...values }) {

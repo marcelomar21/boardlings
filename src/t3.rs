@@ -22,6 +22,7 @@ const PENDING: usize = 8;
 const ANSWER: Duration = Duration::from_secs(10);
 const SLOWEST: Duration = Duration::from_secs(60);
 const PAGES: usize = 20;
+/// How long a conversation that was settled stays on the board.
 const RECENT_S: i64 = 24 * 3600;
 /// What the person is told when the other side was not trusted.
 fn distrust(s: Silence) -> Option<Notice> {
@@ -789,6 +790,10 @@ fn message(a: &Answer, id: i64) -> Option<Value> {
 fn is_live(status: &str) -> bool {
     ["queued", "preparing", "starting", "running", "waiting"].contains(&status)
 }
+/// The last run is over, or there was none, and nobody has to do anything about it.
+fn is_over(status: &str) -> bool {
+    ["idle", "completed", "interrupted", "cancelled", "rolled_back"].contains(&status)
+}
 fn plural(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
@@ -861,6 +866,10 @@ pub fn to_cards(rows: &[Value], projects: &HashMap<String, String>, now: i64) ->
         let date = |k: &str| r[k].as_str().filter(|d| util::seconds_of(d).is_some()).map(String::from);
         let ended = if settled { date("settledAt").or_else(|| date("updatedAt")) } else { date("updatedAt") };
         let recent = ended.as_deref().and_then(util::seconds_of).is_some_and(|s| now - s < RECENT_S);
+        // T3 Code wakes it up by itself when there is a new question or a new failure, so one that is still snoozed was put off with
+        // that in sight.
+        let snoozed = r["snoozed"] == true || date("snoozedUntil").as_deref().and_then(util::seconds_of).is_some_and(|s| s > now);
+        let at_work = is_live(&st) && st != "waiting" && r["waitingForInput"] != true;
         let on_wait = || {
             if tasks > 0 {
                 format!("Waiting on {}", plural(tasks, "background task"))
@@ -870,7 +879,12 @@ pub fn to_cards(rows: &[Value], projects: &HashMap<String, String>, now: i64) ->
                 "Waiting".into()
             }
         };
+        let mut resting = false;
         let (column, reason, doing) = match st.as_str() {
+            _ if snoozed && !settled && !at_work => {
+                resting = true;
+                (Column::Done, None, None)
+            }
             _ if r["waitingForInput"] == true => (Column::You, Some(Reason::Input), Some((Doing::Waiting, "Needs your answer".into()))),
             "failed" if !settled => (Column::You, Some(Reason::Failed), Some((Doing::Waiting, "The last run failed".into()))),
             "running" if help > 0 => (Column::Working, None, Some((Doing::Working, format!("Working with {}", plural(help, "subagent"))))),
@@ -878,7 +892,12 @@ pub fn to_cards(rows: &[Value], projects: &HashMap<String, String>, now: i64) ->
             "queued" | "preparing" | "starting" => (Column::Working, None, Some((Doing::Working, "Starting".into()))),
             "waiting" => (Column::Waiting, Some(Reason::Background), Some((Doing::Waiting, on_wait()))),
             _ if help > 0 && !settled => (Column::Waiting, Some(Reason::Background), Some((Doing::Waiting, on_wait()))),
-            _ if (settled || st == "completed") && recent => (Column::Done, None, None),
+            _ if settled && recent => (Column::Done, None, None),
+            // It stays for as long as nobody settles it.
+            s if is_over(s) && !settled => {
+                resting = true;
+                (Column::Done, None, None)
+            }
             _ => continue,
         };
         // Ids go in addresses: anything unusual is replaced by its digest.
@@ -887,7 +906,7 @@ pub fn to_cards(rows: &[Value], projects: &HashMap<String, String>, now: i64) ->
         let title = first(r, &["title"]).map(|t| clip(&t, crate::store::TITLE));
         let untitled = title.is_none();
         let mut c = Card::new(card_id.clone(), Source::T3, title.unwrap_or("Untitled".into()), column);
-        c.untitled = untitled;
+        (c.untitled, c.resting) = (untitled, resting);
         c.t3_project = r["projectId"].as_str().filter(|p| !p.is_empty()).map(String::from);
         c.project = r["projectId"].as_str().and_then(|p| projects.get(p)).map(|n| clip(n, 80));
         c.link = r["link"].as_str().and_then(util::web_link);

@@ -405,6 +405,60 @@ async fn conversations_that_the_first_version_mixed_are_apart_again() {
     assert!(b.status == 200 && !b.body.contains("Autumn poster") && !b.body.contains("t3-poster"), "{}", b.body);
 }
 
+/// Conversations at rest, in the published program and back: nobody loses a card, and here they are at rest again.
+#[tokio::test(flavor = "multi_thread")]
+async fn conversations_at_rest_go_to_the_published_version_and_back() {
+    let Some(old) = std::env::var_os("BOARDLINGS_OLD").map(std::path::PathBuf::from) else { return eprintln!("skipped: BOARDLINGS_OLD is not set") };
+    let t = Temp::new();
+    let f = t3_code().await;
+    f.set(|f| {
+        f.threads = vec![
+            thread("today", "completed", json!({})),
+            thread("lastweek", "completed", json!({ "updatedAt": util::iso(util::now_s() - 7 * 86400) })),
+            thread("settled", "completed", json!({ "settled": true, "settledAt": util::iso(util::now_s() - 60) })),
+        ]
+    });
+    let start = |exe: &Path| launch(program(exe, &t.0, &["--no-open"]).env("BOARDLINGS_T3_ORIGIN", format!("http://127.0.0.1:{}", f.port)));
+    let page = [("X-Boardlings", "1"), ("Content-Type", "application/json")];
+    let until = async |r: &Running, what: &str, ok: &dyn Fn(&serde_json::Value) -> bool| {
+        for _ in 0..200 {
+            let b = raw(r.1, "GET", "/api/board", &[], None).await.json();
+            if ok(&b) {
+                return b;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("never happened: {what}");
+    };
+    let at_rest = |b: &serde_json::Value| {
+        let mut ids: Vec<String> = b["cards"].as_array().unwrap().iter().filter(|c| c["resting"] == true).map(|c| c["id"].as_str().unwrap().into()).collect();
+        ids.sort();
+        ids
+    };
+    let both = ["t3-lastweek", "t3-today"];
+    let r = start(exe());
+    let url = raw(r.1, "POST", "/api/t3/connect", &page, Some("{}")).await.json()["url"].as_str().unwrap().to_string();
+    assert_eq!(raw(r.1, "GET", &f.approve(&url), &[], None).await.status, 200);
+    until(&r, "two at rest", &|b| at_rest(b) == both).await;
+    assert_eq!(raw(r.1, "POST", "/api/cards", &page, Some("{\"title\":\"Mine\",\"column\":\"done\"}")).await.status, 201);
+    drop(r);
+
+    // With T3 Code closed the published version has only what is stored: every card, in the column it always used.
+    f.set(|f| f.down = true);
+    let r = start(&old);
+    let b = raw(r.1, "GET", "/api/board", &[], None).await.json();
+    assert_eq!(titles(&b), ["Thread today", "Thread lastweek", "Thread settled", "Mine"]);
+    assert!(b["cards"].as_array().unwrap().iter().all(|c| c["column"] == "done"));
+    // Then it follows its own rule of one day.
+    f.set(|f| f.down = false);
+    until(&r, "its own rule", &|b| b["t3"]["state"] == "connected" && titles(b) == ["Thread today", "Thread settled", "Mine"]).await;
+    drop(r);
+
+    let r = start(exe());
+    let b = until(&r, "at rest again", &|b| at_rest(b) == both).await;
+    assert!(titles(&b).contains(&"Mine".to_string()) && find(&b, "t3-settled").get("resting").is_none());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_example_saves_nothing() {
     let t = Temp::new();

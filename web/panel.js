@@ -2,6 +2,7 @@
 import { h, icon, byId, memory, safeUrl, isLoopback, externalLink } from "/util.js";
 import { t, when } from "/strings.js";
 import { refusal, t3Notice } from "/said.js";
+import { resting } from "/resting.js";
 import { S, COLUMNS, many, current, spaceName, columnName, agentStateName, reasonName, pullLabel, linkName, stepOf, toast, cardEl } from "/board.js";
 
 let act = {}, view = null; // view: { kind: "card" | "new" | "t3", id, ... }
@@ -88,7 +89,7 @@ function facts(card) {
   if (card.readOnly) { add("fieldColumn", columnName(card.column)); add("fieldProject", card.project); }
   if (card.agent) { add("agent", card.agent.name); add("model", card.agent.modelName); add("state", reasonName(card.reason) || agentStateName(card.agent.state)); add("step", stepOf(card)); }
   for (const pull of card.pulls || []) add("pull", externalLink(pull.url, {}, pullLabel(pull)));
-  add("created", when(card.createdAt)); add("updated", when(card.updatedAt)); add("finished", card.doneAt && when(card.doneAt));
+  add("created", when(card.createdAt)); add("updated", when(card.updatedAt)); add(card.column === "resting" ? "stopped" : "finished", card.doneAt && when(card.doneAt));
   return h("dl", { class: "facts" }, ...rows);
 }
 export function openNew() {
@@ -96,6 +97,12 @@ export function openNew() {
   const f = cardForm(null, async (values) => { await act.create({ space, ...values }); f.refill(values); shut(); toast(t("added")); }, "add", null, space === null ? S.spaces : null);
   openWith({ kind: "new", dirty: f.dirty, ask: f.ask }, t("newCard"), f.form);
   f.title.focus();
+}
+/** `words`: what is already being looked for. */
+export function openResting(words) {
+  const list = resting(words, facts);
+  openWith({ kind: "resting", list }, t("resting"), list.el);
+  if (!matchMedia("(pointer: coarse)").matches) list.search.focus();
 }
 export function openCard(id) {
   const card = S.cards.get(id);
@@ -122,6 +129,7 @@ export function openCard(id) {
 export function refresh() {
   if (!view || !drawer().open) return;
   if (view.kind === "t3") { drawPlaces(); return drawT3(); }
+  if (view.kind === "resting") return view.list.draw();
   if (view.kind !== "card") return;
   const card = S.cards.get(view.id);
   if (!card) {

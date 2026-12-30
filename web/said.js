@@ -23,7 +23,8 @@ export function localAgent(agent) {
 }
 export function localCard(card) {
   const { untitled, example: ours = [] } = card, words = (field) => (ours.includes(field) ? example(card[field]) : card[field]);
-  return { ...card, title: untitled ? t("untitled") : words("title"), note: words("note") };
+  // On the page it has a place of its own, for `column` says "done" to whoever does not know `resting`.
+  return { ...card, column: card.resting ? "resting" : card.column, title: untitled ? t("untitled") : words("title"), note: words("note") };
 }
 /** The notice that comes with the state of the T3 Code connection. */
 export const t3Notice = (t3) => (t3.code ? t("t3_" + t3.code) : t3.message);

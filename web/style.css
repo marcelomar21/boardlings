@@ -59,6 +59,18 @@
 .list { display: grid; gap: 10px; align-content: start; }
 .more { width: 100%; margin-top: 10px; }
 
+/* ---------- drawers: the way in, and the rows inside ---------- */
+.stored-open { display: flex; align-items: center; gap: 6px; margin: -6px 0 4px; padding-inline: 6px; }
+.stored-open .icon { width: 14px; height: 14px; }
+.stored { display: grid; margin: 0; padding: 0; list-style: none; }
+.stored:empty { display: none; }
+.stored > li { border-top: 1px solid var(--line); }
+.stored > li > details > summary { padding: 12px 0; cursor: pointer; }
+.stored-title { font-size: 14.5px; font-weight: 600; overflow-wrap: anywhere; }
+.stored > li > details > summary .hint { display: block; overflow-wrap: anywhere; }
+.stored-body { display: grid; gap: 14px; padding: 0 0 18px; }
+.stored-body .facts { padding-top: 0; border-top: 0; }
+
 /* ---------- cards ---------- */
 .card { position: relative; min-width: 0; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 1px 2px rgb(0 0 0 / .05); color: var(--ink); --bl-seal-size: 26px; }
 .card:hover { border-color: var(--edge); }
