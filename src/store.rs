@@ -184,6 +184,16 @@ pub struct Card {
     /// T3 Code sent no title, so the one here is ours.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untitled: bool,
+    /// Who made the card, who changed it last, who gave its proof and who put it in the archive, when that is known. They are in a column of their own: a version that does not know them
+    /// writes `data` again without them. What leaves the server goes through `App::sign` first, which turns people into names.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub made_by: Option<Who>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub changed_by: Option<Who>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub proved_by: Option<Who>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub archived_by: Option<Who>,
     /// A conversation that stopped and that nobody closed. It is not done: its column is only where the versions that do not know this
     /// field have always shown it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -217,12 +227,16 @@ impl Card {
             archived: None,
             example: vec![],
             untitled: false,
+            made_by: None,
+            changed_by: None,
+            proved_by: None,
+            archived_by: None,
             resting: false,
         }
     }
-    /// The same to someone looking at the board: when it was made or last touched does not count.
+    /// The same to someone looking at the board: when it was made or last touched, and by whom, does not count.
     fn looks_like(&self, o: &Card) -> bool {
-        Card { created_at: o.created_at.clone(), updated_at: o.updated_at.clone(), version: o.version, t3_project: o.t3_project.clone(), ..self.clone() } == *o
+        Card { created_at: o.created_at.clone(), updated_at: o.updated_at.clone(), version: o.version, t3_project: o.t3_project.clone(), changed_by: o.changed_by.clone(), proved_by: o.proved_by.clone(), ..self.clone() } == *o
     }
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -273,10 +287,10 @@ impl Agent {
 /// Who is making a change.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Actor {
-    /// The person the board, or this space, belongs to.
-    You,
-    /// Somebody else, who entered with an account: they do not settle what only the person settles.
-    Guest,
+    /// The person the board, or this space, belongs to, by the id of their account on the list. `None`: at this computer, or with the access key.
+    You(Option<String>),
+    /// Somebody else, by the id of their account: they do not settle what only the person settles.
+    Guest(String),
     Agent(String),
     /// A program that can only report an error.
     Door(String),
@@ -285,11 +299,55 @@ impl Actor {
     /// As it is written next to a comment and in the history.
     fn json(&self) -> Value {
         match self {
-            Actor::You | Actor::Guest => json!({ "kind": "you" }),
+            Actor::You(_) | Actor::Guest(_) => json!({ "kind": "you" }),
             Actor::Agent(name) => json!({ "kind": "agent", "name": name }),
             Actor::Door(name) => json!({ "kind": "door", "name": name }),
         }
     }
+    /// The person's account. An agent has none, and neither has whoever came in without one.
+    fn account(&self) -> Option<&str> {
+        match self {
+            Actor::You(id) => id.as_deref(),
+            Actor::Guest(id) => Some(id),
+            Actor::Agent(_) | Actor::Door(_) => None,
+        }
+    }
+    fn who(&self) -> Option<Who> {
+        match self {
+            Actor::Agent(name) => Some(Who::Agent { name: name.clone() }),
+            Actor::Door(name) => Some(Who::Door { name: name.clone() }),
+            _ => self.account().map(|id| Who::Person { id: id.into() }),
+        }
+    }
+}
+/// Somebody who can be told apart, as the board keeps them.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Who {
+    Person {
+        id: String,
+    },
+    Agent {
+        name: String,
+    },
+    /// A program outside, by the door it has.
+    Door {
+        name: String,
+    },
+}
+/// The column `authors` of a card.
+#[derive(Serialize, Deserialize)]
+struct Authors {
+    made: Option<Who>,
+    changed: Option<Who>,
+    /// The version of the card that `changed` and `proved` are about. A version of the program that does not know this column raises the
+    /// other one alone.
+    version: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proved: Option<Who>,
+    /// And when that was, since the archive does not touch the version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archived: Option<(Who, String)>,
 }
 
 pub const TITLE: usize = 200;
@@ -369,12 +427,23 @@ fn event(t: &Transaction, evs: &mut Events, source: Option<Source>, kind: &str, 
 /// The cards as they are stored. `rest` is what comes after the name of the table.
 fn cards(t: &Connection, rest: &str, p: impl rusqlite::Params) -> Res<Vec<Card>> {
     let mut v = vec![];
-    for r in t.prepare(&format!("SELECT data,more,archived FROM cards {rest}"))?.query_map(p, |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?)))? {
-        let (data, more, archived) = r?;
+    for r in t.prepare(&format!("SELECT data,more,archived,authors FROM cards {rest}"))?.query_map(p, |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?)))? {
+        let (data, more, archived, authors) = r?;
         let mut c: Card = serde_json::from_str(&data)?;
         c.archived = archived;
+        if let Some(a) = authors.and_then(|a| serde_json::from_str::<Authors>(&a).ok()) {
+            if a.version == c.version {
+                (c.changed_by, c.proved_by) = (a.changed, a.proved);
+            }
+            c.archived_by = a.archived.filter(|(_, at)| c.archived.as_ref() == Some(at)).map(|(who, _)| who);
+            c.made_by = a.made;
+        }
         if let Some(m) = more {
             c.more = serde_json::from_str(&m)?;
+            // Also of a card from before anybody was written down.
+            if let Some(d) = &c.more.door {
+                c.made_by = Some(Who::Door { name: d.name.clone() });
+            }
             // An earlier version moves a card without knowing what is here.
             if c.column != Column::Waiting {
                 c.more.waiting_for = None;
@@ -406,13 +475,21 @@ fn rules_of(t: &Connection) -> Res<Rules> {
 fn card(t: &Connection, id: &str) -> Res<Card> {
     find(t, id)?.ok_or(Fail(404, "not_found", "This card does not exist.".into()))
 }
+/// The fields of a card that say who. `App::sign` turns them into names.
+pub const BY: [&str; 4] = ["madeBy", "changedBy", "provedBy", "archivedBy"];
 fn put(t: &Transaction, c: &Card) -> Res<()> {
     let mut data = serde_json::to_value(Card { more: More::default(), why: None, missing: vec![], archived: None, ..c.clone() })?;
     if let Some(p) = &c.t3_project {
         data["t3Project"] = json!(p);
     }
+    if let Some(o) = data.as_object_mut() {
+        o.retain(|k, _| !BY.contains(&k.as_str()));
+    }
+    let authors = Authors { made: c.made_by.clone(), changed: c.changed_by.clone(), version: c.version, proved: c.proved_by.clone(), archived: c.archived_by.clone().zip(c.archived.clone()) };
+    let known = authors.made.is_some() || authors.changed.is_some() || authors.proved.is_some() || authors.archived.is_some();
+    let authors = known.then(|| serde_json::to_string(&authors)).transpose()?;
     let more = (c.more != More::default()).then(|| serde_json::to_string(&c.more)).transpose()?;
-    t.execute("INSERT INTO cards(id,source,data,more) VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET data=?3, more=?4", params![c.id, c.source.key(), data.to_string(), more])?;
+    t.execute("INSERT INTO cards(id,source,data,more,authors) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET data=?3, more=?4, authors=?5", params![c.id, c.source.key(), data.to_string(), more, authors])?;
     Ok(())
 }
 fn agent(t: &Connection, id: &str) -> Res<Option<Agent>> {
@@ -483,12 +560,15 @@ fn drop_agent(t: &Transaction, evs: &mut Events, source: Source, id: &str) -> Re
     }
     Ok(())
 }
-/// Names what happened to a card, stores it and announces it.
-/// `who`: whose change it is, for the history. `None`: the board itself, or the place a card mirrors.
+/// Names what happened to a card, stores it and announces it. `who`: whose change it is, also for the history. `None`: the board itself, or the place a card mirrors.
 fn save(t: &Transaction, evs: &mut Events, who: Option<&Actor>, old: &Card, new: &mut Card) -> Res<()> {
     if old.looks_like(new) {
         new.updated_at = old.updated_at.clone(); // what is answered is what is stored
         return Ok(());
+    }
+    new.changed_by = who.and_then(Actor::who);
+    if new.more.proof != old.more.proof {
+        new.proved_by = new.changed_by.clone().filter(|_| new.more.proof.is_some());
     }
     new.version = old.version + 1;
     put(t, new)?;
@@ -525,7 +605,7 @@ fn trace(t: &Transaction, who: Option<&Actor>, old: &Card, new: &Card, before: C
     };
     let fields: std::collections::BTreeSet<&String> = [&a, &b].into_iter().filter_map(|v| v.as_object()).flat_map(|o| o.keys()).collect();
     let skip = ["version", "updatedAt", "createdAt", "doneAt", "said", "comments", "why", "missing", "archived", "reason", "pulls", "door"];
-    let changes: Vec<Value> = fields.into_iter().filter(|k| !skip.contains(&k.as_str()) && a[*k] != b[*k]).map(|k| json!({ "field": k, "from": short(&a[k]), "to": short(&b[k]) })).collect();
+    let changes: Vec<Value> = fields.into_iter().filter(|k| !skip.contains(&k.as_str()) && !BY.contains(&k.as_str()) && a[*k] != b[*k]).map(|k| json!({ "field": k, "from": short(&a[k]), "to": short(&b[k]) })).collect();
     if changes.is_empty() {
         return Ok(());
     }
@@ -534,7 +614,7 @@ fn trace(t: &Transaction, who: Option<&Actor>, old: &Card, new: &Card, before: C
 /// A line in the history of a card.
 fn note(t: &Transaction, id: &str, who: Option<&Actor>, what: &str, changes: Vec<Value>) -> Res<()> {
     let by = who.map_or(json!({ "kind": "board" }), Actor::json);
-    t.execute("INSERT INTO history(card,at,who,what,changes) VALUES(?1,?2,?3,?4,?5)", params![id, util::now(), by.to_string(), what, json!(changes).to_string()])?;
+    t.execute("INSERT INTO history(card,at,who,what,changes,account) VALUES(?1,?2,?3,?4,?5,?6)", params![id, util::now(), by.to_string(), what, json!(changes).to_string(), who.and_then(Actor::account)])?;
     t.execute("DELETE FROM history WHERE card=?1 AND id<=(SELECT id FROM history WHERE card=?1 ORDER BY id DESC LIMIT 1 OFFSET ?2)", params![id, HISTORY])?;
     Ok(())
 }
@@ -694,7 +774,7 @@ fn settle_column(c: &mut Card, who: &Actor, old: Option<&Card>, body: &Value, ru
         Some(column) => {
             c.column = column;
             // The word of the person is above the rule. An agent cannot say it, but works on without undoing it.
-            c.more.said = if *who == Actor::You { column == Column::Next && old.is_some() } else { c.more.said && column != Column::You };
+            c.more.said = if matches!(who, Actor::You(_)) { column == Column::Next && old.is_some() } else { c.more.said && column != Column::You };
             // Put where a rule puts it anyway: it leaves when the rule stops holding.
             if column == Column::You {
                 c.column = Column::Next;
@@ -712,7 +792,7 @@ fn settle_column(c: &mut Card, who: &Actor, old: Option<&Card>, body: &Value, ru
     c.more.said &= rules.only_you(c) && !matches!(c.column, Column::You | Column::Done);
     match (who, old) {
         (Actor::Agent(_), Some(old)) => rules.agent_may(old, c, sent)?,
-        (Actor::Guest, Some(old)) => rules.guest_may(old, c, sent)?,
+        (Actor::Guest(_), Some(old)) => rules.guest_may(old, c, sent)?,
         // A new one is never turned away. It is kept for the person, and not as something started or finished.
         (_, None) if matches!(c.column, Column::Working | Column::Done) && rules.open_to(who, c).is_err() => (c.column, c.more.proof) = (Column::Next, None),
         _ => {}
@@ -766,6 +846,11 @@ impl Store {
         )?;
         // The agent that made the card. Empty for the others, and for cards from before this column.
         add_column(&c, "cards", "maker", "TEXT")?;
+        // `Authors`, as JSON.
+        add_column(&c, "cards", "authors", "TEXT")?;
+        // The person who wrote the line, by the id of their account. Apart from `who`, which stays as earlier versions read it.
+        add_column(&c, "comments", "account", "TEXT")?;
+        add_column(&c, "history", "account", "TEXT")?;
         // `More`, as JSON. Empty for a card that has none of it.
         add_column(&c, "cards", "more", "TEXT")?;
         // When it went to the archive. Empty for the cards on the board.
@@ -893,6 +978,19 @@ impl Store {
         self.change(|t, evs| event(t, evs, None, kind, more))
     }
 
+    /// The accounts of whoever did something here, as `App::sign` may name them: on a card, also in the archive, in a comment or in the history.
+    pub fn accounts(&self, t3: bool) -> Res<HashSet<String>> {
+        let c = lock(&self.con);
+        let mut q = c.prepare(
+            "WITH seen AS (SELECT id,authors FROM cards WHERE ?1 OR source<>'t3')
+             SELECT j.value FROM seen, json_tree(seen.authors) j WHERE j.key='id' AND j.type='text'
+             UNION SELECT account FROM comments WHERE account IS NOT NULL AND card IN (SELECT id FROM seen)
+             UNION SELECT account FROM history WHERE account IS NOT NULL AND card IN (SELECT id FROM seen)",
+        )?;
+        let all = q.query_map([t3], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        Ok(all)
+    }
+
     // ---- your cards and the agents' ----
     pub fn create(&self, who: &Actor, body: &Value) -> Res<Card> {
         self.change(|t, evs| {
@@ -912,6 +1010,8 @@ impl Store {
                 return fail(422, "board_full", "The board is full. Archive or delete some cards first.");
             }
             c.done_at = (c.column == Column::Done).then(util::now);
+            c.made_by = who.who();
+            c.proved_by = c.made_by.clone().filter(|_| c.more.proof.is_some());
             put(t, &c)?;
             if let Actor::Agent(name) = who {
                 t.execute("UPDATE cards SET maker=?2 WHERE id=?1", [&c.id, name])?;
@@ -958,7 +1058,7 @@ impl Store {
         self.change(|t, evs| {
             let mut c = card(t, id)?;
             talked = c.more.comments > 0 || c.more.door.is_some();
-            if c.archived.is_none() || !matches!(who, Actor::You | Actor::Guest) {
+            if c.archived.is_none() || !matches!(who, Actor::You(_) | Actor::Guest(_)) {
                 writable(&c)?; // a person may delete from the archive too
             }
             if let Actor::Agent(name) = who {
@@ -1025,12 +1125,12 @@ impl Store {
     pub fn comments(&self, id: &str) -> Res<Vec<Value>> {
         let c = lock(&self.con);
         card(&c, id)?;
-        lines(&c, "SELECT id,at,who,text,NULL FROM comments WHERE card=?1 ORDER BY id", id, ["who", "text", ""])
+        lines(&c, "SELECT id,at,who,text,NULL,account FROM comments WHERE card=?1 ORDER BY id", id, ["who", "text", ""])
     }
     pub fn history(&self, id: &str) -> Res<Vec<Value>> {
         let c = lock(&self.con);
         card(&c, id)?;
-        lines(&c, "SELECT id,at,who,what,changes FROM history WHERE card=?1 ORDER BY id", id, ["who", "what", "changes"])
+        lines(&c, "SELECT id,at,who,what,changes,account FROM history WHERE card=?1 ORDER BY id", id, ["who", "what", "changes"])
     }
     /// A comment does not touch the version of the card: whoever is editing it has nothing to redo.
     pub fn comment(&self, who: &Actor, id: &str, body: &Value) -> Res<Value> {
@@ -1048,21 +1148,28 @@ impl Store {
                 return Err(Fail(422, "too_many_comments", format!("A card has up to {COMMENTS} comments.")));
             }
             let at = util::now();
-            t.execute("INSERT INTO comments(card,at,who,text) VALUES(?1,?2,?3,?4)", params![id, at, who.json().to_string(), text])?;
-            let comment = json!({ "id": t.last_insert_rowid(), "at": at, "who": who.json(), "text": text });
+            t.execute("INSERT INTO comments(card,at,who,text,account) VALUES(?1,?2,?3,?4,?5)", params![id, at, who.json().to_string(), text, who.account()])?;
+            let mut comment = json!({ "id": t.last_insert_rowid(), "at": at, "who": who.json(), "text": text });
+            if let Some(account) = who.account() {
+                comment[ACCOUNT] = json!(account);
+            }
             touch(t, &c)?;
             count_comments(t, &mut c)?;
             event(t, evs, Some(c.source), "commented", json!({ "card": rules_of(t)?.shown(&c), "comment": comment }))?;
             Ok(comment)
         })
     }
-    pub fn delete_comment(&self, id: &str, comment: i64) -> Res<()> {
+    /// `only`: the account of whoever may take out just what they wrote. `None`: an owner, who may take out any.
+    pub fn delete_comment(&self, id: &str, comment: i64, only: Option<&str>) -> Res<()> {
         self.change(|t, evs| {
             let mut c = card(t, id)?;
             writable(&c)?;
-            if t.execute("DELETE FROM comments WHERE card=?1 AND id=?2", params![id, comment])? == 0 {
-                return fail(404, "not_found", "This comment does not exist.");
+            let account: Option<Option<String>> = t.query_row("SELECT account FROM comments WHERE card=?1 AND id=?2", params![id, comment], |r| r.get(0)).optional()?;
+            let Some(account) = account else { return fail(404, "not_found", "This comment does not exist.") };
+            if only.is_some() && account.as_deref() != only {
+                return fail(403, "not_yours", "You can only delete what you wrote.");
             }
+            t.execute("DELETE FROM comments WHERE id=?1", [comment])?;
             // An event quotes the text. Those are kept for a while, so this one has to go from there as well.
             t.execute("UPDATE events SET body=json_remove(body,'$.comment') WHERE body->>'$.type'='commented' AND body->>'$.card.id'=?1 AND body->>'$.comment.id'=?2", params![id, comment])?;
             count_comments(t, &mut c)?;
@@ -1396,7 +1503,9 @@ fn store_away(t: &Transaction, evs: &mut Events, who: &Actor, c: &Card) -> Res<(
     if c.source == Source::Demo {
         return fail(409, "example_card", "The example has no archive.");
     }
-    t.execute("UPDATE cards SET archived=?2 WHERE id=?1", [&c.id, &util::now()])?;
+    let c = Card { archived: Some(util::now()), archived_by: who.who(), ..c.clone() };
+    t.execute("UPDATE cards SET archived=?2 WHERE id=?1", params![c.id, c.archived])?;
+    put(t, &c)?;
     note(t, &c.id, Some(who), "archived", vec![])?;
     event(t, evs, Some(c.source), "archived", json!({ "id": c.id }))
 }
@@ -1417,14 +1526,19 @@ fn stop(t: &Transaction, evs: &mut Events, who: Option<&Actor>, id: &str, state:
     c.updated_at = util::now();
     save(t, evs, who, &old, &mut c)
 }
+/// Next to a comment and a line of the history: the account of the person. It never leaves the server, see `App::sign`.
+pub const ACCOUNT: &str = "account";
 /// The lines of a card in one of its two tables, from the first to the last.
 fn lines(t: &Connection, sql: &str, card: &str, names: [&str; 3]) -> Res<Vec<Value>> {
     let mut v = vec![];
-    for r in t.prepare(sql)?.query_map([card], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?)))? {
-        let (id, at, who, a, b) = r?;
+    for r in t.prepare(sql)?.query_map([card], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, Option<String>>(5)?)))? {
+        let (id, at, who, a, b, account) = r?;
         let mut l = json!({ "id": id, "at": at, names[0]: serde_json::from_str::<Value>(&who)?, names[1]: a });
         if let Some(b) = b {
             l[names[2]] = serde_json::from_str(&b)?;
+        }
+        if let Some(account) = account {
+            l[ACCOUNT] = json!(account);
         }
         v.push(l);
     }

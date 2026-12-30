@@ -487,8 +487,8 @@ fn a_card_that_an_earlier_version_moved_is_still_refused() {
     let refused = |r: Result<boardlings::store::Card, boardlings::store::Fail>| r.err().map_or("", |f| f.1);
     let s = Store::open(Some(&file)).unwrap();
     s.change_rules(&json!({ "owner": "Ana", "personTag": "needs-ana" })).unwrap();
-    let theirs = s.create(&Actor::You, &json!({ "title": "Sign", "tags": ["needs-ana"], "assignee": "Ana" })).unwrap().id;
-    let draft = s.create(&Actor::You, &json!({ "title": "Draw", "for": "agent" })).unwrap().id;
+    let theirs = s.create(&Actor::You(None), &json!({ "title": "Sign", "tags": ["needs-ana"], "assignee": "Ana" })).unwrap().id;
+    let draft = s.create(&Actor::You(None), &json!({ "title": "Draw", "for": "agent" })).unwrap().id;
     drop(s);
     for column in ["you", "next", "working", "waiting"] {
         rusqlite::Connection::open(&file).unwrap().execute("UPDATE cards SET data=json_set(data,'$.column',?1)", [column]).unwrap();
@@ -502,7 +502,7 @@ fn a_card_that_an_earlier_version_moved_is_still_refused() {
     // A change on top of what was read before is refused for being old, and not let through.
     let s = Store::open(Some(&file)).unwrap();
     let version = s.card(&theirs).unwrap().version;
-    s.edit(&Actor::You, &theirs, &json!({ "note": "Bring the pen" })).unwrap();
+    s.edit(&Actor::You(None), &theirs, &json!({ "note": "Bring the pen" })).unwrap();
     assert_eq!(refused(s.edit(&me, &theirs, &json!({ "tags": [], "version": version }))), "stale");
     assert_eq!(refused(s.edit(&me, &theirs, &json!({ "tags": [], "version": version + 1 }))), "only_you");
 }
@@ -561,12 +561,12 @@ fn a_word_left_on_a_card_without_the_tag_frees_nothing() {
     let new = |more: Value| {
         let mut c = json!({ "title": "Sign", "for": "agent", "brief": { "deliver": "x" }, "tags": ["paper"], "assignee": "Ana" });
         c.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap());
-        s.create(&Actor::You, &c).unwrap().id
+        s.create(&Actor::You(None), &c).unwrap().id
     };
     for (card, edit) in [(new(json!({})), json!({ "tags": ["only-me"] })), (new(json!({ "tags": ["only-me"], "assignee": "Rui" })), json!({ "assignee": "Ana" }))] {
         let n = rusqlite::Connection::open(&file).unwrap().execute("UPDATE cards SET more=json_set(more,'$.said',json('true')) WHERE id=?1", [&card]).unwrap();
         assert_eq!(n, 1);
-        s.edit(&Actor::You, &card, &edit).unwrap();
+        s.edit(&Actor::You(None), &card, &edit).unwrap();
         assert_eq!(s.work(&me, &card, &json!("Reading")).err().map(|f| f.1), Some("only_you"), "{edit}");
     }
 }
@@ -732,7 +732,7 @@ async fn two_agents_never_take_the_same_card() {
 fn an_agent_that_goes_silent_gives_the_card_back_to_the_queue() {
     let s = Store::open(None).unwrap();
     let me = Actor::Agent("builder".into());
-    s.create(&Actor::You, &json!({ "title": "one", "for": "agent", "brief": { "deliver": "x" } })).unwrap();
+    s.create(&Actor::You(None), &json!({ "title": "one", "for": "agent", "brief": { "deliver": "x" } })).unwrap();
     s.take(&me, None, &json!("Reading")).unwrap().unwrap();
     assert!(s.queue().unwrap().is_empty());
     s.sweep(boardlings::util::now_s() + 21 * 60, &["builder".into()]).unwrap();
@@ -818,9 +818,9 @@ async fn the_history_says_who_changed_what() {
     assert_eq!(d.b.with_key(&d.key, "GET", &format!("/api/cards/{}/history", id(&c)), json!({})).await.json()["history"], h);
     // It does not grow for ever.
     let s = Store::open(None).unwrap();
-    let c = s.create(&Actor::You, &json!({ "title": "0" })).unwrap();
+    let c = s.create(&Actor::You(None), &json!({ "title": "0" })).unwrap();
     for n in 1..320 {
-        s.edit(&Actor::You, &c.id, &json!({ "title": n.to_string() })).unwrap();
+        s.edit(&Actor::You(None), &c.id, &json!({ "title": n.to_string() })).unwrap();
     }
     let h = s.history(&c.id).unwrap();
     assert_eq!((h.len(), h[299]["changes"][0]["to"].as_str()), (300, Some("319")));
@@ -944,10 +944,10 @@ fn what_goes_with_a_column_does_not_come_back_from_an_earlier_version() {
     let file = t.0.join("board.db");
     let s = Store::open(Some(&file)).unwrap();
     s.change_rules(&json!({ "owner": "Ana", "personTag": "needs-ana" })).unwrap();
-    let done = s.create(&Actor::You, &json!({ "title": "x", "column": "done", "proof": "The first time", "nextStep": "Kept" })).unwrap().id;
-    let waits = s.create(&Actor::You, &json!({ "title": "x", "waitingFor": "Rui" })).unwrap().id;
-    let passed = s.create(&Actor::You, &json!({ "title": "x", "for": "agent", "brief": { "deliver": "x" }, "tags": ["needs-ana"], "assignee": "Ana" })).unwrap().id;
-    s.edit(&Actor::You, &passed, &json!({ "column": "next" })).unwrap();
+    let done = s.create(&Actor::You(None), &json!({ "title": "x", "column": "done", "proof": "The first time", "nextStep": "Kept" })).unwrap().id;
+    let waits = s.create(&Actor::You(None), &json!({ "title": "x", "waitingFor": "Rui" })).unwrap().id;
+    let passed = s.create(&Actor::You(None), &json!({ "title": "x", "for": "agent", "brief": { "deliver": "x" }, "tags": ["needs-ana"], "assignee": "Ana" })).unwrap().id;
+    s.edit(&Actor::You(None), &passed, &json!({ "column": "next" })).unwrap();
     assert_eq!(s.queue().unwrap().len(), 1);
     drop(s);
     let there = rusqlite::Connection::open(&file).unwrap();

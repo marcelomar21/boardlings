@@ -22,6 +22,19 @@ Only with `--sign-in`. Without it none of this exists: `/api/people` is a 404 fo
 - `POST /enter` answers 403 `no_access_key`, unless the board has `--spare-key`. Whoever enters with the key has the rights of an owner. Its sessions end at every start with `--sign-in`.
 - `GET /api/board` also has `signIn: true` and `me: { email, role: "owner" | "guest", t3 }`, or `null` for the access key. A key of an agent does not get these.
 
+A card also has `madeBy`, who made it, `changedBy`, who changed it last, `provedBy`, who gave its `proof`, and `archivedBy`, who put it in the archive: `{ kind: "you" }` for that person, `{ kind: "person", name, role }` for the others, `{ kind: "agent", name }` for an agent, and `{ kind: "door", name }` for a card that came through a [door](#doors-for-errors), which is never of a person. The `who` of a comment and of a line of the history says the same. Every answer, the live line and MCP do it. When nobody knows who it was, a field of the card is not there, and `who` is `{ kind: "person" }` without a name and without a role: from before accounts, or with the access key. What the board does by itself, the example and the cards of T3 Code have no such fields. `source` goes on being `you` for a card of any person.
+
+`role` is what the person is on this board: `owner`, `guest`, or `left` when they are not on the list any more. The board says it, as the list is now, so it is what to trust. **A name proves nothing:** `name` is what the account provider calls the person, and most providers let people choose that. So the board never gives a name alone when it could be of somebody else. The beginning of the address of that person comes after it, in brackets, as in `Ana Souza (bo.lima)`:
+
+- when a guest has the name of anybody else who is or was on the list, or a longer one with somebody's first and last name in it, such as `Ana Souza Jr`. An owner only gets brackets when another owner has the same name.
+- when the name of a guest has a letter or a digit that is not of the Latin alphabet, or a character that names are not written with, such as a letter in a circle or one with a line through it. The name stays as it is, and what comes after it says whose it is. That does not depend on what the name looks like.
+- when it is the name of an agent or of a door, or the whole name is what the board calls somebody, such as *You*, *Someone*, *Owner* or *The board*, in English or in Portuguese. `Dona Maria` is a name like any other.
+- when a guest comes in with another name than before. What they had written shows the new name too, always with the brackets from then on.
+
+Names are compared without capitals, accents, spaces, signs and characters that nobody sees, and with the letters of other alphabets as the ones they look like. The tables for that are the ones of Unicode, and they do not have every letter: this is why a name in another alphabet always has the brackets. Brackets and dots that somebody wrote in their own name do not stay in it, so those are always from the board, and of a pile of accents over one letter only the first ones stay. When two guests have the same name, both get brackets: whoever copies the name of a guest makes the beginning of the address of that guest show too. When two people have the same name and the same beginning, a short code comes after it, never the rest of the address. A guest may find out this way that a name is taken, also when it is by somebody in a space that they do not open.
+
+An email address is never one: when the provider sends the address there, whole or inside a name, or sends nothing, `name` is the first word of the address, such as `ana` for `ana.souza@example.com`. Whole addresses are only for the owners, in `GET /api/people`, and each person gets their own in `me`.
+
 An owner opens everything. A guest opens only the spaces they were given. For a guest, `?space=all` is all of theirs, no `space` is the first of theirs, any other space is a 404 `no_space`, and `spaces`, `list` and `threads` count only theirs. A guest who may not see T3 Code gets `t3: null` and none of its cards, neither at rest nor in the counts, and each of those cards answers 404 by its id.
 
 | | Owner | Guest | Key of an agent |
@@ -29,7 +42,7 @@ An owner opens everything. A guest opens only the spaces they were given. For a 
 | Board, live line, comments, history, archive, queue and rules: reading | yes | in their spaces | in its space |
 | Cards: adding, changing, deleting | yes | yes, but see below | see [what an agent cannot do](#what-an-agent-cannot-do) |
 | Comments: writing | yes | yes | yes |
-| Comments: deleting | yes | 403 `owner_only` | 403 `person_only` |
+| Comments: deleting | yes, of anybody | their own; 403 `not_yours` for others | 403 `person_only` |
 | One card into the archive, and back | yes | yes | 403 `person_only` |
 | Everything done into the archive, at once | yes | 403 `owner_only` | 403 `person_only` |
 | `POST /api/queue/take`, `POST /api/cards/:id/work` | 403 `agents_only` | 403 `agents_only` | yes |
@@ -41,12 +54,12 @@ An owner opens everything. A guest opens only the spaces they were given. For a 
 
 For owners:
 
-- `GET /api/people` → `{ people: [{ email, role, spaces, t3, created, linked, settles? }], me, signIn }`. `linked`: they have come in, so their address opens the board only with that account. `settles`: only of a guest, the spaces they open where they settle what only the person settles, because the rules there have their name.
+- `GET /api/people` → `{ people: [{ email, name, role, spaces, t3, created, linked, settles? }], me, signIn }`. `name`: what the others read on the cards, with the brackets if there are any. `linked`: they have come in, so their address opens the board only with that account. `settles`: only of a guest, the spaces they open where they settle what only the person settles, because the rules there have their name.
 - `POST /api/people` `{ email, role, spaces?, t3? }` adds or changes somebody → the new list. 422 `bad_email`, `no_spaces` or `too_many_people`, 409 `last_owner`.
 - `DELETE /api/people/:email` → the new list. Their sessions end in the same step, and their live lines close.
 - `DELETE /api/people/:email/account` unlinks the account → the new list. The next one that comes in with this address is the one that stays. Their sessions end too.
 
-When the rights of somebody change, their live lines get `reload`. A request that was already on its way gets the rights of the moment it is carried out, not of the moment it began.
+When the rights of somebody change, their live lines get `reload`. So do the lines of whoever has another person on the page, when that one gets another name or role: an owner has everybody, and a guest those who did something in the spaces that they open. About the others a guest hears nothing. A request that was already on its way gets the rights of the moment it is carried out, not of the moment it began.
 
 ## Spaces
 
@@ -58,7 +71,7 @@ Each space has its own cards, agents, events and example. The first one is `main
 
 `GET /api/board?space=all` → `{ seq: { <space>: n }, now, locked, spaces: [{ id, name, demo, broken }], list, cards[], agents[], t3, rules: { <space>: Rules }, leftOut: { <space>: LeftOut[] } }`. Each card and agent has one more field, `space`: ids are unique only inside a space. `name` is `null` until the main space gets one. `broken`: it did not open, so its cards are missing.
 
-`GET /api/live?space=all&since=main:12,studio:7` has the events of all, each with `space`, and the `id` in that same form. When the spaces themselves change it sends `reload`. Add `&list=` with the `list` of the board you read, and a change made in between brings `reload` too.
+`GET /api/live?space=all&since=main:12,studio:7` has the events of all, each with `space`, and the `id` in that same form. When the spaces themselves change it sends `reload`. Add `&list=` with the `list` of the board you read, and a change made in between brings `reload` too, also of a name on the page.
 
 ## Reading
 
@@ -129,7 +142,7 @@ On any card, an agent cannot take `for` away (409 `for_stays`), nor turn into `f
 One per live conversation. `said` comes when the step is a sentence of the board and not of the agent: `{ code: "finished", title, example?: true, door? }`, where `example` means a title of the example and `door` is the name of the door that the card came through, and then `title` is empty, or `{ code: "silent" }`. `name` is ready to show: `Claude`, `Codex`. `kind` is the provider instance as T3 Code says it, often with the nickname of an account (`codex`, `claudeAgent_corner_desk`), and empty when T3 Code did not say it: do not show it. `model` is the id of the model; the page shows `claude-opus-5-6` as `Opus 5.6`. The page picks the character from `id`.
 
 ### Comments and history
-Comment: `{ id, at, who, text }`. `who` is `{ kind: "you" }` or `{ kind: "agent", name }`. The text is plain, and the page shows it as it is.
+Comment: `{ id, at, who, text }`. `who` is `{ kind: "you" }` or `{ kind: "agent", name }`, and with accounts also `{ kind: "person", name? }`, see [People](#people). The text is plain, and the page shows it as it is.
 
 Line of the history: `{ id, at, who, what: "created" | "changed" | "archived" | "unarchived", changes: [{ field, from, to }] }`. `who` may also be `{ kind: "board" }`, when the board took a silent agent off the card, or `{ kind: "door", name }`, for a card that came through a door. An answer of the `brief` is the field `brief.<question>`. A text longer than 200 characters is cut. A card keeps its last 300 lines. The mirrors and the example have none, and neither does what happened before the board kept a history.
 
@@ -146,7 +159,7 @@ Line of the history: `{ id, at, who, what: "created" | "changed" | "archived" | 
 - `GET /api/queue` → `{ now, cards[] }`, what an agent can take: cards in `next` for an agent, complete and with nobody on them. The closest `due` first, then the oldest. A card the person added without `for` is not there
 - `POST /api/queue/take` `{ id?, step? }` (agents) → `{ card }`, the first of the queue or the one named, already in `working`. `card` is `null` when the queue is empty. No two agents get the same card. 409 `taken`, 409 `not_ready` for a card that is not in the queue, 409 `on_a_card` while the agent still has another one. From there it goes on with `/work`, as any other card
 - `GET /api/rules` → Rules · `PATCH /api/rules` `{ owner?, personTag?, asks?, proof?, hiddenTags? }` (the person) → Rules. In `asks`, up to 6: `"context"`, `"deliver"`, `"check"`, or `{ id?, name, example? }`. Keep the `id` to rename a question without losing its answers. `hiddenTags` replaces the list there, and `[]` or `null` empties it: up to 30 tags of 30 characters each, or 422 `bad_hidden`
-- `GET /api/cards/:id/comments` → `{ comments[] }` · `POST` the same `{ text }` → Comment, up to 4,000 characters and 500 per card. It leaves the `version` of the card alone. `DELETE /api/cards/:id/comments/:n` (the person)
+- `GET /api/cards/:id/comments` → `{ comments[] }` · `POST` the same `{ text }` → Comment, up to 4,000 characters and 500 per card. It leaves the `version` of the card alone. `DELETE /api/cards/:id/comments/:n` (the person; a guest only what they wrote)
 - `GET /api/cards/:id/history` → `{ history[] }`, the first line first
 - `POST /api/cards/:id/archive` (the person) puts a card that is done in the archive: 409 `not_done` for any other. `DELETE` the same brings it back to `done`. `POST /api/archive` (the person) → `{ archived: n }`, all that is done, except the mirrors and the example
 - `GET /api/archive?search=&after=` → `{ total, cards[] }`, the last to enter first, 50 at a time. `after` is how many to skip. `search` wants all its words, whatever the accents. A card in the archive is read by its id as any other, and changing it answers 409 `archived`. Only the person may delete it. Nothing goes in or out by itself, and it holds 20,000

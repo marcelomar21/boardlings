@@ -8,6 +8,7 @@ pub mod demo;
 pub mod door;
 pub mod http;
 pub mod mcp;
+pub mod names;
 pub mod net;
 pub mod paths;
 pub mod people;

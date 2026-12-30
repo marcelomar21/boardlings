@@ -89,7 +89,7 @@ const en = {
   errRefused: "The questions of this space changed. Your text is still here: try again.", errSameAsk: "Two questions have the same name.", errTags: "A card has up to 10 tags, each of up to 30 characters.",
 
   comments: "Comments", commentsNone: "No comments yet.", commentCount: { one: "{n} comment", other: "{n} comments" }, fieldComment: "Write a comment", commentAdd: "Comment", needComment: "Write the comment.",
-  commentRemove: "Delete the comment by {name}", commentRemoveAsk: "Delete this comment? It cannot be undone.", byYou: "You", byBoard: "The board", errComments: "A card has up to 500 comments.",
+  commentRemove: "Delete the comment by {name}", commentRemoveAsk: "Delete this comment? It cannot be undone.", byYou: "You", bySomeone: "Someone", provedBy: "Proof given by", archivedBy: "Put away by", byBoard: "The board", errComments: "A card has up to 500 comments.",
   sayComment: "{name} commented on {title}",
   history: "History", historyNone: "Nothing changed since the board started to keep a history.", whatCreated: "Created the card.", whatArchived: "Put it in the archive.", whatUnarchived: "Brought it back from the archive.",
   changeFrom: "{field}: from {from} to {to}", changeTo: "{field}: {to}", changeGone: "{field}: removed. It was {from}",
@@ -115,7 +115,7 @@ const en = {
   leftMany: { one: "{n} error from the door {name} was left out since {when}. Doors have as many cards here as they may: archive or delete some.", other: "{n} errors from the door {name} were left out since {when}. Doors have as many cards here as they may: archive or delete some." },
   leftBusy: { one: "{n} error from the door {name} was lost since {when}: it did not finish arriving, or came with too many others.", other: "{n} errors from the door {name} were lost since {when}. The last one did not finish arriving, or came with too many others." }, leftSeen: "Got it", sayLeft: "Errors from the door {name} are being left out",
 
-  agent: "Agent", model: "Model", state: "State", created: "Created", updated: "Updated", finished: "Finished",
+  agent: "Agent", model: "Model", state: "State", created: "Created", createdBy: "Created by", updated: "Updated", updatedBy: "Updated by", finished: "Finished",
   saved: "Saved.", added: "Added.", removed: "Deleted.", completed: "Done: {title}", undo: "Undo",
 
   err0: "Boardlings is not answering. Is it still running?", err401: "Enter the access key again.",
@@ -180,11 +180,12 @@ const en = {
   peopleSettles: "Also finishes the cards that only one person settles in {names}: the name written there is theirs.",
   peopleNew: "Add a person", peopleAdd: "Add", peopleAdded: "Added. They can sign in now.", peopleChange: "Change", peopleRemove: "Remove", peopleGone: "Removed, and signed out of every device.",
   peopleRemoveAsk: "Remove {email}? Their open boards close at once.", peopleRemoveMe: "Remove yourself, {email}? This board closes for you at once.",
+  peopleName: "On cards: {name}",
   peopleRelease: "Unlink account", peopleReleased: "Unlinked, and signed out of every device.",
   peopleReleaseAsk: "Unlink the account of {email}? They are signed out, and the next account that comes in with this address is the one that stays.",
   peopleReleaseMe: "Unlink your own account, {email}? You are signed out, and the next account that comes in with this address is the one that stays.",
   peopleSpaces: "Spaces this person opens", peopleT3: "Also show the T3 Code cards of these spaces", peopleFull: "The list is full. Remove somebody first.",
-  email: "Email address", role: "Role", roleGuest: "Guest", roleOwner: "Owner", cancel: "Cancel",
+  email: "Email address", role: "Role", roleGuest: "Guest", roleOwner: "Owner", roleLeft: "No longer here", cancel: "Cancel",
   badEmail: "Type a whole email address, such as ana@example.com.", needSpace: "Choose at least one space.", lastOwner: "This is the last owner. Make somebody else an owner first.",
 
   untitled: "Untitled", stepFinished: "Finished: {title}", stepFinishedDoor: "Finished a card from the door {name}", stepSilent: "No signal for 20 minutes",
@@ -319,7 +320,7 @@ const pt = {
   errRefused: "As perguntas deste espaço mudaram. Seu texto continua aqui: tente de novo.", errSameAsk: "Duas perguntas têm o mesmo nome.", errTags: "Um cartão tem até 10 etiquetas, cada uma com até 30 letras.",
 
   comments: "Comentários", commentsNone: "Nenhum comentário ainda.", commentCount: { one: "{n} comentário", other: "{n} comentários" }, fieldComment: "Escrever um comentário", commentAdd: "Comentar", needComment: "Escreva o comentário.",
-  commentRemove: "Apagar o comentário de {name}", commentRemoveAsk: "Apagar este comentário? Não dá para desfazer.", byYou: "Você", byBoard: "O painel", errComments: "Um cartão tem até 500 comentários.",
+  commentRemove: "Apagar o comentário de {name}", commentRemoveAsk: "Apagar este comentário? Não dá para desfazer.", byYou: "Você", bySomeone: "Alguém", provedBy: "Prova dada por", archivedBy: "Guardado por", byBoard: "O painel", errComments: "Um cartão tem até 500 comentários.",
   sayComment: "{name} comentou em {title}",
   history: "Histórico", historyNone: "Nada mudou desde que o painel passou a guardar o histórico.", whatCreated: "Criou o cartão.", whatArchived: "Guardou no arquivo.", whatUnarchived: "Trouxe de volta do arquivo.",
   changeFrom: "{field}: de {from} para {to}", changeTo: "{field}: {to}", changeGone: "{field}: retirado. Era {from}",
@@ -345,7 +346,7 @@ const pt = {
   leftMany: { one: "{n} erro da porta {name} ficou de fora desde {when}. As portas já têm aqui todos os cartões que podem ter: arquive ou apague alguns.", other: "{n} erros da porta {name} ficaram de fora desde {when}. As portas já têm aqui todos os cartões que podem ter: arquive ou apague alguns." },
   leftBusy: { one: "{n} erro da porta {name} se perdeu desde {when}: não terminou de chegar, ou veio junto com muitos outros.", other: "{n} erros da porta {name} se perderam desde {when}. O último não terminou de chegar, ou veio junto com muitos outros." }, leftSeen: "Entendi", sayLeft: "Erros da porta {name} estão ficando de fora",
 
-  agent: "Agente", model: "Modelo", state: "Estado", created: "Criado", updated: "Atualizado", finished: "Concluído",
+  agent: "Agente", model: "Modelo", state: "Estado", created: "Criado", createdBy: "Criado por", updated: "Atualizado", updatedBy: "Atualizado por", finished: "Concluído",
   saved: "Salvo.", added: "Criado.", removed: "Apagado.", completed: "Feito: {title}", undo: "Desfazer",
 
   err0: "O Boardlings não está respondendo. Ele ainda está aberto?", err401: "Digite a chave de acesso de novo.",
@@ -409,11 +410,12 @@ const pt = {
   peopleSettles: "Também conclui os cartões “só você resolve” em {names}: o nome escrito lá é o desta pessoa.",
   peopleNew: "Incluir uma pessoa", peopleAdd: "Incluir", peopleAdded: "Pronto. Essa pessoa já pode entrar.", peopleChange: "Mudar", peopleRemove: "Tirar", peopleGone: "Essa pessoa saiu da lista e de todos os aparelhos.",
   peopleRemoveAsk: "Tirar {email}? Os painéis abertos dessa pessoa fecham na hora.", peopleRemoveMe: "Tirar você, {email}? Este painel fecha para você na hora.",
+  peopleName: "Nos cartões: {name}",
   peopleRelease: "Desvincular conta", peopleReleased: "Conta desvinculada, e fora de todos os aparelhos.",
   peopleReleaseAsk: "Desvincular a conta de {email}? Essa pessoa sai de todos os aparelhos, e a próxima conta que entrar com este e-mail é a que fica.",
   peopleReleaseMe: "Desvincular a sua conta, {email}? Você sai de todos os aparelhos, e a próxima conta que entrar com este e-mail é a que fica.",
   peopleSpaces: "Espaços que esta pessoa abre", peopleT3: "Mostrar também os cartões do T3 Code desses espaços", peopleFull: "A lista está cheia. Tire alguém primeiro.",
-  email: "E-mail", role: "Papel", roleGuest: "Convidado", roleOwner: "Dono", cancel: "Cancelar",
+  email: "E-mail", role: "Papel", roleGuest: "Convidado", roleOwner: "Dono", roleLeft: "Não está mais aqui", cancel: "Cancelar",
   badEmail: "Digite o e-mail inteiro, como ana@example.com.", needSpace: "Escolha pelo menos um espaço.", lastOwner: "Este é o último dono. Escolha outro dono primeiro.",
 
   untitled: "Sem título", stepFinished: "Concluiu: {title}", stepFinishedDoor: "Concluiu um cartão da porta {name}", stepSilent: "Sem sinal há 20 minutos",

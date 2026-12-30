@@ -24,6 +24,7 @@ Each space has a `store.rs` of its own. `spaces.rs` keeps them, and the guard in
 | `store/reports.rs` | What a report does to the cards, and the count of what was left out |
 | `spaces.rs` | The open spaces, making and deleting one, catching up with what the command line did |
 | `access.rs` | Agent keys, the access key and sessions, stored as SHA-256 digests; the list of spaces and which T3 Code project goes where |
+| `names.rs` | When two names look the same, and which ones are not of plain letters or are words of the board |
 | `people.rs` | The people on the list, what each one opens, their sessions, and what a guest may ask for |
 | `signin.rs` | Entering with an account: OpenID Connect, and the check of what the provider answers |
 | `backup.rs` | Copying every space while the board runs, and the way back |
@@ -148,6 +149,12 @@ The sign-in:
 - An email address can be given to somebody else, and the `sub` of a provider cannot. The first account that comes in with an address on the list is the only one from then on, until an owner unlinks it. The database has a digest of the provider and the `sub`, one for each provider.
 - The address to come back to is made from `--public-url`. Nothing in a request can change where the browser goes.
 - The provider is asked for the first time when somebody signs in. If it is down, the board starts, and whoever is inside stays inside.
+
+Cards keep the id of the person who made them, of the one who changed them last, of the one who gave the proof and of the one who put them in the archive, in a column of their own, so that a version that does not know them does not drop them. That version leaves the others behind when it changes a card or its archive, and then they do not count any more. A comment and a line of the history have the id in a column too, and their `who` stays as versions 0.4.0 and 0.5.0 read it. An id never leaves the server: on the way out, `App::sign` puts `you` or a name in its place. A guest gets to know somebody who does not open their space only by the name on a card that they see. The name comes from the provider each time the person comes in. Some providers send the email address there, so `people::shown` is the only way to a stored name: whatever tells the address becomes its first word, and `clean_names` does the same to what was stored before, each time the folder is opened. Whoever leaves the list keeps the name on their cards, and is somebody new if they come back.
+
+People choose that name, so it is never given out as it came. `List::known`, in `people.rs`, works out how each one is known: the role, which nobody chooses, and the beginning of the address in brackets when the name could be of somebody else, by the rules in `names.rs`. `App::sign` takes both from there, for the page, the API and MCP alike. `names::own` takes out of a name every sign that the board writes around it. The lookalikes come from the tables of Unicode (UTS 39), in the crate `unicode-security`. Those are never complete, so they only decide between names in Latin letters: a guest with any other letter in the name always gets the brackets, whatever it looks like. What a name looks like takes a while to work out, so it is kept, and the names are compared after the lock on `board.db` is free again, on a thread of their own (`App::names`): the ones that answer requests are few.
+
+A page that is open does not keep an old name. Each line knows the names as they were, and when the list of people changes `App::renamed` compares those that are on the page of whoever is on the other side, and sends `reload`. For a guest these are the accounts in the cards, the comments and the history of their spaces (`Store::accounts`), so another name somewhere else is not even noticed. `list` changes with them too, for a page that was not listening.
 
 The people and their sessions are in tables that version 0.2.0 does not read, so if you go back to it they are kept, and none of them can enter there.
 

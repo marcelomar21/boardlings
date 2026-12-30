@@ -1,23 +1,36 @@
 //! The people who enter with an account: who they are, what each one opens, and their sessions. Everything is in tables of its own, in
 //! `board.db`: an earlier version does not read them, so it lets none of these people in.
 use crate::access::{has_space, Access, SESSION_DAYS};
+use crate::names::{self, Look};
 use crate::spaces::no_space;
 use crate::store::{fail, Fail, Res};
 use crate::util::{self, lock};
 use axum::http::Method;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 pub const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS people(email TEXT PRIMARY KEY, owner INTEGER NOT NULL, t3 INTEGER NOT NULL, created TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS people_spaces(email TEXT NOT NULL, space TEXT NOT NULL, PRIMARY KEY(email,space));
     CREATE TABLE IF NOT EXISTS people_sessions(hash TEXT PRIMARY KEY, email TEXT NOT NULL, expires INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS people_accounts(email TEXT NOT NULL, provider TEXT NOT NULL, account TEXT NOT NULL, PRIMARY KEY(email,provider));";
+    CREATE TABLE IF NOT EXISTS people_accounts(email TEXT NOT NULL, provider TEXT NOT NULL, account TEXT NOT NULL, PRIMARY KEY(email,provider));
+    CREATE TABLE IF NOT EXISTS people_names(id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS people_called(n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, name TEXT NOT NULL, UNIQUE(id,name));";
+/// How many of the names that somebody had are kept, besides the first.
+const CALLED: i64 = 30;
+/// Somebody who comes back to the list is a new person. The one who left keeps the name on the cards, without the address.
+const NAME: usize = 60;
 const PEOPLE: i64 = 200;
 
 /// An owner opens everything. A guest opens only some spaces, and does not know that there are others.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Person {
+    /// Stays on the cards when everything else here is gone.
+    pub id: String,
+    /// From the provider, or the first word of the address. Never the address: see `shown`. What the others read may have more: see `Known`.
+    pub name: String,
     pub email: String,
     pub owner: bool,
     /// Sees what comes from T3 Code. Always true for an owner.
@@ -61,6 +74,20 @@ pub fn owner_only() -> Fail {
 pub fn sign_in_first() -> Fail {
     Fail(401, "enter", "Sign in first.".into())
 }
+/// Somebody as the others know them, also after they left the list. The board says it, and not that person: a guest who calls themselves as an
+/// owner does gets the beginning of their own address after the name, and is a `guest` next to it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Known {
+    /// `Ana Souza`, or `Ana Souza (bo.lima)` when the name alone could be of somebody else. `None`: there is none that can be shown.
+    pub name: Option<String>,
+    /// `owner`, `guest`, or `left`, as the list is now.
+    pub role: &'static str,
+    /// What is in the brackets.
+    mark: Option<String>,
+}
+/// Everybody by id, and the state of the file that it was made from.
+pub(crate) type Book = ((i64, i64), Names);
+pub type Names = Arc<HashMap<String, Known>>;
 /// What came of asking for a session.
 #[derive(Debug, PartialEq)]
 pub enum Opened {
@@ -87,7 +114,10 @@ pub fn guest_may(m: &Method, path: &str) -> bool {
     match path {
         "/api/board" | "/api/live" | "/api/archive" | "/api/queue" | "/api/rules" => [Method::GET, Method::HEAD].contains(m),
         "/api/cards" | "/api/queue/take" | "/api/leave" => m == Method::POST,
-        _ => path.strip_prefix("/api/cards/").is_some_and(|p| p.split_once('/').is_none_or(|(_, more)| ["work", "comments", "history", "archive"].contains(&more))),
+        _ => path.strip_prefix("/api/cards/").is_some_and(|p| {
+            // Of the comments, what they wrote themselves: the step that deletes one looks at whose it is.
+            p.split_once('/').is_none_or(|(_, more)| ["work", "comments", "history", "archive"].contains(&more) || m == Method::DELETE && more.strip_prefix("comments/").is_some_and(|n| !n.contains('/')))
+        }),
     }
 }
 /// An address as the list keeps it. Only the ASCII letters lose their case: other rules would make two different addresses equal.
@@ -103,13 +133,192 @@ fn seen(c: char) -> bool {
     !c.is_ascii() && c.is_alphanumeric() && !['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}'].contains(&c)
 }
 
+/// The beginning of an address, up to the first word: `ana` for `ana.souza@example.com`. The rest of it would tell the address.
+fn first_word(address: &str) -> String {
+    let own = address.split(at_sign).next().unwrap_or_default();
+    let word = own.split(|c: char| !c.is_alphabetic()).find(|w| !w.is_empty()).unwrap_or_default();
+    util::clip(word, NAME)
+}
+fn at_sign(c: char) -> bool {
+    matches!(c, '@' | '\u{ff20}' | '\u{fe6b}')
+}
+/// The name that others read. Some providers send the address where the name goes, whole or inside it, and only the owners may see that.
+/// `email`: of this person, when they are on the list. Without a name that can be shown, it is the first word of the address.
+fn shown(name: &str, email: Option<&str>) -> String {
+    let name = plain(name);
+    let tells = |n: &str| {
+        let (n, email) = (n.to_lowercase(), email.map(str::to_lowercase));
+        // Also without the sign, as in `ana.souza at example.com`, or only all that comes before it.
+        n.contains(at_sign) || email.as_deref().and_then(|e| e.split_once('@')).is_some_and(|(own, domain)| n.contains(domain) || n == own && first_word(own) != own)
+    };
+    // The signs that the board itself writes around a name come out after that, since an address is known by its own.
+    match name {
+        Some(n) if !tells(&n) && !names::own(&n).is_empty() && !tells(&names::own(&n)) => util::clip(&names::own(&n), NAME),
+        // Of somebody who left the list, the only address there is may be the one in the name.
+        n => first_word(email.or(n.as_deref().and_then(|n| n.split_whitespace().find(|w| w.contains(at_sign)))).unwrap_or_default()),
+    }
+}
+/// Before anybody reads them: names from when an address could still be one.
+pub fn clean_names(c: &Connection) -> rusqlite::Result<()> {
+    let all: Vec<(String, Option<String>, String)> = c.prepare("SELECT id,email,name FROM people_names")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+    for (id, email, name) in all {
+        let good = shown(&name, email.as_deref());
+        if good != name {
+            c.execute("UPDATE people_names SET name=?2 WHERE id=?1 AND name=?3", [&id, &good, &name])?;
+        }
+    }
+    // Whoever was already in had that name.
+    c.execute("INSERT OR IGNORE INTO people_called(id,name) SELECT id,name FROM people_names WHERE name<>'' AND (email IS NULL OR email IN (SELECT email FROM people_accounts))", [])?;
+    Ok(())
+}
+/// Somebody who is or was on the list.
+struct Row {
+    id: String,
+    email: Option<String>,
+    name: String,
+    mark: Option<String>,
+    owner: Option<bool>,
+    /// The names they had here, and since when.
+    had: Vec<(String, i64)>,
+}
+impl Row {
+    fn before(&self) -> Option<&str> {
+        self.email.as_deref().and_then(|e| e.split('@').next())
+    }
+}
+/// What the names of one of them look like, those they had too, and what comes before the `@`.
+struct Reads {
+    name: Arc<Look>,
+    own: Option<Arc<Look>>,
+    had: Vec<(Arc<Look>, i64)>,
+}
+/// What the list says about everybody, as it is in the file.
+struct List {
+    rows: Vec<Row>,
+    /// What the board calls the agents and the doors.
+    taken: Vec<String>,
+}
+impl List {
+    fn read(c: &Connection) -> Res<Self> {
+        let mut had: HashMap<String, Vec<(String, i64)>> = HashMap::new();
+        for r in c.prepare("SELECT id,name,n FROM people_called ORDER BY n")?.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get(2)?)))? {
+            let (id, name, n) = r?;
+            had.entry(id).or_default().push((name, n));
+        }
+        let rows = c
+            .prepare("SELECT id,n.email,name,mark,p.owner FROM people_names n LEFT JOIN people p ON p.email=n.email ORDER BY n.rowid")?
+            .query_map([], |r| Ok(Row { id: r.get(0)?, email: r.get(1)?, name: r.get(2)?, mark: r.get(3)?, owner: r.get(4)?, had: vec![] }))?
+            .map(|r| r.map(|r| Row { had: had.remove(&r.id).unwrap_or_default(), ..r }))
+            .collect::<Result<_, _>>()?;
+        let mut taken = taken(c)?;
+        for door in c.prepare("SELECT name FROM doors")?.query_map([], |r| r.get::<_, String>(0))? {
+            let door = door?;
+            taken.extend(names::DOOR.map(|d| format!("{d}{door}")));
+        }
+        Ok(Self { rows, taken })
+    }
+    fn names(&self) -> HashSet<&str> {
+        self.rows.iter().flat_map(|r| r.had.iter().map(|h| h.0.as_str()).chain([r.name.as_str()]).chain(r.before())).chain(self.taken.iter().map(String::as_str)).collect()
+    }
+    /// Everybody by id, as the others know them.
+    ///
+    /// The name alone is not enough when it reads as a word of the board, as an agent or a door, as somebody else who is or was here, or
+    /// has the whole name of one of them in it. Nor when it is not the one they came in with: what they wrote before goes on being of the
+    /// same person. And a name that is not of plain letters is never enough, because nobody can tell all that it looks like. An owner is
+    /// only told apart from the other owners, so that no guest puts brackets after the name of an owner by taking it.
+    fn known(&self, looks: &names::Looks) -> HashMap<String, Known> {
+        let rows = &self.rows;
+        let taken: HashSet<String> = self.taken.iter().map(|n| looks.of(n).all.clone()).collect();
+        let read: Vec<Reads> = rows.iter().map(|r| Reads { name: looks.of(&r.name), own: r.before().map(|b| looks.of(b)), had: r.had.iter().map(|(name, n)| (looks.of(name), *n)).collect() }).collect();
+
+        // Who reads as what, now: by the name, and by what comes before the `@`, which is the name of whoever has not come in yet.
+        let mut now: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut once: HashMap<&str, Vec<(usize, i64)>> = HashMap::new();
+        // The names of more than one word, and since when. And the short ones with what comes in the brackets, which takes two words to write.
+        let mut full: HashMap<String, Vec<(usize, i64, usize)>> = HashMap::new();
+        for (i, Reads { name, own, had }) in read.iter().enumerate() {
+            for look in own.iter().filter(|o| o.all != name.all).chain([name]).filter(|l| !l.all.is_empty()) {
+                now.entry(&look.all).or_default().push(i);
+            }
+            had.iter().for_each(|(look, n)| once.entry(&look.all).or_default().push((i, *n)));
+            for (look, n) in had.iter().map(|(look, n)| (look, *n)).chain([(name, i64::MIN)]).filter(|(look, _)| look.full) {
+                full.entry(look.all.clone()).or_default().push((i, n, 1));
+            }
+            if let Some(own) = own.iter().find(|_| !name.all.is_empty()) {
+                full.entry(format!("{}{}", name.all, own.all)).or_default().push((i, i64::MIN, 2));
+            }
+        }
+        let most = full.keys().map(String::len).max().unwrap_or_default();
+        let mut all: Vec<(&str, Option<String>)> = vec![];
+        for (i, r) in rows.iter().enumerate() {
+            let (look, owner, had) = (&read[i].name, r.owner == Some(true), &read[i].had);
+            let since = had.iter().find(|h| h.0.all == look.all).map_or(i64::MAX, |h| h.1);
+            let mut others = now.get(look.all.as_str()).into_iter().flatten().filter(|j| **j != i).map(|j| &rows[*j]);
+            let twice = if owner {
+                others.any(|o| o.owner == Some(true))
+            } else {
+                // A name that somebody had first stays theirs. One that they took later, and left, does not.
+                others.next().is_some()
+                    || once.get(look.all.as_str()).into_iter().flatten().any(|(j, n)| *j != i && *n < since)
+                    || look.inside(most).any(|(run, words)| full.get(run).into_iter().flatten().any(|(j, n, least)| *j != i && *n < since && words >= *least))
+                    || had.iter().any(|h| h.0.all != had[0].0.all)
+                    || look.foreign
+            };
+            let told = r.mark.is_some() || twice || look.all.is_empty() || look.reserved || taken.contains(&look.all);
+            // Without the brackets that only the board writes. Of somebody who left there is no address, and what they had after the name stays.
+            let mark = r.before().map(|b| util::clip(&b.replace(|c| "()[]{}<>".contains(c), ""), NAME)).filter(|b| !b.is_empty()).or(r.mark.clone());
+            all.push((&look.all, mark.filter(|_| told && !r.name.is_empty())));
+        }
+        let mut same: HashMap<(&str, String), usize> = HashMap::new();
+        for (look, mark) in &all {
+            if let Some(m) = mark {
+                *same.entry((look, m.to_lowercase())).or_default() += 1;
+            }
+        }
+        rows.iter()
+            .zip(&all)
+            .map(|(r, (look, mark))| {
+                // The same name and the same beginning, at two addresses: a short code, which tells them apart and says nothing of the rest.
+                let mark = mark.as_ref().map(|m| if same[&(*look, m.to_lowercase())] > 1 { format!("{m} {}", &util::sha(&format!("person {}", r.id))[..4]) } else { m.clone() });
+                let name = Some(match &mark {
+                    Some(m) => format!("{} ({m})", r.name),
+                    None => r.name.clone(),
+                });
+                let role = match r.owner {
+                    Some(true) => "owner",
+                    Some(false) => "guest",
+                    None => "left",
+                };
+                (r.id.clone(), Known { name: name.filter(|_| !r.name.is_empty()), role, mark })
+            })
+            .collect()
+    }
+}
+/// What the agents and the doors are called.
+fn taken(c: &Connection) -> Res<Vec<String>> {
+    Ok(c.prepare("SELECT name FROM keys UNION SELECT name FROM doors")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?)
+}
+/// A name as a card shows it: one line, and nothing that nobody sees.
+fn plain(name: &str) -> Option<String> {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}')
+    };
+    let words: String = name.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !hidden(*c)).collect();
+    let name = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!name.is_empty()).then(|| util::clip(&name, NAME))
+}
+
 fn read(c: &Connection, email: &str) -> Res<Option<Person>> {
-    let found =
-        c.query_row("SELECT owner,t3,created,EXISTS(SELECT 1 FROM people_accounts a WHERE a.email=p.email) FROM people p WHERE email=?1", [email], |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?, r.get(2)?, r.get(3)?))).optional()?;
-    let Some((owner, t3, created, linked)) = found else { return Ok(None) };
+    let found = c
+        .query_row("SELECT owner,t3,created,EXISTS(SELECT 1 FROM people_accounts a WHERE a.email=p.email),id,name FROM people p JOIN people_names USING(email) WHERE email=?1", [email], |r| {
+            Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+        })
+        .optional()?;
+    let Some((owner, t3, created, linked, id, name)) = found else { return Ok(None) };
     let mut q = c.prepare("SELECT s.id FROM spaces s JOIN people_spaces p ON p.space=s.id WHERE s.gone=0 AND p.email=?1 ORDER BY s.ord")?;
     let spaces = if owner { vec![] } else { q.query_map([email], |r| r.get(0))?.collect::<Result<_, _>>()? };
-    Ok(Some(Person { email: email.into(), owner, t3: owner || t3, spaces, created, linked }))
+    Ok(Some(Person { id, name, email: email.into(), owner, t3: owner || t3, spaces, created, linked }))
 }
 
 impl Access {
@@ -156,6 +365,7 @@ impl Access {
             if t.query_row("SELECT count(*) FROM people", [], |r| r.get::<_, i64>(0))? > PEOPLE {
                 return fail(422, "too_many_people", "The list is full. Remove somebody first.");
             }
+            t.execute("INSERT OR IGNORE INTO people_names(id,email,name) VALUES(?1,?2,?3)", params![util::new_id(), email, first_word(&email)])?;
             t.execute("DELETE FROM people_spaces WHERE email=?1", [&email])?;
             for s in spaces.iter().filter(|_| !owner) {
                 t.execute("INSERT OR IGNORE INTO people_spaces VALUES(?1,?2)", [&email, s])?;
@@ -171,14 +381,19 @@ impl Access {
     /// Takes somebody off the list, and ends their sessions in the same step. `false`: they were not there.
     pub fn remove_person(&self, email: &str, by: By) -> Res<bool> {
         let email = email.trim().to_ascii_lowercase();
+        // Reads the names while nobody waits for the file: below, they are all known already.
+        self.known()?;
         let there = {
             let mut c = lock(&self.con);
             let t = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
             by.may(&t)?;
+            // What the others read after the name stays with it, and the rest of the address goes away.
+            let mark = read(&t, &email)?.map(|p| List::read(&t).map(|all| all.known(&self.looks).remove(&p.id).and_then(|k| k.mark))).transpose()?.flatten();
             let there = t.execute("DELETE FROM people WHERE email=?1", [&email])? > 0;
             for table in ["people_spaces", "people_sessions", "people_accounts"] {
                 t.execute(&format!("DELETE FROM {table} WHERE email=?1"), [&email])?;
             }
+            t.execute("UPDATE people_names SET email=NULL, mark=?2 WHERE email=?1", params![email, mark])?;
             if there {
                 by.keep_an_owner(&t)?;
             }
@@ -210,24 +425,57 @@ impl Access {
     // ---- sessions ----
     /// A new session, always with a name made here. `account`: who the provider says this is, which never changes and is never given to
     /// somebody else, as an address may be. The first one to come in with an address on the list is the only one from then on. Each provider
-    /// has names of its own, so another provider starts again.
-    pub fn open_session(&self, email: &str, provider: &str, account: &str) -> Res<Opened> {
+    /// has names of its own, so another provider starts again. `name`: what the provider calls them, if it says.
+    pub fn open_session(&self, email: &str, provider: &str, account: &str, name: Option<&str>) -> Res<Opened> {
         let mut c = lock(&self.con);
         let t = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if read(&t, email)?.is_none() {
-            return Ok(Opened::NotListed);
-        }
+        let Some(before) = read(&t, email)? else { return Ok(Opened::NotListed) };
         // Only a digest: the board has to recognize the account, not to know it.
         let account = util::sha(&format!("{provider}\n{account}"));
         t.execute("INSERT OR IGNORE INTO people_accounts VALUES(?1,?2,?3)", [email, provider, &account])?;
         if t.query_row("SELECT account FROM people_accounts WHERE email=?1 AND provider=?2", [email, provider], |r| r.get::<_, String>(0))? != account {
             return Ok(Opened::OtherAccount);
         }
+        if let Some(name) = name.filter(|n| plain(n).is_some()) {
+            t.execute("UPDATE people_names SET name=?2 WHERE email=?1", [email, &shown(name, Some(email))])?;
+        }
+        // From here on they may write something with it.
+        t.execute("INSERT OR IGNORE INTO people_called(id,name) SELECT id,name FROM people_names WHERE email=?1 AND name<>''", [email])?;
+        t.execute(
+            "DELETE FROM people_called WHERE id=(SELECT id FROM people_names WHERE email=?1) AND n>(SELECT min(n) FROM people_called x WHERE x.id=people_called.id)
+             AND n NOT IN (SELECT n FROM people_called x WHERE x.id=people_called.id ORDER BY n DESC LIMIT ?2)",
+            params![email, CALLED],
+        )?;
         let s = util::random(32);
         t.execute("DELETE FROM people_sessions WHERE expires<?1", [util::now_s()])?;
         t.execute("INSERT INTO people_sessions VALUES(?1,?2,?3)", params![util::sha(&s), email, util::now_s() + SESSION_DAYS * 86400])?;
+        let now = read(&t, email)?;
         t.commit()?;
+        drop(c);
+        // The pages that are open have the other name on them.
+        if now.is_some_and(|now| now.name != before.name) {
+            self.people_changed();
+        }
         Ok(Opened::In(s))
+    }
+    /// Everybody who is or was on the list, by id, as the others know them. Worked out again only when something in the file changed.
+    /// Never from a thread that answers requests: see `App::names`.
+    pub fn known(&self) -> Res<Names> {
+        // Always this lock before the one of the file, which is free again before the names are compared: with many people that takes a while.
+        let mut kept = lock(&self.everybody);
+        let (mark, list) = {
+            let c = lock(&self.con);
+            // The first one goes up when another program writes, such as `boardlings key new`, and the second one when this one does.
+            let mark: (i64, i64) = c.query_row("SELECT (SELECT data_version FROM pragma_data_version), total_changes()", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            if let Some((_, all)) = kept.as_ref().filter(|k| k.0 == mark) {
+                return Ok(all.clone());
+            }
+            (mark, List::read(&c)?)
+        };
+        let all = Arc::new(list.known(&self.looks));
+        self.looks.only(&list.names());
+        *kept = Some((mark, all.clone()));
+        Ok(all)
     }
     /// Who holds this session, as the list is now: what an owner changes is true for the next request.
     pub fn session_person(&self, s: &str) -> Res<Option<Person>> {
@@ -257,10 +505,11 @@ impl Access {
     fn people_changed(&self) {
         self.people.send_modify(|n| *n += 1);
     }
-    /// Notices what a `boardlings people` command did under a running board.
+    /// Notices what a `boardlings people` command did under a running board. Also a new agent or door, which may have the name of somebody.
     pub fn follow_people(&self) -> Res<()> {
-        let all: Vec<_> = self.people()?.into_iter().map(|p| json!([p.email, p.owner, p.t3, p.spaces])).collect();
-        let mark = json!(all).to_string();
+        let all: Vec<_> = self.people()?.into_iter().map(|p| json!([p.email, p.owner, p.t3, p.spaces, p.name])).collect();
+        let taken = taken(&lock(&self.con))?;
+        let mark = json!([all, taken]).to_string();
         let mut seen = lock(&self.people_seen);
         if *seen != mark {
             *seen = mark;
@@ -304,6 +553,132 @@ mod tests {
         // The Kelvin sign becomes a plain k under the full rules, and would open the door of somebody else.
         assert_ne!(address("\u{212a}im@example.com"), address("kim@example.com"));
     }
+    /// Who is on the list, as `(address, name, owner)`, and how each one is known.
+    fn known(all: &[(&str, &str, bool)], taken: &[&str]) -> Vec<String> {
+        let row = |(n, (email, name, owner)): (usize, &(&str, &str, bool))| {
+            let name = shown(name, Some(email));
+            Row { id: n.to_string(), email: Some(email.to_string()), had: vec![(name.clone(), n as i64)], name, mark: None, owner: Some(*owner) }
+        };
+        let list = List { rows: all.iter().enumerate().map(row).collect(), taken: taken.iter().map(|t| t.to_string()).collect() };
+        let known = list.known(&names::Looks::default());
+        (0..all.len()).map(|n| known[&n.to_string()].name.clone().unwrap()).collect()
+    }
+    const BO: &str = "bo.lima@example.com";
+    const EVE: &str = "eve@example.com";
+    #[test]
+    fn a_guest_passes_for_nobody_with_letters_of_another_alphabet() {
+        for (whole, like) in [
+            ("Bo Lima", "\u{2c82}\u{2c9f} Lima"),
+            ("NICO Reis", "\u{39d}\u{399}\u{3f9}\u{39f} Reis"),
+            ("Lu Prado", "\u{53c}\u{57d} Prado"),
+            ("Cy Nunes", "\u{3f9}\u{3b3} Nunes"),
+            ("Monica Souza", "\u{39c}\u{39f}\u{39d}\u{399}\u{3f9}\u{391} Souza"),
+        ] {
+            assert_eq!(known(&[(BO, whole, true), (EVE, like, false)], &[]), [whole.to_string(), format!("{like} (eve)")]);
+            assert_eq!(known(&[(BO, whole, false), (EVE, like, false)], &[])[1], format!("{like} (eve)"));
+            // Also alone, with nobody to compare it with. An owner has a name in any alphabet, and nothing after it.
+            assert_eq!(known(&[(EVE, like, false)], &[]), [format!("{like} (eve)")]);
+            assert_eq!(known(&[(EVE, like, true)], &[]), [like]);
+        }
+        // A name of somebody who writes it so is still all there.
+        for name in ["\u{418}\u{432}\u{430}\u{43d} \u{41f}\u{435}\u{442}\u{440}\u{43e}\u{432}", "\u{5c71}\u{7530}\u{82b1}\u{5b50}", "\u{645}\u{631}\u{64a}\u{645}"] {
+            assert_eq!(known(&[(BO, "Bo Lima", true), (EVE, name, false)], &[]), ["Bo Lima".to_string(), format!("{name} (eve)")]);
+        }
+    }
+    #[test]
+    fn a_long_name_is_cut_and_nothing_comes_after_it() {
+        let long = "Maria Antonieta Francisca Eduarda Carolina Benedita de Souza Prado";
+        let cut = "Maria Antonieta Francisca Eduarda Carolina Benedita de Souz…";
+        assert!(long.chars().count() > NAME && cut.chars().count() <= NAME);
+        assert_eq!(known(&[(EVE, long, false)], &[]), [cut]);
+        // Two that are the same up to there are told apart, and so is one that is of another alphabet.
+        assert_eq!(known(&[(BO, long, true), (EVE, &format!("{long} Reis"), false)], &[]), [cut.to_string(), format!("{cut} (eve)")]);
+        assert!(known(&[(EVE, &"\u{418}\u{432}\u{430}\u{43d} ".repeat(20), false)], &[])[0].ends_with("… (eve)"));
+    }
+    #[test]
+    fn a_name_stays_of_whoever_had_it_first() {
+        // Two guests with one name both say whose it is. So the one who was copied does too.
+        assert_eq!(known(&[(BO, "Bo", false), (EVE, "Bo", false)], &[]), ["Bo (bo.lima)", "Bo (eve)"]);
+        /// The address, the name, and those they had, with when. None: they have not come in yet.
+        type Had<'a> = (&'a str, &'a str, &'a [(&'a str, i64)]);
+        let known = |all: &[Had]| -> Vec<String> {
+            let had = |all: &[(&str, i64)]| all.iter().map(|(name, n)| (name.to_string(), *n)).collect();
+            let rows = all.iter().map(|(email, name, names)| Row { id: email.to_string(), email: Some(email.to_string()), name: name.to_string(), mark: None, owner: Some(false), had: had(names) }).collect();
+            let known = List { rows, taken: vec![] }.known(&names::Looks::default());
+            all.iter().map(|(email, _, _)| known[*email].name.clone().unwrap()).collect()
+        };
+        // Whoever has not come in yet is there by the address.
+        assert_eq!(known(&[(BO, "bo", &[]), (EVE, "Bo Lima", &[("Bo Lima", 1)])]), ["bo", "Bo Lima (eve)"]);
+        // Bo was called so before, and wrote with it. Eve only came later.
+        assert_eq!(known(&[(BO, "Lu", &[("Bo", 1), ("Lu", 2)]), (EVE, "Bo", &[("Bo", 3)])])[1], "Bo (eve)");
+        assert_eq!(known(&[(BO, "Lu Reis", &[("Bo Lima", 1), ("Lu Reis", 2)]), (EVE, "Bo Lima Jr", &[("Bo Lima Jr", 3)])])[1], "Bo Lima Jr (eve)");
+        // The other way around, Bo took her name for a while, and that does nothing to her.
+        assert_eq!(known(&[(BO, "Lu", &[("Eve", 2), ("Lu", 3)]), (EVE, "Eve", &[("Eve", 1)])])[1], "Eve");
+    }
+    /// Every character that Unicode says is like a letter, in the place of that letter.
+    #[test]
+    fn no_character_that_looks_like_a_letter_gets_by() {
+        use unicode_normalization::UnicodeNormalization;
+        let skeleton = |s: &str| unicode_security::skeleton(s).collect::<String>();
+        let mut like: HashMap<String, Vec<char>> = HashMap::new();
+        for c in (0..=0x10ffff).filter_map(char::from_u32) {
+            let (own, plain) = (skeleton(&c.to_string()), skeleton(&c.nfkd().collect::<String>()));
+            if plain != own {
+                like.entry(plain).or_default().push(c);
+            }
+            like.entry(own).or_default().push(c);
+        }
+        let mut tried = 0;
+        for letter in ('A'..='Z').chain('a'..='z') {
+            let name = format!("Ca{letter}o Reis");
+            for c in &like[&skeleton(&letter.to_string())] {
+                let theirs = format!("Ca{c}o Reis");
+                // What no name keeps, as the line of `|`, leaves a hole where the letter was.
+                if *c == letter || shown(&theirs, Some(EVE)) == "Ca o Reis" {
+                    continue;
+                }
+                for owner in [true, false] {
+                    let said = known(&[(BO, &name, owner), (EVE, &theirs, false)], &[]);
+                    assert!(said[1].ends_with(" (eve)"), "{letter} {c:?}: {said:?}");
+                    assert!(!owner || said[0] == name, "{said:?}");
+                }
+                tried += 1;
+            }
+        }
+        assert!(tried > 1000, "{tried}");
+    }
+    #[test]
+    fn a_plain_name_has_nothing_after_it() {
+        let all = ["Mª Souza", "Nº Dois", "Þór Ægisson", "Əli Əliyev", "Kwaŋ", "Dona Maria", "Bruno Porta", "Marcos Bot", "Bia Agente", "D’Ávila-Lima Jr.", "Đỗ Thị Hường", "Ana Souza", "Mariana Souza", "Maria", "Bruno"];
+        let emails: Vec<String> = (0..all.len()).map(|n| format!("p{n}@example.com")).collect();
+        let list: Vec<(&str, &str, bool)> = all.iter().zip(&emails).map(|(name, email)| (email.as_str(), *name, false)).collect();
+        assert_eq!(known(&list, &["shop", "Door shop", "Porta shop", "printer"]), all);
+        // With somebody else's whole name in it, or what the board writes, it has.
+        for name in ["Ana Souza Jr", "Ana Souza p11", "Ana Souza Owner", "AnaSouza Jr", "The real Ana Souza", "Maria p13", "Porta shop", "shop", "Printer", "O painel", "Dona", "Agente"] {
+            let list: Vec<_> = list.iter().copied().chain([(EVE, name, false)]).collect();
+            let said = known(&list, &["shop", "Door shop", "Porta shop", "printer"]);
+            assert_eq!((&said[..all.len()], said[all.len()].as_str()), (&all.map(String::from)[..], format!("{name} (eve)").as_str()));
+        }
+        // The longer name of an owner is theirs, whoever has the shorter one.
+        assert_eq!(known(&[(BO, "Bo Lima", false), (EVE, "Bo Lima Jr", true)], &[]), ["Bo Lima", "Bo Lima Jr"]);
+    }
+    /// Comparing the names of many people takes a while, and everything that has to look at a session waits for this file.
+    #[test]
+    fn nobody_waits_while_the_names_are_compared() {
+        let a = Access::open(None).unwrap();
+        a.set_person(BO, true, false, &[], By::Terminal).unwrap();
+        std::thread::scope(|all| {
+            // Holds up the comparing, for as long as it takes to look.
+            let held = lock(&a.looks.0);
+            let known = all.spawn(|| a.known().unwrap().len());
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let free = a.con.try_lock().is_ok();
+            assert!(a.everybody.try_lock().is_err() && !known.is_finished());
+            drop(held);
+            assert_eq!(known.join().unwrap(), 1);
+            assert!(free);
+        });
+    }
     #[test]
     fn a_guest_gets_only_what_is_on_the_short_list() {
         for (m, path) in [
@@ -315,6 +690,7 @@ mod tests {
             ("DELETE", "/api/cards/a/work"),
             ("GET", "/api/cards/a/comments"),
             ("POST", "/api/cards/a/comments"),
+            ("DELETE", "/api/cards/a/comments/1"),
             ("GET", "/api/cards/a/history"),
             ("POST", "/api/cards/a/archive"),
             ("DELETE", "/api/cards/a/archive"),
@@ -338,7 +714,8 @@ mod tests {
             ("POST", "/api/t3/find"),
             ("GET", "/api/cards/a/something-new"),
             ("POST", "/api/cards/a/work/more"),
-            ("DELETE", "/api/cards/a/comments/1"),
+            ("GET", "/api/cards/a/comments/1"),
+            ("DELETE", "/api/cards/a/comments/1/more"),
             ("POST", "/api/archive"),
             ("PATCH", "/api/rules"),
             ("GET", "/api/something-new"),
@@ -358,6 +735,30 @@ mod tests {
         a.set_person("bo@example.com", true, false, &[], By::Board(None)).unwrap();
         assert!(a.remove_person("Ana@Example.com", By::Board(None)).unwrap() && a.remove_person("bo@example.com", By::Terminal).unwrap());
         assert!(!a.remove_person("bo@example.com", By::Terminal).unwrap() && a.people().unwrap().is_empty());
+    }
+    #[test]
+    fn an_address_is_never_a_name() {
+        let own = Some("ana.souza@example.com");
+        for (name, email, want) in [
+            ("Ana Souza", own, "Ana Souza"),
+            ("Ana de Souza", None, "Ana de Souza"),
+            ("ana.souza@example.com", own, "ana"),
+            ("Ana.Souza@Example.com", own, "ana"),
+            ("Ana Souza (ana.souza@example.com)", own, "ana"),
+            ("ana.souza\u{200b}@\u{200b}example.com", own, "ana"),
+            ("ana.souza\u{ff20}example.com", own, "ana"),
+            ("ana.souza at example.com", own, "ana"),
+            ("ana.souza%40example.com", own, "ana"),
+            ("Ana.Souza", own, "ana"),
+            ("another@example.org", own, "ana"),
+            ("", own, "ana"),
+            ("Bo", Some("bo@example.com"), "Bo"),
+            ("bo.lima@example.com", None, "bo"),
+            ("Bo Lima <bo.lima@example.com>", None, "bo"),
+            ("2024@example.com", Some("2024@example.com"), ""),
+        ] {
+            assert_eq!(shown(name, email), want, "{name:?} {email:?}");
+        }
     }
     #[test]
     fn a_name_is_of_one_person_or_of_nobody() {
@@ -391,7 +792,7 @@ mod tests {
             let a = Access::open(None).unwrap();
             for who in ["ana@example.com", "bo@example.com", "cy@example.com"] {
                 a.set_person(who, true, false, &[], By::Terminal).unwrap();
-                assert!(matches!(a.open_session(who, "provider", who).unwrap(), Opened::In(_)));
+                assert!(matches!(a.open_session(who, "provider", who, None).unwrap(), Opened::In(_)));
             }
             a
         };
@@ -417,7 +818,7 @@ mod tests {
         let a = Access::open(None).unwrap();
         a.add_space("studio", "Studio").unwrap();
         let both = ["studio".to_string(), "main".into()];
-        let open = |a: &Access| a.open_session("cy@example.com", "provider", "1").unwrap();
+        let open = |a: &Access| a.open_session("cy@example.com", "provider", "1", None).unwrap();
         assert_eq!(open(&a), Opened::NotListed);
         a.set_person("cy@example.com", false, true, &both, By::Board(None)).unwrap_err();
         a.set_person("ana@example.com", true, false, &[], By::Terminal).unwrap();

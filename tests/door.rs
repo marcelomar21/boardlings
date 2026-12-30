@@ -133,7 +133,7 @@ async fn the_answer_is_the_same_whatever_was_on_the_board() {
     let store = &b.app.spaces.get("main").unwrap().store;
     while store.count(None).unwrap() < 2000 {
         for _ in 0..50 {
-            let _ = store.create(&boardlings::store::Actor::You, &json!({ "title": "Filler" }));
+            let _ = store.create(&boardlings::store::Actor::You(None), &json!({ "title": "Filler" }));
         }
     }
     ask("a full board", error(json!({ "fingerprint": "a/e" }))).await;

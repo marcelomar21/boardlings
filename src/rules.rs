@@ -145,8 +145,8 @@ impl Rules {
     /// Refuses a card that somebody else has to settle, or that an agent cannot take yet.
     pub fn open_to(&self, who: &Actor, c: &Card) -> Res<()> {
         match who {
-            Actor::You => Ok(()),
-            Actor::Guest => self.open_to_guests(c),
+            Actor::You(_) => Ok(()),
+            Actor::Guest(_) => self.open_to_guests(c),
             Actor::Agent(_) | Actor::Door(_) => self.open_to_agents(c),
         }
     }

@@ -32,6 +32,10 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_
 rustls-native-certs = "0.8.5"
 # Checks who signed the answer of an account provider. The same library is already under tokio-rustls.
 aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys"] }
+# Two names that look the same, by the tables of Unicode for that. A person chooses their own name, and may choose that of somebody else.
+unicode-normalization = { version = "0.1", default-features = false }
+unicode-script = { version = "0.5", default-features = false }
+unicode-security = "0.1"
 
 [dev-dependencies]
 axum = { version = "0.8", default-features = false, features = ["form"] }

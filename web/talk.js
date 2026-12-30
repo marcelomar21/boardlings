@@ -4,23 +4,29 @@ import { t, day, when, list } from "/strings.js";
 import { askName, columnName } from "/board.js";
 
 const button = (key, fn, extra = "") => h("button", { type: "button", class: "button " + extra, text: t(key), on: { click: fn } });
-/** You, an agent or a door by its name, or the board itself. */
-const author = (who) => (who?.kind === "you" ? t("byYou") : who?.kind === "agent" ? who.name : who?.kind === "door" ? t("byDoor", { name: who.name }) : t("byBoard"));
-const signed = (line, ...more) => h("div", { class: "signed" }, h("strong", { text: author(line.who) }), h("time", { datetime: line.at, text: when(line.at) }), ...more);
+const ROLES = { owner: "roleOwner", guest: "roleGuest", left: "roleLeft" };
+/**
+ * A person, by the name they chose and by what the board says that they are. It is in words, after a dot that no name has, wherever the
+ * name is: nobody passes for an owner by calling themselves one. Of a person from before accounts there is no name.
+ */
+const person = (who) => [who.name || t("bySomeone"), ROLES[who.role] && t(ROLES[who.role])].filter(Boolean).join(" · ");
+/** You, somebody else, an agent or a door by the name, or the board itself. */
+export const author = (who) => (who?.kind === "you" ? t("byYou") : who?.kind === "agent" ? who.name : who?.kind === "person" ? person(who) : who?.kind === "door" ? t("byDoor", { name: who.name }) : t("byBoard"));
+const signed = (line, ...more) => h("div", { class: "signed" }, h("strong", { dir: "auto", text: author(line.who) }), h("time", { datetime: line.at, text: when(line.at) }), ...more);
 
 /**
  * The comments of a card. `read` brings them, `write` adds one and `erase` takes one out; without those two it is only for reading.
- * `loaded` runs when they are on the screen.
+ * `own`: only the comments of whoever is looking can be taken out.
  */
-export function comments(card, { read, write, erase, explain }) {
+export function comments(card, { read, write, erase, own, explain }) {
   const all = h("ul", { class: "said" }), none = h("p", { class: "quiet", text: t("commentsNone"), hidden: true }), problem = h("p", { class: "problem", role: "alert" }), count = h("span", { class: "hint" });
   const text = h("textarea", { id: "field-comment", rows: 2, maxlength: 4000, "aria-describedby": "problem-comment" }), go = h("button", { class: "button", text: t("commentAdd") });
   problem.id = "problem-comment";
-  let shown = -1, turn = 0;
+  let shown = -1, turn = 0, last = [];
   const line = (x) => {
     const row = h("li", { data: { comment: x.id } }), words = h("p", { class: "note", text: x.text });
-    const bin = erase && h("button", { type: "button", class: "button square small", "aria-label": t("commentRemove", { name: author(x.who) }), title: t("remove"), on: { click: () => {
-      const no = button("keep", () => { row.replaceChildren(...line(x).childNodes); row.querySelector("button").focus(); });
+    const bin = erase && (!own || x.who.kind === "you") && h("button", { type: "button", class: "button square small", "aria-label": t("commentRemove", { name: author(x.who) }), title: t("remove"), on: { click: () => {
+      const no = button("keep", () => { row.replaceChildren(...line(last.find((y) => y.id === x.id) || x).childNodes); row.querySelector("button").focus(); });
       row.replaceChildren(signed(x), words, h("div", { class: "actions" }, h("p", { class: "question", role: "alert", text: t("commentRemoveAsk") }), button("remove", async () => {
         try { await erase(x.id); await load(); (text.isConnected ? text : summary).focus(); } catch (error) { problem.textContent = explain(error); }
       }, "danger"), no));
@@ -29,13 +35,22 @@ export function comments(card, { read, write, erase, explain }) {
     row.append(signed(x, bin), words);
     return row;
   };
+  /** Whoever wrote it may have another name now. */
+  const rename = (row, { who }) => {
+    const name = row.querySelector("strong"), bin = row.querySelector("button[title]"), now = author(who);
+    if (name.textContent === now) return;
+    name.textContent = now;
+    if (bin) bin.setAttribute("aria-label", t("commentRemove", { name: now }));
+  };
   async function load() {
     const mine = ++turn;
     try {
       const found = await read();
       if (mine !== turn) return;
+      last = found;
       const known = new Map([...all.children].map((row) => [row.dataset.comment, row]));
       reconcile(all, found.map((x) => known.get(String(x.id)) || line(x))); // those that stay are not touched: a question about one stays open, and a click on one is not lost
+      for (const x of found) if (known.has(String(x.id))) rename(known.get(String(x.id)), x);
       shown = found.length;
       count.textContent = shown || "";
       none.hidden = !!shown;
@@ -66,7 +81,8 @@ export function comments(card, { read, write, erase, explain }) {
   if (card.comments) load(); else { shown = 0; none.hidden = false; }
   return {
     el, dirty: () => !!text.value.trim(),
-    refresh(now) { if ((now.comments || 0) !== shown) load(); },
+    /** `again`: also when there are as many as before. */
+    refresh(now, again) { if ((now.comments || 0) !== shown || again && shown) load(); },
     focus() { el.open = true; (write ? text : summary).focus(); },
     /** To the last one, where a conversation is read from. */
     jump() { el.open = true; summary.focus(); (all.lastElementChild || el).scrollIntoView({ block: "nearest" }); },
@@ -111,5 +127,5 @@ export function history(card, { read, explain }) {
   }
   let last = card;
   const el = h("details", { class: "fold", on: { toggle: () => { if (el.open && version !== last.version) load(last); } } }, h("summary", { text: t("history") }), h("div", { class: "talk-body" }, all, none, more));
-  return { el, refresh(now) { last = now; if (el.open && version !== now.version) load(now); } };
+  return { el, refresh(now, again) { last = now; if (again) version = null; if (el.open && version !== now.version) load(now); } };
 }

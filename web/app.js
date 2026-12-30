@@ -2,6 +2,7 @@
 import { Source, RequestError, cardIn, inTheSpace } from "/data.js";
 import { S, current, here, guest, showPick, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName, missingNames, letGo } from "/board.js";
 import { mountPanel, openCard, openNew, openT3, openSettings, openFinish, openArchive, openResting, refresh, explain } from "/panel.js";
+import { author } from "/talk.js";
 import { forgetText } from "/form.js";
 import { counts } from "/machines.js";
 import { mountPeople } from "/people.js";
@@ -50,7 +51,7 @@ async function load() {
     const first = !S.loaded;
     apply(await source.load());
     S.stale = false;
-    render(); refresh();
+    render(); refresh(true);
     if (first) showPick();
     if (first && isPhone() && (S.spaces.some((x) => x.demo && here({ space: x.id })) || !count("you")) && count("working")) show("working");
     if (!listening) { listening = true; source.listen({ change: receive, reload: load, status }); if (document.hidden) source.hidden(true); }
@@ -145,7 +146,7 @@ function receive(event) {
       if (more && here(event)) say(t("sayLeft", { name: more.door }));
     }
     if (event.card) place(event.card, event.type); else render();
-    if (event.comment && event.card && here(event.card) && event.comment.who.kind !== "you") say(t("sayComment", { name: event.comment.who.name, title: event.card.title }));
+    if (event.comment && event.card && here(event.card) && event.comment.who.kind !== "you") say(t("sayComment", { name: author(event.comment.who), title: event.card.title }));
   }
   refresh();
 }
