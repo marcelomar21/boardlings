@@ -210,6 +210,8 @@ async fn only_an_answer_takes_a_machine_out() {
     f.set(|f| (f.links, f.down) = (links.clone(), true));
     let s = until(&b, "all lost", |b| b["t3"]["state"] == "lost" && b["agents"].as_array().unwrap().iter().all(|a| a["state"] == "away")).await;
     assert_eq!(s["cards"].as_array().unwrap().len(), 3);
+    let l = b.get("/api/t3/projects").await.json();
+    assert!(l["machines"].as_array().unwrap().iter().all(|m| m["state"] == "lost" && m["since"].is_string()), "{l}");
     f.set(|f| f.down = false);
     until(&b, "all back", |b| b["t3"]["state"] == "connected" && b["agents"].as_array().unwrap().iter().all(|a| a["state"] == "working")).await;
     f.set(|f| f.links = vec![links[1].clone()]);

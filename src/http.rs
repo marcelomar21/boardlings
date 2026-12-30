@@ -311,7 +311,7 @@ async fn t3_find(State(a): S, Input(b): Input) -> Res<Response> {
     }
     // On its own task: closing the tab in the middle must not leave the old access half revoked.
     let done = tokio::spawn(async move { a.t3.find(b["origin"].as_str(), b["replace"] == true).await }).await;
-    Ok(Json(done.unwrap_or_else(|_| Err(Fail(503, "failed", "Something went wrong. Try again.".into())))?).into_response())
+    Ok(Json(done.unwrap_or_else(|_| Err(Fail(503, "busy", "Something went wrong. Try again.".into())))?).into_response())
 }
 async fn t3_connect(State(a): S) -> Res<Json<Value>> {
     Ok(Json(json!({ "url": a.t3.connect().await? })))

@@ -406,21 +406,23 @@ impl T3 {
             all.into_iter().map(|(id, name)| json!({ "id": id, "name": name, "space": to.get(id).map_or(MAIN, String::as_str), "machine": machine })).collect::<Vec<_>>()
         };
         let mut projects = list("", &i.projects);
-        let mut machines = vec![json!({ "id": "", "name": null, "state": "connected", "since": null })];
+        // Without T3 Code there is no news of any of them.
+        let gone = i.status.state == Link::Lost;
+        let mut machines = vec![json!({ "id": "", "name": null, "state": if gone { "lost" } else { "connected" }, "since": gone.then_some(&i.status.since) })];
         let mut far: Vec<_> = i.machines.iter().collect();
         far.sort_by_key(|(id, m)| (m.name.to_lowercase(), (*id).clone()));
         for (id, m) in far {
             projects.append(&mut list(&short(id), &m.projects));
             let state = if m.expired {
                 "expired"
-            } else if m.lost {
+            } else if m.lost || gone {
                 "lost"
             } else if m.heard {
                 "connected"
             } else {
                 "connecting"
             };
-            machines.push(json!({ "id": short(id), "name": m.name, "state": state, "since": m.lost.then_some(&m.seen) }));
+            machines.push(json!({ "id": short(id), "name": m.name, "state": state, "since": (m.lost || gone).then_some(&m.seen) }));
         }
         Ok(json!({ "projects": projects, "machines": machines, "leftOut": i.left_out }))
     }
@@ -530,7 +532,8 @@ impl T3 {
             }
             // Asked without the token, which belongs to the old address. A wrong address costs nothing: the connection there is stays.
             if let Err(why) = discover(&new, self.config.owner).await {
-                return fail(503, if why == Silence::Untrusted { "untrusted" } else { "no_answer" }, distrust(why).map_or("No T3 Code answered at this address.", Notice::sentence));
+                let said = distrust(why).map_or("No T3 Code answered at this address.", Notice::sentence);
+                return if why == Silence::Untrusted { fail(503, "untrusted", said) } else { fail(503, "no_answer", said) };
             }
             // The old access ends before anything begins at the new address. If it could not be revoked, the notice says so.
             self.disconnect().await?;
@@ -814,7 +817,7 @@ impl T3 {
                     Err(t) => Err(t),
                 }
             };
-            let took = began.elapsed();
+            let took = began.elapsed().saturating_sub(std::mem::take(&mut reader.line.opening));
             // This is about to delete the only copy of a token that may still be good: a 401 proves nothing. Give it back first.
             let left = got == Err(Trouble::Refused) && !revoke(&o, self.config.owner, &s.revoke, &s.token).await;
             if let Some(rest) = self.take(got, turn, took, &reader.projects, &mut fails, left) {
@@ -980,14 +983,14 @@ impl T3 {
                 let began = Instant::now();
                 let r = reader.get_or_insert_with(|| Reader::new(&o, self.config.owner, Some(id.clone())));
                 let got = if expired { Err(Trouble::Expired) } else { tokio::time::timeout(FAR_TIME, r.read(&s)).await.unwrap_or(Err(Trouble::Down)) };
-                let good = got.is_ok();
+                let (good, took) = (got.is_ok(), began.elapsed().saturating_sub(std::mem::take(&mut r.line.opening)));
                 self.take_machine(&id, turn, got, &r.projects, &mut fails);
                 if !good {
                     // A new line for the next try: the answer this one waited for may still come.
                     reader = None;
                 }
                 // As with the connected one, reading never takes more than a tenth of the time.
-                rest = (rest * 2u32.pow(fails.min(4))).max(if good { began.elapsed() * 10 } else { Duration::ZERO }).min(SLOWEST.max(rest));
+                rest = (rest * 2u32.pow(fails.saturating_sub(1).min(4))).max(if good { took * 10 } else { Duration::ZERO }).min(SLOWEST.max(rest));
             }
             tokio::time::sleep(rest).await;
         }
@@ -1058,7 +1061,9 @@ impl T3 {
                     };
                     self.set(&mut i, Link::Lost, counts, Some(notice));
                 }
-                (self.config.every * 2u32.pow((*fails).min(6))).min(SLOWEST)
+                // Knocking at a door of this computer where nobody is costs nothing, and the person who just opened T3 Code is watching.
+                let nobody = t == Trouble::Down && took < Duration::from_secs(1) && i.origin.as_ref().is_some_and(Origin::local);
+                (self.config.every * 2u32.pow((*fails).min(if nobody { 2 } else { 6 }))).min(SLOWEST)
             }
         };
         Some(rest)

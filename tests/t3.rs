@@ -529,3 +529,15 @@ async fn looking_again_hurries_the_next_try() {
     b.until("back", |b| b["t3"]["state"] == "connected").await;
     assert!(t.elapsed() < std::time::Duration::from_millis(2500), "{:?}", t.elapsed());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_check_does_not_slow_the_board_down() {
+    let f = t3_code().await;
+    LATE.lock().unwrap().insert(f.port, std::time::Duration::from_millis(900));
+    let b = connected(&f).await;
+    let t = std::time::Instant::now();
+    f.set(|f| f.threads = vec![thread("a", "running", json!({}))]);
+    b.until("the news", |b| !find(b, "t3-a").is_null()).await;
+    // Ten times the check would be nine seconds of silence.
+    assert!(t.elapsed() < std::time::Duration::from_secs(4), "{:?}", t.elapsed());
+}

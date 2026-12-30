@@ -14,7 +14,7 @@ use boardlings::{
     t3, util,
 };
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -91,6 +91,8 @@ fn unchunk(mut b: &str) -> String {
 pub static STRANGERS: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
 /// The ports whose owner cannot be told in time, as with a T3 Code that is slow to take the connection.
 pub static SLOW: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
+/// The ports where telling who answers takes this long, as on a busy macOS.
+pub static LATE: Mutex<BTreeMap<u16, Duration>> = Mutex::new(BTreeMap::new());
 fn owner(_: SocketAddr, theirs: SocketAddr) -> Pin<Box<dyn Future<Output = Who> + Send>> {
     let on = |l: &Mutex<BTreeSet<u16>>| l.lock().unwrap().contains(&theirs.port());
     let who = if on(&STRANGERS) {
@@ -100,7 +102,11 @@ fn owner(_: SocketAddr, theirs: SocketAddr) -> Pin<Box<dyn Future<Output = Who> 
     } else {
         Who::Ours
     };
-    Box::pin(async move { who })
+    let late = LATE.lock().unwrap().get(&theirs.port()).copied().unwrap_or_default();
+    Box::pin(async move {
+        tokio::time::sleep(late).await;
+        who
+    })
 }
 
 pub struct Board {

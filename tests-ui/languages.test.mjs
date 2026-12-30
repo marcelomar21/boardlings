@@ -114,7 +114,7 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
     await p.has("#t3-now h3", say.t3NotFoundHead);
     await p.type("#t3-origin", "http://192.0.2.1:3773");
     await p.click(".look button");
-    await p.has("#t3-problem", say.t3AddressBad);
+    await p.has("#t3-problem", say.t3AddressPlain);
     await p.type("#t3-origin", "http://localhost:3773");
     await check(p, "T3 Code not found");
     await p.key("Escape");

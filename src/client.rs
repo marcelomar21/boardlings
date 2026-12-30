@@ -220,10 +220,12 @@ pub struct Line {
     to: Origin,
     owner: Owner,
     wire: Option<Wire>,
+    /// Time spent opening connections. On macOS, asking who is on the other side may take seconds, and none of that is work for T3 Code.
+    pub opening: Duration,
 }
 impl Line {
     pub fn new(to: &Origin, owner: Owner) -> Self {
-        Self { to: to.clone(), owner, wire: None }
+        Self { to: to.clone(), owner, wire: None, opening: Duration::ZERO }
     }
     async fn open(&self) -> Result<Wire, Silence> {
         for a in self.to.addresses().await {
@@ -260,7 +262,10 @@ impl Line {
                 }
                 // It had been closed from the other side while it rested.
             }
-            let mut w = self.open().await?;
+            let began = tokio::time::Instant::now();
+            let opened = self.open().await;
+            self.opening += began.elapsed();
+            let mut w = opened?;
             let a = w.ask(again).await.ok_or(Silence::Down)?;
             Ok((w, a))
         })

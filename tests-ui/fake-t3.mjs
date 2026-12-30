@@ -1,4 +1,4 @@
-// A made-up T3 Code, only what Boardlings uses of it: discovery, sign-in, revocation and the list of conversations.
+// A made-up T3 Code, only what Boardlings uses of it: discovery, sign-in, revocation, the list of conversations and the linked machines.
 // The tests never look for the real one.
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
@@ -13,7 +13,8 @@ export function thread(id, title, status, more = {}) {
   };
 }
 export async function fakeT3(threads = []) {
-  const t3 = { threads, up: true, tokens: new Set(), revoked: 0, calls: new Set() }, codes = new Map();
+  // `machines`: { id, label, threads, projects, up, expiresAt }. Their ids may repeat those of this one, as in the real one.
+  const t3 = { threads, machines: [], up: true, tokens: new Set(), revoked: 0, calls: new Set() }, codes = new Map();
   let session = 0;
   const server = createServer(async (req, res) => {
     let body = "";
@@ -52,7 +53,14 @@ export async function fakeT3(threads = []) {
         if (m.id === undefined) return json(202);
         const tool = m.params?.name;
         t3.calls.add(tool);
-        const data = tool === "t3_thread_list" ? { threads: t3.threads, nextCursor: null, total: t3.threads.length } : { projects: [{ id: "p1", title: "corner-shop" }, { id: "p2", title: "print-room" }], nextCursor: null };
+        const far = m.params?.arguments?.environmentId, machine = t3.machines.find((x) => x.id === far);
+        if (far && !(machine && machine.up !== false)) return reply({ content: [{ type: "text", text: "This machine does not answer." }], isError: true });
+        const list = machine ? machine.threads : t3.threads, projects = machine ? machine.projects : { p1: "corner-shop", p2: "print-room" };
+        const data = {
+          t3_thread_list: () => ({ threads: list, nextCursor: null, total: list.length }),
+          t3_project_list: () => ({ projects: Object.entries(projects).map(([id, title]) => ({ id, title })), nextCursor: null }),
+          t3_environment_links: () => ({ environmentId: "made-up-near", links: t3.machines.map((x) => ({ environmentId: x.id, label: x.label, status: "connected", access: "read-only", expiresAt: x.expiresAt || null, lastError: null })) }),
+        }[tool]();
         return reply({ content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data, isError: false });
       }
       default: return json(404, {});
