@@ -151,6 +151,33 @@ test("what a search found leads to its own space, also after another one comes o
   await leads("last", "studio", "Lamp of the studio");
 });
 
+test("what a search found stays when a space does not answer", async (t) => {
+  const { b, p } = await scene(t, { still: true }, []);
+  b.command(["space", "new", "Studio"]);
+  const stored = async (space, title) => { const { id } = await b.ask("POST", "/api/cards?space=" + space, { title, column: "done" }); await b.ask("POST", `/api/cards/${id}/archive?space=${space}`); };
+  const lines = () => titles(p, "#archive-found:not([hidden]) .filter > span");
+  await stored("main", "Lamp oil");
+  await stored("studio", "Lamp of the studio");
+  await open(b, p);
+  await p.has("#spaces", "Studio");
+  await p.type("#search", "lamp");
+  await p.has("#archive-found", "Studio · 1 card found in the archive");
+
+  // The network fails for the first space only, and the same is asked again.
+  await p.run(() => {
+    window.failed = 0; window.answers = window.fetch;
+    window.fetch = (url, more) => /archive.*space=main/.test(String(url)) ? (window.failed++, Promise.reject(new TypeError("Failed to fetch"))) : window.answers(url, more);
+  });
+  await stored("studio", "Lamp shade");
+  await p.has("#archive-found", "Studio · 2 cards found in the archive");
+  assert.ok(await p.run(() => window.failed) > 0, "the first space was asked");
+  assert.deepEqual(await lines(), ["Main · 1 card found in the archive", "Studio · 2 cards found in the archive"]);
+
+  await p.run(() => { window.fetch = window.answers; });
+  await stored("main", "Lamp wick");
+  await p.has("#archive-found", "Main · 2 cards found in the archive");
+});
+
 test("a conversation that stops is not finished, whatever the space asks of its cards", async (t) => {
   const { b, p, change } = await scene(t, {}, [thread("a", "Rewire the lamp", "running")]);
   await b.ask("PATCH", "/api/rules", { owner: "Ana", personTag: "needs-ana", asks: ["deliver", "check"], proof: true });
