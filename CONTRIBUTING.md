@@ -2,6 +2,14 @@
 
 Small pull requests are the easiest to accept. For a large change, open an issue first. English and Portuguese are both fine.
 
+## Your first pull request
+
+1. Pick a [good first issue](https://github.com/marcelomar21/boardlings/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22), or open an issue with your own idea. Comment that you are taking it.
+2. Fork the repository, clone your fork and create a branch.
+3. [Run the example board](#run-it) and make your change.
+4. [Run the tests](#before-you-open-the-pull-request).
+5. Open the pull request. Say what changed and how you tested it.
+
 ## Run it
 
 You need [Rust](https://rustup.rs) and Node.js 22 or newer. Node only runs the scripts and the page tests: there is nothing to install with npm.
@@ -19,6 +27,13 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 node tests-ui/run.mjs                 # the page, in a Chromium found on your computer
 sh scripts/test-install.sh            # only if you changed install.sh
+```
+
+If you changed the page, run its tests too. They need Chrome, Chromium or Edge, and open it without a window, with a temporary profile. If it is not found, set `BOARDLINGS_CHROME` to the path of the browser program.
+
+```sh
+cargo build                           # the page tests use this build
+node tests-ui/run.mjs
 ```
 
 ## Rules of the project

@@ -121,6 +121,6 @@ Continua travado? [Abra uma issue](https://github.com/marcelomar21/boardlings/is
 
 ## Contribuir
 
-Ideias, defeitos e pull requests são bem-vindos: comece por [CONTRIBUTING.md](CONTRIBUTING.md) (em inglês). Achou um problema de segurança? Veja [SECURITY.md](SECURITY.md) (em inglês).
+Ideias, defeitos e pull requests são bem-vindos: comece por [CONTRIBUTING.md](CONTRIBUTING.md) (em inglês). Primeira vez aqui? Escolha uma [good first issue](https://github.com/marcelomar21/boardlings/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). Achou um problema de segurança? Veja [SECURITY.md](SECURITY.md) (em inglês).
 
 [Licença MIT](LICENSE).

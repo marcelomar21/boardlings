@@ -121,6 +121,6 @@ Still stuck? [Open an issue](https://github.com/marcelomar21/boardlings/issues/n
 
 ## Contribute
 
-Ideas, bugs and pull requests are welcome: start with [CONTRIBUTING.md](CONTRIBUTING.md). Found a security problem? See [SECURITY.md](SECURITY.md).
+Ideas, bugs and pull requests are welcome: start with [CONTRIBUTING.md](CONTRIBUTING.md). New here? Pick a [good first issue](https://github.com/marcelomar21/boardlings/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). Found a security problem? See [SECURITY.md](SECURITY.md).
 
 [MIT license](LICENSE).
