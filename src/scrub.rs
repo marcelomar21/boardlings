@@ -735,6 +735,56 @@ mod tests {
             is(&curl(&said.replace('?', &p)), &curl(&format!("{left}{gone} http://x")));
         }
     }
+    /// The value of a name may be another name, with the password after it. And the ways to write a value that take more than a word.
+    #[test]
+    fn a_name_right_after_another() {
+        let (p, gone) = (["hun", "ter2"].concat(), "[removed: password]");
+        for (text, clean) in [
+            ("neo4j_auth:\n  password: ?", "neo4j_auth:\n  ~"),
+            ("bindpw:\n  password: ?\nport: 1", "bindpw:\n  ~\nport: 1"),
+            ("Passwort:\n  password: ?", "Passwort:\n  ~"),
+            ("SSHPASS: password: ? x", "SSHPASS: ~ x"),
+            ("secrets:\n  db_password: ?", "secrets:\n  ~"),
+            ("credentials:\n  password: \"two ?\"", "credentials:\n  ~"),
+            ("credentials:\n  user: bob\n  password: ?", "credentials:\n  ~ bob\n  password: ~"),
+            ("credentials={'password': '?'}", "credentials=~"),
+            ("credentials: { user: 'bob', password: 'two ?' }", "credentials: ~ 'bob', password: ~ }"),
+            ("Invalid credentials: password: ?", "Invalid credentials: ~"),
+            ("--sshpass -p ? ssh db", "--sshpass ~ ssh db"),
+            // Three, four, and with something else at the end.
+            ("token: secret: password: ? x", "token: ~ x"),
+            ("a:\n  auth_key:\n    secrets:\n      pass: ?\nport: 1", "a:\n  auth_key:\n    ~\nport: 1"),
+            ("secret=token=pw=?", "secret=~"),
+            ("credentials: run -u 'bob:two ?' x", "credentials: ~ -u ~ x"),
+            ("secret: postgres://bob:?@db/x", "secret: ~"),
+            ("secret:\n  name: DB_PASSWORD\n  value: ?", "secret:\n  ~ DB_PASSWORD\n  value: ~"),
+            ("password: Authorization: Bearer ?", "password: ~"),
+            // A password that has the form of a name and its value goes whole.
+            ("password: abc:? x", "password: ~ x"),
+            ("password=abc=? x", "password=~ x"),
+            ("password=pass:? x", "password=~ x"),
+            ("password=\"token=?: x\" x", "password=~ x"),
+            // On the lines after it, with what YAML may say before.
+            ("password: |\n  ?\n  ?\nport: 1", "password: |\n  ~\nport: 1"),
+            ("- name: DB_PASSWORD\n  value: >-\n    two ?\n- name: PORT", "- name: DB_PASSWORD\n  value: >-\n    ~\n- name: PORT"),
+            ("- name: DB_PASSWORD\n  value: |\n    ?\n  id: 1", "- name: DB_PASSWORD\n  value: |\n    ~\n  id: 1"),
+            ("- name: DB_PASSWORD\n  # of the shop: new\n\n  value: ?", "- name: DB_PASSWORD\n  # of the shop: new\n\n  value: ~"),
+            ("password: !vault |\n  1;AES\n  ?\nport: 1", "password: ~\nport: 1"),
+            ("password: # new\n  ?", "password: ~"),
+            ("password:\n\n  ?", "password:\n\n  ~"),
+            // Quotes inside quotes, on many lines, and the ones that code has.
+            ("password: 'it''s ?' x", "password: ~ x"),
+            ("password = \"\"\"two\n?\n\"\"\" x", "password = ~ x"),
+            ("password=b'two ?' x", "password=~ x"),
+            ("(b'authorization', b'Bearer ?')", "(b'authorization', ~)"),
+            ("passwords: ['a b', 'two ?'] x", "passwords: ~ x"),
+            ("{\"pgpass\":\"?\"}", "{\"pgpass\":~}"),
+            ("{'sshpass': 'two ?', 'port': 1}", "{'sshpass': ~, 'port': 1}"),
+            ("<password value=\"?\"/>", "<password value=~/>"),
+        ] {
+            is(&text.replace('?', &p), &clean.replace('~', gone));
+        }
+    }
     /// What `docs/doors.md` says that it does not know. When one of these changes, so does the page.
     #[test]
     fn what_it_does_not_know() {
@@ -948,6 +998,10 @@ mod tests {
         let start = std::time::Instant::now();
         for s in ["1 ", "a@", "%41", "token", "-----", "9-", "://a:"] {
             clean(&s.repeat(4000 / s.len()));
+        }
+        // A name inside the value of another, all the way: ten times more than what comes in.
+        for s in ["pass:", "pass=\"", "pass=\\\"", "pass=b'", "pass: [ ", "pass=[\"a\",", "('pass','", "cookie: ", "pass: |\n ", "pass: # ", "pass='a'\"", "name: pass\n#", "sshpass -p"] {
+            clean(&s.repeat(40_000 / s.len()));
         }
         assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     }

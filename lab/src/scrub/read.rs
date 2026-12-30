@@ -110,12 +110,18 @@ pub fn second(p: &Page, from: usize) -> Option<(usize, usize)> {
 /// What YAML may say of a value before it, `!vault |` and `&main x`, or a note, `# why`, with the value on the next line.
 fn after_note(p: &Page, from: usize, read: Read) -> Option<(usize, usize)> {
     let s = &p.text[from..];
-    let end = if s.starts_with("# ") { p.line(from) } else { p.word(from) };
+    let end = if s.starts_with("# ") {
+        p.line(from)
+    } else {
+        let word = &p.text[from..p.word(from)];
+        let sign = word.strip_prefix(['!', '&']).filter(|w| w.chars().all(|c| c.is_alphanumeric() || "!_-/.:".contains(c)))?;
+        from + 1 + sign.len()
+    };
     let rest = p.text[end..].trim_start();
     let next = p.text.len() - rest.len();
     // One of them, and not one after the other: a line of them would take as many steps as it has.
     let near = p.text[end..next].ends_with([' ', '\t']) && !rest.starts_with(['!', '&', '#']);
-    if near && (s.starts_with("# ") || s.starts_with(['!', '&'])) { read(p, next).map(|v| (from, v.1)) } else { None }
+    read(p, next).filter(|_| near).map(|v| (from, v.1))
 }
 /// How many letters say what kind of text comes in the quotes after them.
 fn letters(s: &str) -> usize {

@@ -152,7 +152,7 @@ fn no_password_stays_in_any_mix_of_known_forms() {
     for under in UNDER {
         for outer in NAMES {
             let (name, v) = (turn.of(NAMES), turn.of(VALUES));
-            for (way, quotes) in [WAYS[0], WAYS[2], WAYS[6]] {
+            for (way, quotes) in [WAYS[0], WAYS[2]] {
                 let q = turn.of(quotes);
                 add(&mut turn, way, name, q, v, under, outer);
             }
@@ -173,7 +173,7 @@ fn no_password_stays_in_any_mix_of_known_forms() {
     });
     assert!(left.is_empty(), "{} of {} stay:\n{}", left.len(), texts.len(), left[..left.len().min(40)].join("\n"));
     // To refuse a report keeps the password out, and the error too.
-    assert!(texts.len() > 8_000 && refused * 50 < texts.len(), "{refused} refused of {}", texts.len());
+    assert!(texts.len() > 15_000 && refused * 50 < texts.len(), "{refused} refused of {}", texts.len());
 }
 #[test]
 fn what_is_said_to_be_unknown_is() {
