@@ -1,5 +1,5 @@
 // The side panel: a card, a new card, or the T3 Code connection. One <dialog>, so focus stays inside and Escape closes it.
-import { h, icon, byId, memory, safeUrl, isLoopback, externalLink } from "/util.js";
+import { h, icon, byId, memory, redraw, safeUrl, isLoopback, externalLink } from "/util.js";
 import { t, when } from "/strings.js";
 import { refusal, t3Notice } from "/said.js";
 import { S, COLUMNS, many, current, spaceName, columnName, agentStateName, reasonName, pullLabel, linkName, stepOf, toast, cardEl } from "/board.js";
@@ -15,9 +15,11 @@ export function explain(error) {
 }
 
 function openWith(next, title, ...content) {
+  const again = view && view.kind === "card" && view.id === next.id && !view.form && !next.form; // the same card, with nothing to type in
   view = next;
   const close = h("button", { type: "button", class: "button square", "aria-label": t("close"), title: t("close"), on: { click: () => leave() } }, icon("close"));
-  drawer().replaceChildren(h("header", { class: "drawer-top" }, h("h2", { id: "drawer-head", text: title }), close), h("div", { class: "drawer-body" }, ...content));
+  const parts = [h("header", { class: "drawer-top" }, h("h2", { id: "drawer-head", text: title }), close), h("div", { class: "drawer-body" }, ...content)];
+  if (again) redraw(drawer(), ...parts); else drawer().replaceChildren(...parts);
   if (!drawer().open) drawer().showModal();
 }
 function shut() { if (drawer().open) drawer().close(); }
@@ -135,14 +137,14 @@ export function refresh() {
   if (!view.form) {
     const spot = drawer().contains(document.activeElement) && document.activeElement.tagName === "A" ? "a" : null;
     openCard(view.id);
-    if (spot) drawer().querySelector(".drawer-body a")?.focus();
+    if (spot && !drawer().contains(document.activeElement)) drawer().querySelector(".drawer-body a")?.focus();
     return;
   }
   const typed = view.dirty();
   if (!typed) view.form.refill(card);
   else if (card.version !== view.version) view.form.notice.textContent = t("changedElsewhere");
   view.version = card.version; // the person was told, so the next save goes on top of this version
-  drawer().querySelector(".facts").replaceWith(facts(card));
+  redraw(drawer().querySelector(".facts"), ...facts(card).childNodes);
 }
 
 // ---------- T3 Code ----------

@@ -1,5 +1,5 @@
 // What is on the screen: state, columns, cards, agents and notices. It reads the state and draws; app.js changes it.
-import { h, icon, byId, plain, reconcile, safeUrl, externalLink } from "/util.js";
+import { h, icon, byId, plain, reconcile, redraw, safeUrl, externalLink } from "/util.js";
 import { t, ago, when } from "/strings.js";
 import { kindFor, create, wordmark } from "/characters.js";
 import { seat, mark, clearMark } from "/choreography.js";
@@ -94,7 +94,7 @@ function fillCard(node, card) {
   if (finish && card.column === "done") foot.push(finish);
   if (foot.length) parts.push(h("div", { class: "card-foot" }, ...foot));
   if (finish && card.column !== "done") parts.push(finish); // where the seal lands once it is done
-  node.replaceChildren(...parts);
+  redraw(node, ...parts);
 }
 /** Pieces are decoration for a screen reader: the agent's name and state are in the text. */
 function quiet(piece) { piece.removeAttribute("role"); piece.removeAttribute("aria-label"); piece.setAttribute("aria-hidden", "true"); }
@@ -214,7 +214,7 @@ function renderAgents() {
     const title = conversationOf(agent), name = title ?? agent.name;
     r.button.classList.toggle("conversation", title !== null);
     r.name.textContent = r.name.title = name;
-    if (r.drawn !== key) { r.drawn = key; r.state.replaceChildren(icon(now.sign), h("span", { text: now.text })); }
+    if (r.drawn !== key) { r.drawn = key; redraw(r.state, icon(now.sign), h("span", { text: now.text })); }
     const step = title === null ? agent.step || "" : [agent.name, agent.modelName].filter(Boolean).join(" · ");
     r.step.textContent = step;
     r.button.setAttribute("aria-pressed", String(S.agent === agent.id));
@@ -244,7 +244,7 @@ function renderSpaces() {
   const list = [{ id: null, name: t("everything") }, ...S.spaces.map(({ id }) => ({ id, name: spaceName(id) }))].map((x) => ({ ...x, n: needs(x.id), on: S.space === x.id }));
   once("spaces", JSON.stringify(list), () => {
     const had = el.contains(document.activeElement) ? document.activeElement.dataset.space : null;
-    el.replaceChildren(...list.map(({ id, name, n, on }) => h("button", {
+    redraw(el, ...list.map(({ id, name, n, on }) => h("button", {
       type: "button", class: "space-pick", data: { space: id ?? "all" }, "aria-pressed": String(on), "aria-label": n ? t("spaceNeeds", { name, n }) : name, on: { click: () => act.space(id) },
     }, h("span", { class: "space-name", text: name }), n > 0 && h("span", { class: "space-needs" }, icon("you"), String(n)))));
     if (had) el.querySelector(`[data-space="${had}"]`)?.focus();
@@ -264,13 +264,13 @@ function renderTop() {
   once("t3", S.t3.state, () => {
     const el = byId("t3-open"), state = t(T3_NAME[S.t3.state] || "t3Off");
     el.dataset.state = S.t3.state;
-    el.replaceChildren(icon(T3_ICON[S.t3.state] || "plug"), h("span", { class: "t3-word", text: t("t3Title") }), h("span", { class: "t3-state", text: state }));
+    redraw(el, icon(T3_ICON[S.t3.state] || "plug"), h("span", { class: "t3-word", text: t("t3Title") }), h("span", { class: "t3-state", text: state }));
     el.setAttribute("aria-label", t("t3Title") + ": " + state);
   });
 }
 export const setStale = (on) => { S.stale = on; renderBar(); };
 function renderBar() {
-  const bar = byId("bar"), off = ["not_found", "found"].includes(S.t3.state), button = (key, fn, strong) => h("button", { type: "button", class: "button" + (strong ? " strong" : ""), text: t(key), on: { click: fn } });
+  const bar = byId("bar"), off = ["not_found", "found"].includes(S.t3.state), button = (key, fn, strong) => h("button", { type: "button", class: "button" + (strong ? " strong" : ""), data: { part: key }, text: t(key), on: { click: fn } });
   let kind = null;
   const shown = [...S.cards.values()].some(here), lost = S.spaces.find((x) => x.broken && here({ space: x.id }));
   if (S.stale) kind = "stale";
@@ -291,14 +291,14 @@ function renderBar() {
       "demo-other": () => [h("p", { text: t("demoTextOther") }), button("demoOff", () => act.demo(false))],
       empty: () => [h("p", {}, h("strong", { text: t("emptyTitle") }), " ", h("span", { text: t("emptyText") })), button("connectT3", act.t3, true), current() && button("demoOn", () => act.demo(true))].filter(Boolean),
     }[kind];
-    bar.replaceChildren(...(parts ? parts() : []));
+    redraw(bar, ...(parts ? parts() : []));
   });
 }
 function renderFilter() {
   const known = S.agent && S.agents.get(S.agent), agent = known && here(known) ? known : null, el = byId("filter");
   if (S.agent && !agent) S.agent = null;
   el.hidden = !agent;
-  once("filter", agent ? agent.id + calledAs(agent) : "", () => el.replaceChildren(...(agent ? [h("span", { text: t(conversationOf(agent) === null ? "agentFiltered" : "conversationFiltered", { name: calledAs(agent) }) }), h("button", { type: "button", class: "button", text: t("showAll"), on: { click: () => { S.agent = null; render(); byId("board").focus(); } } })] : [])));
+  once("filter", agent ? agent.id + calledAs(agent) : "", () => redraw(el, ...(agent ? [h("span", { text: t(conversationOf(agent) === null ? "agentFiltered" : "conversationFiltered", { name: calledAs(agent) }) }), h("button", { type: "button", class: "button", text: t("showAll"), on: { click: () => { S.agent = null; render(); byId("board").focus(); } } })] : [])));
 }
 
 // ---------- all of it ----------
