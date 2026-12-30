@@ -39,7 +39,7 @@ fn told(text: &str) -> String {
 
 /// The text with a mark in place of each private piece. `None`: there is something private that cannot be cut out.
 pub fn clean(text: &str) -> Option<Clean> {
-    let text = visible(text);
+    let text = visible(&uncolored(text));
     // Written in another way inside another way, more times than a program does by accident.
     let coded = decoded(&text).ok()?.is_some();
     let (text, a) = cut(&text);
@@ -50,6 +50,19 @@ pub fn clean(text: &str) -> Option<Clean> {
         return None;
     }
     Some(Clean { text: told(&text), removed: a + b })
+}
+/// Without the codes that give colors to a terminal, and the links in it, also when they are written, as in `\x1b[39m`. They come
+/// between a name and its value.
+fn uncolored(s: &str) -> std::borrow::Cow<'_, str> {
+    static CODE: OnceLock<Regex> = OnceLock::new();
+    if !s.contains(['\u{1b}', '\u{9b}']) && !(s.contains('\\') && s.contains('[')) {
+        return s.into();
+    }
+    let code = CODE.get_or_init(|| {
+        let find = r"(?:\x1b\[|\x{9b})[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)|\\+(?:[xX]1[bB]|u001[bB]|033|e)\[[0-9;]*m";
+        Regex::new(find).expect("a pattern of ours")
+    });
+    code.replace_all(s, "")
 }
 /// Without what a person would not see: control characters, marks of direction, characters of no width.
 /// Wide letters, other digits, and rare spaces and dashes become the common ones, so they do not hide a number.
@@ -141,7 +154,8 @@ fn forms() -> &'static [Vec<Form>; 2] {
         // In quotes, in quotes that are escaped, or in quotes that never close.
         let quoted = r#""""[\s\S]*?"""|\\+"(?:.*?)\\+"|"(?:[^"\\\n]|\\.|"")*"|'(?:[^'\\\n]|\\.|''|'\\'')*'|["'][^\n]*"#;
         // After a name: `:`, `=` or `=>`, with a line of its own for the value when that one goes further in.
-        let then = r#"(?:\[\w*\])?[\\"'\]]*[ \t]*(?:=>|:=|[:=])[ \t]*(?:(?:(?:\\+r)?(?:\n|\\+n)[ \t]*)+[ \t](?:-[ \t]+)?)?(?:string\(\d+\)[ \t]*)?"#;
+        let next = r"[ \t]*(?:(?:(?:\\+r)?(?:\n|\\+n)[ \t]*)+[ \t](?:-[ \t]+)?)?(?:string\(\d+\)[ \t]*)?";
+        let then = format!(r#"(?:\[\w*\])?[\\"'\]]*[ \t]*(?:=>|:=|[:=]){next}"#);
         let header = r"authorization|cookies?|\bx-[\w-]*(?:key|token|auth|secret)[\w-]*";
         let part = format!(r#"[^\s@<>"'(),;:=\[\]\\/|{M}]"#);
         let line = r"[ \t]*\n[ \t]*";
@@ -150,6 +164,7 @@ fn forms() -> &'static [Vec<Form>; 2] {
         let short = |inside: &str, gap: &str| format!("(?:{inside}*(?:{gap}|{GLUED}|{TOLD}))?{SHORT}|{inside}*{HUMP}|{inside}*(?:redis|neo4j)[ _.-]?auth|-*_auth");
         let named = format!(r"(?:(?:{SECRET})[\w.-]*|{start}(?:{SHORT}|_auth|(?:redis|neo4j)[_-]?auth)|{GLUED}{SHORT}|(?-i:SSHPASS|PGPASS)|{HUMP})");
         let (in_quotes, in_line, in_pair, in_tag) = (short(r"[\w .-]", "[ _.-]"), short(r"[\w :.-]", "[ :_.-]"), short(r#"[^"'\n]"#, r#"[^A-Za-z0-9"'\n]"#), short(r"[\w:.-]", "[:_.-]"));
+        let in_key = short(r"[^=\n]", r"[^A-Za-z0-9=\n]");
         let comment = r"#(?:[^\n\\]|\\[^nr])*(?:\n|\\n)";
         // `key="DbPassword"`, inside a tag.
         let attribute = format!(r#"\b(?:name|key)\s*=\s*\\*["'](?:[^"'\n]*(?:{SECRET}|authorization|cookie)[^"'\n]*|{in_pair})\\*["']"#);
@@ -160,6 +175,16 @@ fn forms() -> &'static [Vec<Form>; 2] {
         };
         let names = vec![
             form("private key", &["private key"], r"(?i)(-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----)", any),
+            // An object of PHP says who may see a field: `[password:protected] => x`, `["password":"Db":private]=>`.
+            after(
+                "password",
+                &["protected]", "private]"],
+                &format!(r#"(?i)\[\\*["']?(?:[\w .-]*(?:{SECRET}|authorization|cookie)[\w .-]*|{in_quotes})\\*["']?(?::[\w\\"']+)?:(?:protected|private)\][ \t]*=>{next}"#),
+                read::value,
+                said,
+            ),
+            // The row of a database that is there already: `Key (token)=(x) already exists.`
+            after("password", &[")=("], &format!(r"(?i)\((?:[^=\n]*(?:{SECRET}|authorization|cookie)[^=\n]*|{in_key}(?:[^\w=\n][^=\n]*)?)\)=\("), read::key, said),
             // To the end of the line: what comes after a header is part of it more often than not.
             after("authorization", &["authorization", "cookie", "x-"], &format!(r"(?i)(?:{header}){then}"), read::header, said),
             form("password", &["://"], r#"(?i)[a-z][a-z0-9+.-]*://([^\s/"'<>@:]*:[^\s"'<>]*|[^\s/"'<>@]+)@"#, said),
@@ -173,6 +198,7 @@ fn forms() -> &'static [Vec<Form>; 2] {
             // SQL. In small letters `identified by 'x'` is also English.
             form("password", &["identified"], r#"IDENTIFIED(?:[ \t]+WITH[ \t]+\S+)?[ \t]+BY[ \t]+(?:PASSWORD[ \t]+)?('(?:[^'\n]|'')*')"#, said),
             form("password", &["password"], r"(?i)\bwith[ \t]+(?:encrypted[ \t]+)?password[ \t]+('(?:[^'\n]|'')*')", said),
+            after("password", &["password"], r"\bPASSWORD\s+", read::text, said),
             // A pair: `('password', 'x')`. In a list the next word may be another name, so there it has to look like a value.
             after("password", NAMES, &format!(r#"(?i)\([ \t]*(?:b|u)?\\*["'](?:[\w .-]*(?:{SECRET}|authorization|cookie)[\w .-]*|{in_quotes})\\*["'][ \t]*,[ \t]*"#), read::second, said),
             after("password", NAMES, &format!(r#"(?i)\\*["'](?:[\w .-]*(?:{SECRET}|authorization|cookie)[\w .-]*|{in_quotes})\\*["'][ \t]*,\s*"#), read::text, numbered),
@@ -181,6 +207,7 @@ fn forms() -> &'static [Vec<Form>; 2] {
             // The name in one attribute and the value in another, whichever comes first.
             after("password", &["value"], &format!(r#"(?i)<[^<>]*?{attribute}[^<>]*?\bvalue\s*=\s*"#), read::text, said),
             form("password", &["value"], &format!(r#"(?i)<[^<>]*?\bvalue\s*=\s*(\\+"[^"\n]*\\+"|"[^"\n]*"|'[^'\n]*')[^<>]*?{attribute}"#), said),
+            after("password", &["name", "key"], &format!(r#"(?i)<[^<>]*?{attribute}(?:[^<>]*[^<>/])?>"#), read::tagged, said),
             // The same in YAML, on two lines, and in an object that Node.js prints: `{{ name: 'password', value: 'x' }}`.
             after(
                 "password",
@@ -967,6 +994,7 @@ mod tests {
     #[test]
     fn mistakes_that_were_accepted() {
         is(&["missing file logo", "@2x.png"].concat(), "missing file [removed: email]");
+        is(&["password=\"x1", "y2z3\"y z"].concat(), "password=[removed: password]");
         for (text, clean) in [
             ("order 11987650000 was not paid", "order [removed: phone] was not paid"),
             ("order 4000000000000002 was not paid", "order [removed: card] was not paid"),
@@ -976,7 +1004,6 @@ mod tests {
             ("order 987654321 was not paid", "order [removed: phone] was not paid"),
             ("Unexpected token: punc (,)", "Unexpected token: [removed: password] (,)"),
             ("{\"password\":[\"is too short\"]}", "{\"password\":[removed: password]"),
-            ("password=\"x1y2z3\"y z", "password=[removed: password]"),
             ("credentials: username: bob", "credentials: [removed: password] bob"),
             ("/orders?page=2&token_type=bearer", "/orders?page=2&token_type=[removed: password]"),
             ("session_id: 48213 not found", "session_id: [removed: password] not found"),
