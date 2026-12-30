@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-#[path = "../../src/scrub.rs"]
+
 mod scrub;
 mod one;
 mod two;
