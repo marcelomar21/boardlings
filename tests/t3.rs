@@ -202,7 +202,8 @@ fn missing_and_strange_fields_do_no_harm() {
     ];
     let cards = t3::to_cards(&rows, &HashMap::new(), util::now_s());
     let ids: Vec<&str> = cards.iter().map(|c| c.id.as_str()).collect();
-    assert_eq!((ids.len(), ids[0], ids[2], ids[3]), (4, "t3-bare", "t3-orphan", "t3-fork"));
+    assert_eq!((ids.len(), ids[0], ids[2], ids[3], ids[4]), (5, "t3-bare", "t3-orphan", "t3-fork", "t3-end"));
+    assert!(cards[4].resting, "without a date it is still at rest");
     assert!(ids[1].len() == 35 && ids[1][3..].bytes().all(|b| b.is_ascii_hexdigit()));
     assert_eq!((cards[0].title.as_str(), cards[0].agent.as_ref().unwrap().name.as_str()), ("Untitled", "Agent"));
     // Only a conversation without a title gets ours. One called like that has a title.

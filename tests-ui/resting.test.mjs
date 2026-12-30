@@ -52,7 +52,7 @@ test("a hundred conversations: each in its place, with all of them counted", asy
   assert.match(titles[62], /snoozed/, "the oldest is the last");
   assert.equal(await p.run(() => document.activeElement.closest("li").dataset.id), await p.run(() => document.querySelectorAll(".stored > li")[50].dataset.id), "the keyboard goes on from the first new one");
   await p.key("Enter");
-  await p.has(".stored-body", "Open the conversation");
+  await p.has(".stored-body", "Open conversation");
   assert.deepEqual(p.problems, []);
 });
 
@@ -63,13 +63,16 @@ test("a search and a filter say what is in the drawer, and lead to it", async (t
   await p.click("#resting-found button");
   await p.has("#drawer [role=status]", "1 of 63 in here");
   assert.deepEqual((await rows(p)).map((x) => /\((.*)\)/.exec(x)[1]), ["rest 60"]);
+  await p.key("Escape"); // the first one empties the search, as in any search field
+  await p.has("#drawer [role=status]", "63 conversations in here");
   await p.key("Escape");
+  await p.until("closed", () => !document.getElementById("drawer").open);
   await p.type("#search", "(run 1)");
   await p.until("nothing in there", () => document.getElementById("resting-found").hidden);
   await p.type("#search", "");
 
   // One conversation is all that shows, and it stops: it is still what was asked for.
-  await p.click('.agent[data-agent="t3-run-0"]');
+  await p.click('.agent[data-agent$="t3-run-0"]');
   await p.has("#filter", "(run 1)");
   change("run-0", "completed");
   await p.has("#resting-found", "1 conversation found in Resting");
@@ -83,22 +86,21 @@ test("back to work, it comes out of the drawer as any card moves; settled, it go
   const { p, change } = await scene(t);
   assert.deepEqual(await trips(p), [], "nobody moves when the page opens");
   const door = await p.run(() => { const { left, top } = document.getElementById("resting").getBoundingClientRect(); return { left, top }; });
-  change("rest-30", "running");
+  change("rest-30", "running", { createdAt: new Date(Date.now() - 864e5).toISOString() }); // the oldest goes on top, in sight
   await p.has('.column[data-column="working"] .card', "(rest 31)");
   await p.rest();
-  const [trip, ...others] = await trips(p);
-  assert.equal(trip.id, "t3-rest-30");
+  const all = await trips(p), trip = all[0];
+  assert.deepEqual([...new Set(all.map((x) => x.id))], ["main/t3-rest-30"], "it, and nobody else");
   assert.ok(Math.abs(trip.left - door.left) < 30 && Math.abs(trip.top - door.top) < 30, `it left from ${JSON.stringify(trip)}, and the drawer is at ${JSON.stringify(door)}`);
-  assert.deepEqual(others, []);
-  assert.ok(await p.run(() => document.querySelector('.card[data-id="t3-rest-30"] .bl')), "with its character");
+  assert.ok(await p.run(() => document.querySelector('.card[data-id$="t3-rest-30"] .bl')), "with its character");
   assert.equal((await counts(p)).resting, 62);
 
   change("rest-31", "completed", settled());
   await p.has('.column[data-column="done"] .card', "(rest 32)");
   await p.rest();
-  await p.until("stamped", () => document.querySelector('.card[data-id="t3-rest-31"][data-bl-outcome="done"]'));
+  await p.until("stamped", () => document.querySelector('.card[data-id$="t3-rest-31"][data-bl-outcome="done"]'));
   change("rest-30", "completed");
-  await p.until("back in the drawer", () => document.querySelector("#resting .count").textContent === "62" && !document.querySelector('.card[data-id="t3-rest-30"]'));
+  await p.until("back in the drawer", () => document.querySelector("#resting .count").textContent === "62" && !document.querySelector('.card[data-id$="t3-rest-30"]'));
   assert.deepEqual(p.problems, []);
 });
 
@@ -123,7 +125,7 @@ test("on a phone: the number is in sight, a finger fits, and nothing sticks out"
   await p.click("#resting");
   await p.has("#drawer [role=status]", "63 conversations in here");
   await p.click(".stored summary");
-  await p.has(".stored-body", "Open the conversation");
+  await p.has(".stored-body", "Open conversation");
   assert.ok(await p.run(() => { const d = document.querySelector(".drawer"); return d.scrollWidth <= innerWidth && document.documentElement.scrollWidth <= innerWidth; }));
   // The list follows the board while it is open, and an open row stays open.
   change("rest-1", "running");
