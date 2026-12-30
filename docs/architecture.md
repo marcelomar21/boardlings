@@ -16,7 +16,8 @@ Each space has a `store.rs` of its own. `spaces.rs` keeps them, and the guard in
 | `store.rs` | Cards, agents and events. Every change passes here, inside a transaction, and is announced only once stored |
 | `t3.rs` | Finding T3 Code, the sign-in, the reading loop, turning conversations into cards. See [t3-code.md](t3-code.md) |
 | `http.rs` | Routes, the guard every request passes, protective headers, the live line, the embedded page |
-| `mcp.rs` | The six tools for agents |
+| `rules.rs` | What a space asks of a card for an agent, and which cards only the person settles. Works out the column that is shown |
+| `mcp.rs` | The eight tools for agents |
 | `spaces.rs` | The open spaces, making and deleting one, catching up with what the command line did |
 | `access.rs` | Agent keys, the access key and sessions, stored as SHA-256 digests; the list of spaces and which T3 Code project goes where |
 | `client.rs` | HTTP to loopback only: no TLS, DNS, proxy or redirects |
@@ -31,6 +32,16 @@ Each space has a `store.rs` of its own. `spaces.rs` keeps them, and the guard in
 Each change gets the next number. A page that lost its line sends the last number it saw and receives what it missed, up to 300 events. When it missed more, or some of those events were wiped, it gets `reload` and reads the board again. More than twelve new cards at once arrive as one `reset`. The last 1,000 events are kept.
 
 A character moves only because of an event. An agent that says nothing for 20 minutes is taken off its card, and when T3 Code stops answering its agents are shown as away.
+
+## Cards for agents
+
+The person or an agent says that a card is for an agent. The space says what such a card has to answer. `rules.rs` puts both together when a card is read, and nothing of it is stored: a draft is stored in `next` like any other card, and shows in `you` while an answer is missing. So a change of the rules reaches every card at once, and open pages hear a `reset`. The same goes for the cards that only the person can settle.
+
+The queue is a question to the same table, not a second list. Taking a card is `work_start` in the same transaction that looked for it, and SQLite lets one writer in at a time, so two agents never get the same one. An agent that goes silent for 20 minutes is taken off the card, which returns to the queue.
+
+These fields are in a column of their own, `more`, that version 0.2.0 does not touch. It opens the board and leaves out what it does not know: there, a draft and a card for the person look like any other card in `next`. Back in the new version, the fields are where they were.
+
+On the page, what is being written in **New card** stays in the browser until it is added or started over. It is forgotten on **Sign out**.
 
 ## Spaces
 

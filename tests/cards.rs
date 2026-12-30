@@ -223,8 +223,8 @@ async fn what_only_the_person_settles_goes_to_the_person() {
             d.b.send("DELETE", &format!("/api/cards/{}", id(&c)), json!({})).await;
         }
         // Somebody else in charge, or a tag that only looks like it.
-        assert_eq!(place(&d.add(way, json!({ "title": "x", "tags": tag, "assignee": "Rui" })).await), ("next", ""));
-        assert_eq!(place(&d.add(way, json!({ "title": "x", "tags": ["needs"], "assignee": who })).await), ("next", ""));
+        assert_eq!(place(&d.add(way, json!({ "title": "x", "for": "you", "tags": tag, "assignee": "Rui" })).await), ("next", ""));
+        assert_eq!(place(&d.add(way, json!({ "title": "x", "for": "you", "tags": ["needs"], "assignee": who })).await), ("next", ""));
         // What was written wins: a wait, an end, somebody at work.
         let c = d.add(way, json!({ "title": "x", "tags": tag, "assignee": who, "waitingFor": "Rui" })).await;
         assert_eq!(place(&c), ("waiting", ""), "{way:?}");
@@ -249,7 +249,7 @@ async fn what_only_the_person_settles_goes_to_the_person() {
     assert_eq!(place(&d.change(Way::Page, &c, json!({ "column": "you" })).await), ("you", "only_you"), "and back by hand");
     // Put in the column of the person by hand, before any rule: it stays there.
     let c = d.add(Way::Page, json!({ "title": "By hand", "column": "you" })).await;
-    d.change(Way::Page, &c, json!({ "tags": tag, "assignee": who })).await;
+    assert_eq!(place(&d.change(Way::Page, &c, json!({ "tags": tag, "assignee": who })).await), ("you", "only_you"));
     assert_eq!(place(&d.change(Way::Page, &c, json!({ "tags": [] })).await), ("you", ""));
 
     // Without the rule there is nothing to work out, for the same cards.

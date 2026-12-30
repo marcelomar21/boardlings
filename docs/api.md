@@ -19,14 +19,14 @@ Each space has its own cards, agents, events and example. The first one is `main
 - `?space=all` is for the person, and only on `GET /api/board` and `GET /api/live`. Everywhere else, and for a key, it is a 404 too.
 - Spaces are made, renamed and deleted on the command line: `boardlings space new | list | rename | delete`.
 
-`GET /api/board?space=all` → `{ seq: { <space>: n }, now, locked, spaces: [{ id, name, demo, broken }], list, cards[], agents[], t3 }`. Each card and agent has one more field, `space`: ids are unique only inside a space. `name` is `null` until the main space gets one. `broken`: it did not open, so its cards are missing.
+`GET /api/board?space=all` → `{ seq: { <space>: n }, now, locked, spaces: [{ id, name, demo, broken }], list, cards[], agents[], t3, rules: { <space>: Rules } }`. Each card and agent has one more field, `space`: ids are unique only inside a space. `name` is `null` until the main space gets one. `broken`: it did not open, so its cards are missing.
 
 `GET /api/live?space=all&since=main:12,studio:7` has the events of all, each with `space`, and the `id` in that same form. When the spaces themselves change it sends `reload`. Add `&list=` with the `list` of the board you read, and a change made in between brings `reload` too.
 
 ## Reading
 
 - `GET /health` → `{ "ok": true, "version": "0.2.0" }`
-- `GET /api/board` → `{ seq, now, demo, locked, cards[], agents[], t3 }`. `locked`: this board asks for the access key, so the page offers to sign out
+- `GET /api/board` → `{ seq, now, demo, locked, cards[], agents[], t3, rules }`. `locked`: this board asks for the access key, so the page offers to sign out
 - `GET /api/live?since=<seq>` → server-sent events. `event: change`, `id: <seq>`, `data`: Event. Missed too much: `event: reload`. The page closes its line five seconds after its tab is hidden, and asks for what it missed when it is seen again. Comment every 20 s. Honors `Last-Event-ID`.
 
 ### Card
@@ -38,6 +38,29 @@ Each space has its own cards, agents, events and example. The first one is `main
 ```
 Cards with `source: "t3"` are mirrors: `readOnly` is true and any write returns 409.
 
+These are there only when they say something:
+
+| Field | What it is |
+|---|---|
+| `for` | `"you"` or `"agent"`: who does it |
+| `brief` | `{ <question>: "answer" }`, what a card for an agent has to say. The questions are in the rules of the space |
+| `due` | A day, `2027-01-31` |
+| `nextStep` | Up to 200 characters |
+| `waitingFor` | A name, up to 80 characters. A card that has it is in `waiting`, and leaving that column takes it away |
+| `assignee` | A name, up to 80 characters |
+| `tags` | Up to 10, of up to 30 characters, without commas |
+| `missing` | The questions of the space that this card for an agent does not answer yet. Such a card is a draft |
+| `why` | `"only_you"`: it is in `you` because only the person can settle it |
+
+`missing` and `why` are worked out when the card is read, and so is the column of such a card: a draft in `next`, and one that only the person settles, answer with `column: "you"`. They cannot be written.
+
+### Rules
+`{ owner: string | null, personTag: string | null, asks: [{ id, name, example, own }] }`. `own`: the question was written by the person, and is not one of `context`, `deliver` and `check`.
+
+- A card for an agent that lacks an answer is never refused. It is kept as a draft, out of the queue, and `missing` says what it needs. A new space asks only for `deliver`.
+- With an `owner` and a `personTag`, a card that nobody started, with that tag and with the owner as `assignee`, goes to `you`. The comparison ignores upper and lower case. A column the person chose by hand, and a `waitingFor`, count more. Without both, nothing is worked out.
+- Once the person has chosen the questions of a space, a card that an agent adds without `for` is for an agent. Until then it goes to `next`, as always.
+
 ### Agent
 `{ id, name, kind, model, state: "working" | "waiting" | "idle" | "away", step, card: id | null, seenAt }`.
 One per live conversation. `kind` is the provider instance (for example `codex`). The page picks the character from `id`.
@@ -48,14 +71,17 @@ One per live conversation. `kind` is the provider instance (for example `codex`)
 
 ## Writing
 
-- `POST /api/cards` `{ title, note?, column?, project?, link? }` → Card
-- `PATCH /api/cards/:id` changed fields plus optional `version` (409 if stale) → Card
+- `POST /api/cards` `{ title, note?, column?, project?, link?, for?, brief?, due?, nextStep?, waitingFor?, assignee?, tags? }` → Card
+- `PATCH /api/cards/:id` changed fields plus optional `version` (409 if stale) → Card. `null` or an empty text takes a field away. In `brief`, only the answers you send change; `tags` replaces the ones there
 - `DELETE /api/cards/:id`. An agent can only delete the cards it made
 - `POST /api/cards/:id/work` `{ step }` (agents) · `DELETE /api/cards/:id/work`
+- `GET /api/queue` → `{ cards[] }`, what an agent can take: cards in `next` for an agent, complete and with nobody on them. The closest `due` first, then the oldest. A card the person added without `for` is not there
+- `POST /api/queue/take` `{ id?, step? }` (agents) → `{ card }`, the first of the queue or the one named, already in `working`. `card` is `null` when the queue is empty. No two agents get the same card. 409 `taken`, 409 `not_ready` for a card that is not in the queue, 409 `on_a_card` while the agent still has another one. From there it goes on with `/work`, as any other card
+- `GET /api/rules` → Rules · `PATCH /api/rules` `{ owner?, personTag?, asks? }` (the person) → Rules. In `asks`, up to 6: `"context"`, `"deliver"`, `"check"`, or `{ id?, name, example? }`. Keep the `id` to rename a question without losing its answers
 - `POST /api/demo` `{ on: bool }`
 - `POST /api/leave` → 204. Signs out: every session sent with the request ends on the server and the cookie is deleted. A live line of that session closes within 20 seconds.
 
-Limits: title 200 characters, note 4,000, request 64 kB, 12 live lines, 16 requests at once, 256 connections, 5 seconds for a connection to send its first request, or the next one after an answer. `POST /enter` has a limit of its own: 1 kB, 32 at once, 4 seconds to send it.
+Limits: title 200 characters, note 4,000, each answer in `brief` 2,000, request 64 kB, 12 live lines, 16 requests at once, 256 connections, 5 seconds for a connection to send its first request, or the next one after an answer. `POST /enter` has a limit of its own: 1 kB, 32 at once, 4 seconds to send it.
 
 ## T3 Code
 
@@ -75,4 +101,4 @@ The token never leaves its file: not in the API, not in events, not in logs.
 
 A key from `boardlings key new <name>` opens `/mcp` and the routes for reading and for cards above. By default it does **not** see T3 Code: the mirrored cards, their agents and their events are left out, `t3` is `null`, and asking for one of those cards by its id answers 404. `boardlings key new <name> --with-t3` makes a key that sees them. `--space <id>` puts the key in a space other than the main one, and that is the only one it opens. An agent deletes only the cards it made (403 `not_yours`), and connecting T3 Code, the example and signing out belong to the person (403 `person_only`).
 
-`POST /mcp` (Streamable HTTP, stateless) takes such a key. Tools: `board_read`, `card_add`, `card_update`, `card_done`, `work_start`, `work_stop`.
+`POST /mcp` (Streamable HTTP, stateless) takes such a key. Tools: `board_read`, `card_add`, `card_update`, `card_done`, `work_start`, `work_stop`, `queue_read`, `queue_take`. When a card it adds or changes is a draft, the answer says in words what is missing, with an example of each.

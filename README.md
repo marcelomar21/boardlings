@@ -50,6 +50,21 @@ boardlings key new my-agent
 
 Point the agent to `http://127.0.0.1:4747/mcp`, with the key in the header `Authorization: Bearer <key>`. If port 4747 is taken, the board uses the next free one: `boardlings status` shows it. The agent sees and changes the cards of the board, but not the ones from T3 Code: for that, create the key with `--with-t3`. The details are in [docs/api.md](docs/api.md).
 
+## Work for an agent
+
+A new card asks who it is for. **For me** is a reminder. **For an agent** also asks what to deliver, and shows an example. If something is missing, the card stays as a draft in **Needs you** and nothing you wrote is lost. When it is complete it goes to **Up next**, and an agent can take it: tell yours to use `queue_take`. Two agents never get the same card.
+
+A card can also have a due date, a next step, who it is waiting for, who is in charge and tags. They show only when you fill them in.
+
+The button with the sliders, at the top, opens **Space settings**: what a card for an agent has to say, and which cards only you can settle. The same on the command line:
+
+```sh
+boardlings space set main --ask context --ask deliver --ask "Budget: Up to 200"
+boardlings space set main --owner Ana --person-tag needs-ana
+```
+
+With the second one, a card tagged `needs-ana` and with Ana in charge goes to **Needs you**, and stays out of the queue.
+
 ## More than one space
 
 Keep home and work apart: each space is a board of its own, with its own cards, agents and file.

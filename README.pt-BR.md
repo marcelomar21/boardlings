@@ -50,6 +50,21 @@ boardlings key new meu-agente
 
 Aponte o agente para `http://127.0.0.1:4747/mcp`, com a chave no cabeçalho `Authorization: Bearer <chave>`. Se a porta 4747 estiver ocupada, o painel usa a próxima livre: `boardlings status` mostra qual. O agente vê e muda os cartões do painel, menos os que vieram do T3 Code: para isso, crie a chave com `--with-t3`. Os detalhes estão em [docs/api.md](docs/api.md) (em inglês).
 
+## Trabalho para um agente
+
+O cartão novo pergunta para quem ele é. **Para mim** é um lembrete. **Para um agente** pergunta também o que entregar, com um exemplo. Se faltar algo, o cartão fica como rascunho em **Com você**, e nada do que você escreveu se perde. Completo, ele vai para **A seguir**, e um agente pode pegar: diga ao seu para usar `queue_take`. Dois agentes nunca pegam o mesmo cartão.
+
+Um cartão também pode ter prazo, próximo passo, quem ele espera, responsável e etiquetas. Eles só aparecem quando preenchidos.
+
+O botão com os controles, no topo, abre **Configurar o espaço**: o que um cartão para agente precisa dizer, e quais cartões só você resolve. O mesmo pelo terminal:
+
+```sh
+boardlings space set main --ask context --ask deliver --ask "Orçamento: Até 200"
+boardlings space set main --owner Ana --person-tag precisa-ana
+```
+
+Com o segundo, um cartão com a etiqueta `precisa-ana` e Ana como responsável vai para **Com você** e fica fora da fila.
+
 ## Mais de um espaço
 
 Separe casa e trabalho: cada espaço é um painel próprio, com cartões, agentes e arquivo próprios.

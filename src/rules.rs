@@ -102,20 +102,14 @@ impl Rules {
         if c.read_only {
             return c;
         }
-        // An earlier version moves a card without knowing about the name.
-        if c.column != Column::Waiting {
-            c.more.waiting_for = None;
-        }
         if matches!(c.column, Column::You | Column::Next) {
             c.missing = self.missing(&c);
         }
-        if c.column == Column::Next {
-            if self.only_you(&c) && !said {
-                c.column = Column::You;
-                c.why = Some(Why::OnlyYou);
-            } else if !c.missing.is_empty() {
-                c.column = Column::You;
-            }
+        if matches!(c.column, Column::You | Column::Next) && self.only_you(&c) && !said {
+            c.why = Some(Why::OnlyYou);
+        }
+        if c.why.is_some() || !c.missing.is_empty() {
+            c.column = Column::You;
         }
         c
     }

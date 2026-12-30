@@ -346,7 +346,7 @@ async fn the_fields_of_a_card_survive_the_previous_version() {
     // Here, the cards of before are the same, to the letter.
     let r = start(&t.0, &[]);
     assert_eq!([cards(&r, "main").await, cards(&r, "studio").await], before);
-    ask(&r, "PATCH", "/api/rules", json!({ "owner": "Ana", "personTag": "needs-ana", "asks": ["deliver", "Budget"] })).await;
+    ask(&r, "PATCH", "/api/rules", json!({ "owner": "Ana", "personTag": "needs-ana", "asks": ["deliver", { "name": "Budget" }] })).await;
     let all = json!({ "due": "2027-03-04", "nextStep": "Ask the printer", "assignee": "Rui", "tags": ["paper"], "brief": { "deliver": "A sign", "budget": "200" } });
     let full = |title: &str, more: serde_json::Value| {
         let mut c = all.clone();
