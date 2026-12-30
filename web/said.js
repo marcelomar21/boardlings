@@ -1,5 +1,5 @@
 // What the server writes by itself, in the language of the page. What a person or an agent wrote stays as it came.
-import { t, example } from "/strings.js";
+import { t, example } from "./strings.js";
 
 export function localAgent(agent) {
   const { id, kind, said } = agent;

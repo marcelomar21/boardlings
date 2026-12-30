@@ -38,7 +38,7 @@ function reader(lang) {
 }
 /** Everything a person sees or hears: text, labels, hints, options and the title of the tab. */
 const everything = () => {
-  const found = [document.title], add = (x) => { const text = (x || "").replace(/\s+/g, " ").trim(); if (text) found.push(text); };
+  const found = [document.title], add = (x) => { const text = (x || "").replace(/\s+/g, " ").replace(/^, /, "").trim(); if (text) found.push(text); };
   const there = (el) => el.getClientRects().length || el.closest("select, #say");
   for (const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); walk.nextNode();) if (there(walk.currentNode.parentElement)) add(walk.currentNode.data);
   for (const el of document.querySelectorAll("body *")) if (there(el) && !el.closest('[aria-hidden="true"]')) for (const name of ["aria-label", "title", "placeholder", "alt", "aria-description"]) add(el.getAttribute(name));
@@ -71,6 +71,8 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
     await p.click("#drawer .push");
     await check(p, "before deleting");
     await p.key("Escape");
+    await p.rest();
+    await b.ask("PATCH", "/api/cards/demo-7", { column: "waiting" });
     await p.until("a card that moved", () => document.getElementById("say").textContent);
     await check(p, "what a screen reader hears");
     await p.type("#search", "nobody has this");
@@ -195,7 +197,7 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
     await p.has("#bar", say.spaceBroken.replace("{name}", "Studio"));
     await check(p, "a space that did not open");
     await p.click('.space-pick[data-space="studio"]');
-    b.command(["space", "delete", "studio"], "studio\n");
+    assert.ok(b.command(["space", "delete", "studio"], "studio\n").includes("Deleted the space Studio."));
     await p.has(".toast", say.spaceGone);
     await check(p, "a space that was deleted");
   });

@@ -2,7 +2,7 @@
 //   load()                              every space, in one answer
 //   listen({ change, reload, status })  live events, with reconnection
 //   ask(method, path, body)             reads and writes; rejects with a RequestError
-import { localAgent, localCard } from "/said.js";
+import { localAgent, localCard } from "./said.js";
 
 export class RequestError extends Error {
   constructor(status, code, message) { super(message || code || "Request failed"); this.status = status; this.code = code || null; }
