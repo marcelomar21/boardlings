@@ -1,6 +1,7 @@
 //! The doors: page, API, live events, T3 Code sign-in and MCP. Every request passes `guard` first.
 use crate::access::{Access, Row, MAIN, SESSION_DAYS};
 use crate::mcp;
+use crate::said::Notice;
 use crate::spaces::{no_space, Space, Spaces};
 use crate::store::{Actor, Fail, News, Res, Source};
 use crate::t3::T3;
@@ -35,7 +36,7 @@ const ENTRY: usize = 1024;
 const ENTRY_WAIT: Duration = Duration::from_secs(4);
 const WRONG_KEYS_A_MINUTE: usize = 10;
 /// Open without the access key, compared byte by byte: a path that only looks like one of these stays closed.
-const OPEN: [&str; 8] = ["/enter", "/enter.js", "/enter.css", "/base.css", "/strings.js", "/theme.js", "/favicon.svg", "/health"];
+const OPEN: [&str; 9] = ["/enter", "/enter.js", "/enter.css", "/back.js", "/base.css", "/strings.js", "/theme.js", "/favicon.svg", "/health"];
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 /// Used until `web/enter.html` exists. A plain form, so it works without a script.
 const ENTER: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Boardlings</title><link rel=\"stylesheet\" href=\"/base.css\"><link rel=\"stylesheet\" href=\"/enter.css\"><main><h1>Boardlings</h1><form method=\"post\" action=\"/enter\"><label>Access key <input name=\"key\" type=\"password\" autocomplete=\"current-password\" required autofocus></label> <button>Enter</button></form></main></html>";
@@ -363,13 +364,14 @@ async fn t3_disconnect(State(a): S) -> Res<Json<Value>> {
 async fn t3_callback(State(a): S, Query(q): Q) -> Response {
     // On its own task: closing the tab must not leave a token behind that nobody kept or gave back.
     let done = tokio::spawn(async move { a.t3.callback(&q).await }).await;
-    let (status, title, text) = match done {
-        Ok(Ok(())) => (StatusCode::OK, "Connected", "T3 Code is connected. You can close this tab and go back to the board.".to_string()),
-        Ok(Err(m)) => (StatusCode::BAD_REQUEST, "Not connected", m),
-        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "Not connected", "Something went wrong. Start again from the board.".into()),
+    let (status, title, key, notice) = match done {
+        Ok(Ok(())) => (StatusCode::OK, "Connected", "t3On", Notice::Done),
+        Ok(Err(n)) => (StatusCode::BAD_REQUEST, "Not connected", "t3Off", n),
+        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "Not connected", "t3Off", Notice::Failed),
     };
-    let text = text.replace('&', "&amp;").replace('<', "&lt;");
-    let page = format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{title} · Boardlings</title><link rel=\"stylesheet\" href=\"/base.css\"><link rel=\"stylesheet\" href=\"/enter.css\"><main><h1>{title}</h1><p>{text}</p></main></html>");
+    // `back.js` puts it in the language of the browser.
+    let (code, text) = (notice.code(), notice.sentence().replace('&', "&amp;").replace('<', "&lt;"));
+    let page = format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{title} · Boardlings</title><link rel=\"stylesheet\" href=\"/base.css\"><link rel=\"stylesheet\" href=\"/enter.css\"><script type=\"module\" src=\"/back.js\" blocking=\"render\"></script><main><h1 data-t=\"{key}\">{title}</h1><p data-t=\"t3_{code}\">{text}</p></main></html>");
     (status, [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], page).into_response()
 }
 fn no_key() -> Fail {

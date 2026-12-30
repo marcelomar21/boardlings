@@ -80,6 +80,7 @@ pub fn start(store: &Store) -> Res<()> {
     let cards = CARDS.iter().enumerate().map(|(n, (id, title, note, column))| {
         let mut c = Card::new(id.to_string(), Source::Demo, title.to_string(), *column);
         c.note = note.to_string();
+        c.example = vec!["title".into(), "note".into()];
         c.project = Some(project(id).into());
         if n >= 2 {
             let state = if *column == Column::Done { "merged" } else { "open" };
