@@ -8,6 +8,7 @@ pub mod http;
 pub mod mcp;
 pub mod net;
 pub mod paths;
+pub mod rules;
 pub mod said;
 pub mod shell;
 pub mod spaces;

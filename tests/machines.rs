@@ -547,3 +547,152 @@ async fn no_nickname_of_an_account_comes_from_another_machine() {
     assert_eq!(stored(), [0, 0]);
     life.end().await;
 }
+
+/// The name of the machine is nowhere else on this card: not in its title, nor in its project.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_finds_a_card_by_its_machine() {
+    let f = three().await;
+    f.far("m-cellar", "Cellar", far(vec![thread("a", "running", json!({ "title": "damp chat", "projectId": "p2" }))], &[("p2", "wall-paint")]));
+    let b = connected(&f).await;
+    until(&b, "four cards", |b| b["cards"].as_array().unwrap().len() == 4 && card(b, "damp chat")["project"] == "wall-paint").await;
+    let key = b.app.access.new_key("builder", true, "main").unwrap();
+    let read = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "board_read", "arguments": { "search": "CELLAR" } } });
+    let found = b.with_key(&key, "POST", "/mcp", read).await.json()["result"]["structuredContent"].clone();
+    let cards = found["cards"].as_array().unwrap();
+    assert!(cards.len() == 1 && cards[0]["title"] == "damp chat", "{found}");
+}
+/// Each space has its own conversations at rest and its own archive. Its key hears nothing of those of the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_rests_and_what_was_put_away_stay_in_their_space() {
+    let f = three().await;
+    let ended = |title: &str| thread("z", "completed", json!({ "title": title, "projectId": "p2" }));
+    f.set(|f| f.threads.push(ended("near rest")));
+    f.at("m-attic", |m| m.threads.push(ended("attic rest")));
+    let b = connected(&f).await;
+    studio(&b);
+    until(&b, "names", |b| ["near rest", "attic rest"].iter().all(|t| !card(b, t)["project"].is_null())).await;
+    send(&b, Some("Attic"), "attic-lamp", "studio").await;
+    for (space, word) in [("main", "near"), ("studio", "attic")] {
+        let at = |path: &str| format!("{path}?space={space}");
+        assert_eq!(b.send("PATCH", &at("/api/rules"), json!({ "proof": true })).await.status, 200);
+        let c = b.send("POST", &at("/api/cards"), json!({ "title": format!("{word} work"), "column": "done", "proof": format!("{word} proof") })).await.json();
+        let path = format!("/api/cards/{}", c["id"].as_str().unwrap());
+        assert!(b.send("POST", &at(&format!("{path}/comments")), json!({ "text": format!("{word} comment") })).await.status < 300);
+        assert_eq!(b.send("POST", &at("/api/archive"), json!({})).await.json()["archived"], 1, "not what is at rest");
+    }
+    let s = until(&b, "both at rest", |b| ["near rest", "attic rest"].iter().all(|t| card(b, t)["resting"] == true)).await;
+    assert_eq!((card(&s, "near rest")["space"].as_str(), card(&s, "attic rest")["space"].as_str()), (Some("main"), Some("studio")));
+    for (space, own, other) in [("main", "near", "attic"), ("studio", "attic", "near")] {
+        let key = b.app.access.new_key(&format!("{space}-builder"), true, space).unwrap();
+        let tool = async |name: &str, args: Value| {
+            let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
+            b.with_key(&key, "POST", "/mcp", call).await.json()["result"].clone()
+        };
+        let mut heard = String::new();
+        for path in ["/api/board", "/api/archive", "/api/queue"] {
+            heard += &b.with_key(&key, "GET", path, json!({})).await.body;
+        }
+        for (name, args) in [("board_read", json!({ "column": "done" })), ("board_read", json!({})), ("archive_read", json!({}))] {
+            heard += &tool(name, args).await.to_string();
+        }
+        for word in ["rest", "work", "proof"] {
+            assert!(heard.contains(&format!("{own} {word}")) && !heard.contains(&format!("{other} {word}")), "{space}, {word}: {heard}");
+        }
+        assert_eq!(tool("archive_read", json!({ "search": other })).await["structuredContent"], json!({ "total": 0, "cards": [] }));
+        // One of the other space is answered as one that never was.
+        let far = b.get(&format!("/api/archive?space={}", if space == "main" { "studio" } else { "main" })).await.json()["cards"][0]["id"].clone();
+        for id in [&card(&s, &format!("{other} rest"))["id"], &far] {
+            assert_eq!(tool("card_read", json!({ "id": id })).await, tool("card_read", json!({ "id": "nobody" })).await);
+            let path = |id: &str| format!("/api/cards/{id}/comments");
+            let (a, b) = (b.with_key(&key, "GET", &path(id.as_str().unwrap()), json!({})).await, b.with_key(&key, "GET", &path("nobody"), json!({})).await);
+            assert_eq!((a.status, a.body), (404, b.body));
+        }
+    }
+}
+/// A conversation is only for reading, whichever machine it comes from: also with the rules of the space on, once it is done, and while
+/// its machine does not answer. The person, a key and a tool all hear the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_of_another_machine_follows_the_rules_of_one_of_this() {
+    let f = three().await;
+    let done = |title: &str| thread("z", "completed", json!({ "title": title, "projectId": "p2" }));
+    f.set(|f| f.threads.push(done("near end")));
+    f.at("m-attic", |m| m.threads.push(done("attic end")));
+    let b = connected(&f).await;
+    let key = b.app.access.new_key("builder", true, "main").unwrap();
+    let rules = json!({ "owner": "Ana", "personTag": "needs-ana", "asks": ["deliver"], "proof": true });
+    assert_eq!(b.send("PATCH", "/api/rules", rules).await.status, 200);
+    let all_there = |b: &Value| b["cards"].as_array().unwrap().len() == 5 && !card(b, "attic end")["project"].is_null() && !card(b, "near end")["project"].is_null();
+    until(&b, "five cards", all_there).await;
+    let tool = async |name: &str, args: Value| {
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
+        b.with_key(&key, "POST", "/mcp", call).await.json()["result"].clone()
+    };
+    let said = |s: &Value| {
+        let of = |title: &str| ["id", "column", "resting", "title", "version", "why", "missing", "for", "proof", "comments"].map(|k| card(s, title)[k].clone());
+        ["near chat", "attic chat", "near end", "attic end"].map(of)
+    };
+    for lost in [false, true] {
+        if lost {
+            f.at("m-attic", |m| m.down = true);
+            until(&b, "lost", |b| card(b, "attic chat")["lostSince"].is_string() && card(b, "attic end")["lostSince"].is_string()).await;
+        }
+        let before = all(&b).await;
+        for title in ["near chat", "attic chat", "near end", "attic end"] {
+            let c = card(&before, title);
+            assert_eq!(c["resting"] == true, title.ends_with("end"), "what ended is only at rest: {c}");
+            let path = format!("/api/cards/{}", c["id"].as_str().unwrap());
+            let at = format!("{title}, lost {lost}");
+            assert!(["why", "missing", "for", "proof", "comments"].iter().all(|k| c.get(*k).is_none()), "{at}: {c}");
+            let changes = [
+                json!({ "title": "x" }),
+                json!({ "column": "next" }),
+                json!({ "column": "done", "proof": "Seen" }),
+                json!({ "column": "done" }),
+                json!({ "tags": ["needs-ana"], "assignee": "Ana" }),
+                json!({ "for": "agent", "brief": { "deliver": "x" } }),
+            ];
+            let mut asks: Vec<(&str, String, Value)> = changes.iter().map(|c| ("PATCH", path.clone(), c.clone())).collect();
+            asks.push(("DELETE", path.clone(), json!({})));
+            asks.push(("POST", format!("{path}/comments"), json!({ "text": "x" })));
+            for (method, path, body) in &asks {
+                for r in [b.send(method, path, body.clone()).await, b.with_key(&key, method, path, body.clone()).await] {
+                    assert_eq!((r.status, r.json()["error"].as_str()), (409, Some("read_only")), "{at}: {method} {body}: {}", r.body);
+                }
+            }
+            for (who, status, code) in [(None, 409, "read_only"), (Some(&key), 403, "person_only")] {
+                let path = format!("{path}/archive");
+                let r = match who {
+                    None => b.send("POST", &path, json!({})).await,
+                    Some(key) => b.with_key(key, "POST", &path, json!({})).await,
+                };
+                assert_eq!((r.status, r.json()["error"].as_str()), (status, Some(code)), "{at}");
+            }
+            let read = tool("card_read", json!({ "id": c["id"] })).await["structuredContent"].clone();
+            assert_eq!((&read["comments"], &read["history"]), (&json!([]), &json!([])), "{at}: it stopping is no change of the card");
+            for (method, path, body) in [("POST", format!("{path}/work"), json!({ "step": "x" })), ("DELETE", format!("{path}/work"), json!({})), ("POST", "/api/queue/take".into(), json!({ "id": c["id"] }))] {
+                let r = b.with_key(&key, method, &path, body).await;
+                assert_eq!((r.status, r.json()["error"].as_str()), (409, Some("read_only")), "{at}: {method} {path}: {}", r.body);
+            }
+            for (name, more) in [
+                ("work_start", json!({ "step": "x" })),
+                ("work_stop", json!({})),
+                ("card_done", json!({ "proof": "Seen" })),
+                ("card_done", json!({})),
+                ("card_update", json!({ "tags": ["needs-ana"], "assignee": "Ana" })),
+                ("comment_add", json!({ "text": "x" })),
+                ("queue_take", json!({})),
+            ] {
+                let mut args = more.clone();
+                args["id"] = c["id"].clone();
+                let r = tool(name, args).await;
+                assert!(r["isError"] == true && r["content"][0]["text"].as_str().unwrap().ends_with("(read_only)"), "{at}: {name} {more}: {r}");
+            }
+        }
+        // Not in the queue, and not in what goes away with "all that is done".
+        assert_eq!(b.with_key(&key, "GET", "/api/queue", json!({})).await.json()["cards"], json!([]));
+        assert!(tool("queue_take", json!({})).await["structuredContent"]["card"].is_null());
+        assert_eq!(b.send("POST", "/api/archive", json!({})).await.status, 200);
+        assert_eq!(b.get("/api/archive").await.json()["total"], 0);
+        assert_eq!(said(&all(&b).await), said(&before), "lost {lost}");
+    }
+}

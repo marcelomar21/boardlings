@@ -1,6 +1,6 @@
 // What is on the screen: state, columns, cards, agents and notices. It reads the state and draws; app.js changes it.
-import { h, icon, byId, plain, reconcile, redraw, safeUrl, externalLink } from "/util.js";
-import { t, ago, when } from "/strings.js";
+import { h, icon, byId, plain, reconcile, redraw, isLink, linkIn, safeUrl, externalLink } from "/util.js";
+import { t, ago, when, day, list as listed } from "/strings.js";
 import { kindFor, create, wordmark } from "/characters.js";
 import { seat, mark, clearMark } from "/choreography.js";
 import { machineOf, lostText, counts } from "/machines.js";
@@ -16,13 +16,17 @@ export const columnName = (id) => { if (id === "resting") return t("resting"); c
 
 export const S = {
   cards: new Map(), agents: new Map(), t3: { state: "not_found", origin: null, since: null, threads: 0, message: null },
+  rules: {}, // what each space asks of its cards
   spaces: [], space: null, // the space on the screen; null shows them all
   locked: false, loaded: false, line: "starting", skew: 0,
   search: "", agent: null, view: "you", more: {},
+  away: new Set(), // cards that went to the archive while this page was open
+  stored: 0, // goes up when the archive may have changed
   acting: new Set(), // cards in the middle of a gesture: their piece and stamp wait for it to end
 };
 const PAGE = 40, FEW = 10; // FEW: of what is done, until the person asks for all
 const now = () => Date.now() + S.skew;
+const today = () => { const d = new Date(now()); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, "0")).join("-"); };
 const small = matchMedia("(max-width: 999px)");
 export const isPhone = () => small.matches;
 const AGENT_STATE = { working: "stateWorking", waiting: "stateWaiting", idle: "stateIdle", away: "stateAway" };
@@ -41,6 +45,14 @@ export const spaceName = (id) => S.spaces.find((x) => x.id === id)?.name || t("s
 /** The only space on the screen. Null when they are all there. */
 export const current = () => (many() ? S.space : S.spaces[0]?.id ?? null);
 export const here = (x) => !many() || S.space === null || x.space === S.space;
+/** What the space asks of a card for an agent, in the language of the page unless somebody wrote it. */
+const ASKS = { context: ["askContext", "askContextLike"], deliver: ["askDeliver", "askDeliverLike"], check: ["askCheck", "askCheckLike"] };
+export const KNOWN = Object.keys(ASKS);
+export const askNamed = (ask) => (ask.own || !ASKS[ask.id] ? ask : { ...ask, name: t(ASKS[ask.id][0]), example: t(ASKS[ask.id][1]) });
+export const asksOf = (space) => (S.rules[space]?.asks || []).map(askNamed);
+/** The name of a question, even when the space does not ask it any more. */
+export const askName = (id, space) => (asksOf(space).find((x) => x.id === id) || askNamed({ id, name: id.replace(/-/g, " ") })).name;
+export const missingNames = (card) => listed((card.missing || []).map((id) => askName(id, card.space)));
 const demo = () => { const id = current(); return S.spaces.some((x) => x.demo && (id === null || x.id === id)); };
 
 // ---------- what matches ----------
@@ -52,7 +64,7 @@ function matches(card) {
 export function says(card, search) {
   const words = plain(search).split(/\s+/).filter(Boolean);
   if (!words.length) return true;
-  const a = card.agent || {}, text = plain([card.title, card.note, card.project, a.name, a.model, a.modelName, a.step, machineOf(card)].join(" "));
+  const a = card.agent || {}, text = plain([card.title, card.note, card.project, a.name, a.model, a.modelName, a.step, machineOf(card), card.nextStep, card.waitingFor, card.assignee, card.proof, ...(card.tags || []), ...Object.values(card.brief || {})].join(" "));
   return words.every((word) => text.includes(word));
 }
 const time = (iso) => Date.parse(iso) || 0;
@@ -74,6 +86,27 @@ export function pullLabel(pull) {
 export const stepOf = (card) => (card.agent && card.source !== "t3" ? card.agent.step : null);
 export const linkName = (card) => t(card.source === "t3" ? "openConversation" : "openLink");
 
+/** The date in words. Once it has passed the words change too, not only the look. */
+export function dueOf(card) {
+  if (!card.due) return null;
+  const late = card.column !== "done" && card.due < today();
+  return { late, text: late ? t("overdue", { day: day(card.due) }) : card.due === today() && card.column !== "done" ? t("dueToday") : t("dueOn", { day: day(card.due) }) };
+}
+/** Whom a waiting card waits for. Where nobody set up the space, a missing name is not pointed out. */
+export function waitOf(card) {
+  if (card.column !== "waiting" || card.readOnly) return null;
+  if (card.waitingFor) return { text: t("waitingFor", { name: card.waitingFor }) };
+  return S.rules[card.space]?.owner && !card.reason ? { text: t("waitingWho"), unknown: true } : null;
+}
+/** Why the card is where it is, when a rule of the space put it there. */
+export function whyLines(card) {
+  const lines = [];
+  if (card.why === "only_you") lines.push(h("p", { class: "reason", data: { reason: "only-you" } }, icon("person"), h("span", { text: t("onlyYou") })));
+  if (card.missing) lines.push(h("p", { class: "reason", data: { reason: "draft" } }, icon("draft"), h("span", { text: t("draftNeeds", { what: missingNames(card) }) })));
+  const wait = waitOf(card);
+  if (wait) lines.push(h("p", { class: "reason", data: { reason: wait.unknown ? "unknown" : "waiting" } }, icon("waiting"), h("span", { text: wait.text })));
+  return lines;
+}
 function fillCard(node, card) {
   const agent = card.agent, reason = !card.lostSince && reasonName(card.reason), machine = machineOf(card);
   const top = h("div", { class: "card-top" },
@@ -85,8 +118,19 @@ function fillCard(node, card) {
   const parts = [top, h("h3", {}, open)];
   if (card.lostSince) parts.push(h("p", { class: "reason", data: { reason: "lost" } }, icon("plug"), h("span", { text: lostText(card) })));
   if (reason && card.column !== "done") parts.push(h("p", { class: "reason", data: { reason: card.reason } }, icon(REASON_ICON[card.reason]), h("span", { text: reason })));
-  const step = stepOf(card);
+  parts.push(...whyLines(card));
+  const step = stepOf(card), due = dueOf(card);
   if (step && card.column !== "done") parts.push(h("p", { class: "step", text: step }));
+  if (card.nextStep && card.column !== "done") parts.push(h("p", { class: "step", text: t("nextIs", { step: card.nextStep }) }));
+  const small = [
+    card.for === "agent" && card.column === "next" && h("li", {}, icon("working"), h("span", { text: t("forAgents") })),
+    due && h("li", { class: "due", data: { late: String(due.late) } }, icon(due.late ? "failed" : "day"), h("span", { text: due.text })),
+    card.assignee && h("li", { title: t("inCharge", { name: card.assignee }) }, icon("person"), h("span", { class: "sr", text: t("inCharge", { name: card.assignee }) }), h("span", { "aria-hidden": "true", text: card.assignee })),
+    ...(card.tags || []).map((tag) => h("li", { class: "tagged", title: t("tagged", { tag }) }, h("span", { text: tag }))),
+    card.comments && h("li", { class: "talked" }, icon("comment"), h("span", { "aria-hidden": "true", text: card.comments }), h("span", { class: "sr", text: t("commentCount", { n: card.comments }) })),
+  ].filter(Boolean);
+  if (card.proof && !isLink(card.proof)) parts.push(h("p", { class: "step", text: t("proofIs", { proof: card.proof }) }));
+  if (small.length) parts.push(h("ul", { class: "card-more" }, ...small));
   const foot = [];
   for (const pull of (card.pulls || []).slice(0, 3)) {
     const link = externalLink(pull.url, { class: "chip", data: { pull: pull.state || "unknown" }, "aria-label": `${t("pull")} ${pullLabel(pull)}, ${t("newTab")}` }, icon("pull"), h("span", { text: pullLabel(pull) }));
@@ -94,6 +138,8 @@ function fillCard(node, card) {
   }
   const link = externalLink(card.link, { class: "chip", "aria-label": `${linkName(card)}: ${card.title}, ${t("newTab")}` }, icon("out"), h("span", { text: t(card.source === "t3" ? "conversation" : "link") }));
   if (link) foot.push(link);
+  const proof = externalLink(linkIn(card.proof), { class: "chip", "aria-label": `${t("openProof")}: ${card.title}, ${t("newTab")}` }, icon("done"), h("span", { text: t("fieldProof") }));
+  if (proof) foot.push(proof);
   const finish = !card.readOnly && h("button", {
     type: "button", class: card.column === "done" ? "chip act" : "stamp", data: { part: "done" }, "aria-label": `${t(card.column === "done" ? "reopen" : "complete")}: ${card.title}`, title: t(card.column === "done" ? "reopen" : "complete"),
     on: { click: () => act.toggleDone(card.id) },
@@ -131,7 +177,7 @@ function cardNode(card) {
     const stamp = r.el.dataset.blOutcome;
     if (card.column === "done") { if (stamp !== "done") mark(r.el, "done"); } else if (stamp === "done") clearMark(r.el);
   }
-  const sig = JSON.stringify([card, many() && S.space === null && spaceName(card.space), machineOf(card)]);
+  const sig = JSON.stringify([card, many() && S.space === null && spaceName(card.space), machineOf(card), dueOf(card), card.missing && missingNames(card), waitOf(card)]);
   if (sig !== r.sig) { r.sig = sig; fillCard(r.body, card); }
   r.el.dataset.column = card.column;
   r.el.classList.toggle("movable", !card.readOnly);
@@ -159,6 +205,7 @@ function columnNode(column) {
   const more = h("button", { type: "button", class: "button more", hidden: true, on: { click: () => { S.more[column.id] = column.id === "done" ? Infinity : (S.more[column.id] || PAGE) + PAGE; render(); } } });
   const el = h("section", { class: "column", id: "column-" + column.id, data: { column: column.id }, "aria-labelledby": "head-" + column.id },
     h("h2", { id: "head-" + column.id }, icon(column.id), h("span", { text: t(column.name) }), count),
+    column.id === "done" && h("button", { type: "button", class: "plain stored-open", "aria-haspopup": "dialog", on: { click: () => act.archived() } }, icon("archive"), h("span", { text: t("archive") })),
     list, empty, more);
   const tabCount = h("span", { class: "tab-count" });
   const tab = h("button", { type: "button", class: "tab", data: { view: column.id }, on: { click: () => show(column.id) } }, icon(column.id), h("span", { text: t(column.name) }), tabCount);
@@ -325,6 +372,22 @@ function renderResting() {
   line.hidden = !found;
   once("resting-found", found, () => redraw(line, ...(found ? [h("span", { role: "status", text: t("restingFound", { n: found }) }), h("button", { type: "button", class: "button", text: t("restingSee"), on: { click: () => act.resting(S.agent ? S.cards.get(S.agent).title : S.search) } })] : [])));
 }
+/** What a search finds in the archive, which only the server has: it is asked once the typing stops. No card in there has an agent. */
+const sought = { key: "", found: [], wait: null };
+function renderStored() {
+  const words = S.agent ? "" : S.search.trim(), places = S.spaces.filter((x) => here({ space: x.id })).map((x) => x.id), key = words && JSON.stringify([words, places, S.stored]), el = byId("archive-found");
+  if (sought.key !== key) {
+    Object.assign(sought, { key, found: [] });
+    clearTimeout(sought.wait);
+    if (key) sought.wait = setTimeout(async () => {
+      const found = await Promise.all(places.map(async (space) => ({ space, n: await act.read(space, words, 0).then((page) => page.total, () => 0) })));
+      if (sought.key === key) { sought.found = found.filter((x) => x.n); renderStored(); }
+    }, 200);
+  }
+  el.hidden = !sought.found.length;
+  once("archive-found", JSON.stringify([key, sought.found]), () => redraw(el, ...sought.found.map(({ space, n }) => h("div", { class: "filter" },
+    h("span", { role: "status", text: [places.length > 1 && spaceName(space), t("archiveHas", { n })].filter(Boolean).join(" · ") }), h("button", { type: "button", class: "button", text: t("restingSee"), on: { click: () => act.archived(words, space) } })))));
+}
 
 // ---------- all of it ----------
 export function render() {
@@ -332,7 +395,7 @@ export function render() {
   const active = document.activeElement, card = active && active.closest(".card"), id = card && card.dataset.id, part = id && active.dataset.part;
   const before = new Map();
   if (S.glide) for (const [key, r] of nodes.cards) { const rect = seen(r.el); if (rect) before.set(key, [rect, r.el.parentNode]); }
-  renderFilter(); renderTop(); renderBar(); renderAgents(); renderResting(); renderColumns();
+  renderFilter(); renderTop(); renderBar(); renderAgents(); renderResting(); renderStored(); renderColumns();
   // Neighbours make room. Only for cards that stayed in their column; the one that moved is carried by the choreography.
   for (const [key, [rect, parent]] of before) {
     const el = cardEl(key);
@@ -347,7 +410,11 @@ export function render() {
   }
 }
 /** The clock moves on; only the "2 min ago" texts change. */
-export function tick() { for (const r of nodes.cards.values()) { const stamp = r.el.querySelector("time"); if (stamp) stamp.textContent = ago(stamp.dateTime, now()); } }
+let drawnDay = null;
+export function tick() {
+  if (drawnDay !== today()) { drawnDay = today(); render(); } // a date may have passed
+  for (const r of nodes.cards.values()) { const stamp = r.el.querySelector("time"); if (stamp) stamp.textContent = ago(stamp.dateTime, now()); }
+}
 
 let saying = null;
 const queue = [];
@@ -389,6 +456,7 @@ export function mount(actions) {
   act = actions;
   byId("brand").replaceChildren(wordmark({ height: 27 }));
   byId("theme").append(icon("theme"));
+  byId("settings").append(icon("rules"));
   byId("new").append(icon("plus"), h("span", { text: t("newCard") }));
   byId("new").setAttribute("aria-label", t("newCard"));
   for (const column of COLUMNS) columnNode(column);

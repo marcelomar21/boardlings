@@ -25,6 +25,7 @@
     <input id="search" type="search" maxlength="80" autocomplete="off" spellcheck="false" data-t-label="search" data-t-hint="search">
   </div>
   <button type="button" class="button t3-button" id="t3-open" aria-haspopup="dialog"></button>
+  <button type="button" class="button square" id="settings" aria-haspopup="dialog" data-t-label="spaceSettings"></button>
   <button type="button" class="button square" id="theme" data-t-label="theme"></button>
   <button type="button" class="button strong" id="new" aria-haspopup="dialog"></button>
 </header>
@@ -42,6 +43,7 @@
   <main id="board" tabindex="-1" data-t-label="board">
     <p class="filter" id="filter" hidden></p>
     <div class="filter" id="resting-found" hidden></div>
+    <div id="archive-found" hidden></div>
     <div class="columns" id="columns"><p class="quiet" id="loading" data-t="loading">Opening the board…</p></div>
   </main>
 </div>

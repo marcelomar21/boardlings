@@ -35,6 +35,12 @@ const ICONS = {
   link: ["M6.6 9.4 9.4 6.6", "M7.4 4.6 9 3a2.8 2.8 0 0 1 4 4l-1.6 1.6", "M8.6 11.4 7 13a2.8 2.8 0 0 1-4-4l1.6-1.6"],
   pull: ["M4.5 5.6v4.8M4.5 5.6a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2ZM4.5 13.6a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2ZM11.5 13.6a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2Z", "M11.5 10.4V6.8a2 2 0 0 0-2-2H7.4M9 3 7.2 4.8 9 6.6"],
   plug: ["M5.4 2.4v3M10.6 2.4v3M3.8 5.4h8.4v2.2a4.2 4.2 0 0 1-8.4 0ZM8 11.8v2.4"],
+  day: ["M3 4h10v9.5H3Z", "M3 7.2h10M5.8 2.4v2.6M10.2 2.4v2.6"],
+  person: ["M8 2.6a2.6 2.6 0 1 1 0 5.2 2.6 2.6 0 0 1 0-5.2Z", "M3.2 13.6c.5-2.6 2.4-4 4.8-4s4.3 1.4 4.8 4"],
+  comment: ["M2.5 3.5h11v7.5H8.2L5 13.6V11H2.5Z", "M5.2 6.2h5.6M5.2 8.4h3.6"],
+  archive: ["M2.5 3.5h11v3h-11Z", "M3.5 6.5v6.5h9V6.5", "M6.6 9h2.8"],
+  draft: ["M3 13l.7-2.8 7-7 2.1 2.1-7 7Z", "M9.3 4.6l2.1 2.1"],
+  rules: ["M2.5 5h5.4M11.6 5h1.9M2.5 11h1.9M8.1 11h5.4", "M9.7 3.2a1.8 1.8 0 1 1 0 3.6 1.8 1.8 0 0 1 0-3.6ZM6.2 9.2a1.8 1.8 0 1 1 0 3.6 1.8 1.8 0 0 1 0-3.6Z"],
   retry: ["M13 8a5 5 0 1 1-1.6-3.7", "M13.2 2.4v3h-3"],
 };
 const SVG = "http://www.w3.org/2000/svg";
@@ -65,6 +71,14 @@ export function isLoopback(value) {
   const url = safeUrl(value);
   return !!url && /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/.test(new URL(url).hostname);
 }
+/** The whole text is one address. */
+export const isLink = (value) => typeof value === "string" && !/\s/.test(value.trim()) && !!safeUrl(value.trim());
+/** The first address in a text, or null. In a sentence, the punctuation around it is not part of it. */
+export function linkIn(value) {
+  if (isLink(value)) return safeUrl(value.trim());
+  for (const [, word] of String(value ?? "").matchAll(/(?:^|[\s([])(https?:\/\/\S+)/gi)) { const url = safeUrl(word.replace(/[.,;:!?)\]]+$/, "")); if (url) return url; }
+  return null;
+}
 /** A link that opens in a new tab, or null when the address is not acceptable. */
 export function externalLink(url, props, ...children) {
   const href = safeUrl(url);
@@ -75,6 +89,7 @@ export function externalLink(url, props, ...children) {
 export const memory = {
   get(key) { try { return localStorage.getItem("boardlings-" + key); } catch { return null; } },
   set(key, value) { try { localStorage.setItem("boardlings-" + key, value); } catch { /* see above */ } },
+  drop(key) { try { localStorage.removeItem("boardlings-" + key); } catch { /* see above */ } },
 };
 export const plain = (s) => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 export const byId = (id) => document.getElementById(id);

@@ -14,7 +14,7 @@ const heads = ["t3NotFound", "t3Found", "t3Connecting", "t3Connected", "t3Lost",
 // ---- What is allowed. Something stopped here by mistake goes in the narrowest of these. ----
 const FREE = new Set(["Boardlings", " · Boardlings", "http://localhost:3773", "t3 auth pairing create --scope orchestration:read"]); // a name, an address and a command: a person reads them, the same in every language
 const INSIDE = new Set(["Request failed", "Content-Type", "Head", "Text", "danger push"]); // nobody reads them: a word for the console, a header, the ends of keys and a class
-const NAMES = new Set(["boxSizing", "clipPath", "linearGradient", "userSpaceOnUse", "viewBox", "preserveAspectRatio", "gradientUnits", "gradientTransform", "textLength"]); // they look like keys, but belong to the browser
+const NAMES = new Set(["boxSizing", "clipPath", "linearGradient", "userSpaceOnUse", "viewBox", "preserveAspectRatio", "gradientUnits", "gradientTransform", "textLength", "nextStep", "personTag"]); // they look like keys, but belong to the browser or are fields of the API
 const CODE = /\b(class|rel|"aria-describedby"): ([^,]*[?:] )?$|\b(className|cssText|transform|style\.\w+) = ([^,;(]|\([^()]*\)|\((?![^()]*\)))*$|(matchMedia|querySelector|querySelectorAll|closest|matches|startsWith|Error|super|console\.\w+)\([^()]*$|\.(key|code) [!=]== $|headers: [^}]*$/; // the code before it says that it is not for the screen
 const COMPARED = /^(, "[^"]*")*\]\.includes\(/; // the code after it: a list to compare with
 
@@ -47,7 +47,7 @@ test("English and Portuguese have the same sentences, with the same blanks and t
   }
 });
 test("a sentence is the same in both languages only when it is on this list", () => {
-  const alike = ["demo", "link", "fieldLink", "pull", "t3Title"];
+  const alike = ["changeTo", "demo", "link", "fieldLink", "pull", "t3Title"];
   assert.deepEqual(Object.keys(en).filter((key) => JSON.stringify(en[key]) === JSON.stringify(pt[key])).sort(), alike.sort());
 });
 test("every sentence asked for exists, and none is left over", () => {
@@ -100,7 +100,7 @@ test("whatever the server says by itself has a sentence on the page", () => {
   assert.deepEqual([...said.matchAll(/^ {4}([A-Z]\w+)/gm)].map((m) => m[1]), ["Finished", "Silent"], "say it in web/said.js");
   // Refusals: a sentence of its own, or one of these, where the status says enough or the page never causes it.
   const own = [...files["said.js"].matchAll(/"(\d{3} \w+)": "/g)].map((m) => m[1]);
-  const status = ["400 bad_json", "400 not_json", "422 bad_field", "422 bad_column", "422 unknown_field", "422 no_step", "422 bad_name", "422 bad_arguments", "404 not_found", "409 name_taken", "409 main_space", "409 read_only", "409 stale", "409 done", "409 taken", "413 too_large", "429 too_many_tabs", "429 too_many_tries", "503 busy", "503 storage"];
+  const status = ["400 bad_json", "400 not_json", "422 bad_field", "422 bad_column", "422 unknown_field", "422 no_step", "422 bad_name", "422 bad_arguments", "422 bad_for", "422 bad_due", "422 bad_tag", "422 bad_wait", "422 too_many_asks", "422 no_ask_name", "404 not_found", "409 name_taken", "409 main_space", "409 read_only", "409 stale", "409 done", "409 taken", "409 on_a_card", "409 not_ready", "409 only_you", "409 draft", "409 for_stays", "409 for_person", "409 not_done", "409 example_card", "422 bad_proof", "413 too_large", "429 too_many_tabs", "429 too_many_tries", "503 busy", "503 storage"];
   const sent = new Set(readdirSync(new URL("../src/", import.meta.url)).flatMap((f) => [...rust(f).matchAll(/\b(?:Fail|fail)\((\d{3}), "(\w+)"/g)].map((m) => m[1] + " " + m[2])).filter((x) => !/^40[13] /.test(x)));
   assert.deepEqual([...sent].filter((x) => !own.includes(x) && !status.includes(x)), [], "say it in web/said.js");
   assert.deepEqual([...own, ...status].filter((x) => !sent.has(x)), [], "the server does not send it any more");

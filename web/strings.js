@@ -61,6 +61,44 @@ const en = {
   mirror: "This card mirrors a conversation in T3 Code. To change it, open the conversation.",
   mirrorLost: "This card mirrors a conversation on a machine that stopped answering. It shows what was there the last time.",
   readOnly: "This card cannot be edited here.",
+  onlyYou: "Only you can settle this", waitingFor: "Waiting for {name}", waitingWho: "Say who it is waiting for", nextIs: "Next: {step}",
+  dueOn: "Due {day}", dueToday: "Due today", overdue: "Overdue: {day}", inCharge: "In charge: {name}", tagged: "Tag: {tag}",
+  draftNeeds: "Draft. Missing: {what}", forAgents: "For an agent",
+
+  whoFor: "Who is it for?", forMe: "For me", forMeHint: "A reminder, or something you do.", forAgent: "For an agent", forAgentHint: "Work that an agent picks up from the queue.",
+  missingMark: "missing", readyMark: "ready", exampleIs: "For example: {example}",
+  stillMissing: "Still missing: {what}. Save it as a draft now and finish later. No agent takes it until then.",
+  allThere: "It is complete. An agent can take it from Up next.",
+  addDraft: "Save as a draft", addQueue: "Add to the queue", addedDraft: "Draft saved. It is in Needs you until it is complete.", addedQueue: "Added to the queue.",
+  textKept: "Your text is kept. New card brings it back.", textBack: "This is what you were writing.", startOver: "Start over",
+  askContext: "Context", askContextLike: "Customers ask for the opening hours by phone. The page does not show them.",
+  askDeliver: "What to deliver", askDeliverLike: "A page with the opening hours, linked from the menu.",
+  askCheck: "How to check", askCheckLike: "Open the page on a phone: the hours of the seven days are there.",
+  fieldNextStep: "Next step", fieldWaitingFor: "Waiting for", fieldWaitingForHint: "The name of a person, or of what it waits for.",
+  fieldDue: "Due date", fieldAssignee: "In charge", fieldTags: "Tags", fieldTagsHint: "With a comma between them.",
+  more: "More", about: "About this card",
+
+  spaceSettings: "Space settings", settingsAsk: "What a card for an agent has to say",
+  settingsAskHint: "A card without all of it stays as a draft, and no agent takes it. This also holds for the cards already in the queue.",
+  askName: "Question {n}", askLike: "Example for question {n}", askAdd: "Add a question", askRemove: "Remove question {n}", askNeedsName: "Write the question, or remove it.",
+  settingsYou: "What only you can settle", settingsYouHint: "A card that nobody has started, with this tag and with you in charge, goes to Needs you. No agent takes it from the queue. Leave both empty to turn it off.",
+  fieldOwner: "Your name, as on the cards", fieldPersonTag: "Tag that asks for a person", settingsHalf: "Fill in both, or leave both empty.",
+  errRefused: "The questions of this space changed. Your text is still here: try again.", errSameAsk: "Two questions have the same name.", errTags: "A card has up to 10 tags, each of up to 30 characters.",
+
+  comments: "Comments", commentsNone: "No comments yet.", commentCount: { one: "{n} comment", other: "{n} comments" }, fieldComment: "Write a comment", commentAdd: "Comment", needComment: "Write the comment.",
+  commentRemove: "Delete the comment by {name}", commentRemoveAsk: "Delete this comment? It cannot be undone.", byYou: "You", byBoard: "The board", errComments: "A card has up to 500 comments.",
+  sayComment: "{name} commented on {title}",
+  history: "History", historyNone: "Nothing changed since the board started to keep a history.", whatCreated: "Created the card.", whatArchived: "Put it in the archive.", whatUnarchived: "Brought it back from the archive.",
+  changeFrom: "{field}: from {from} to {to}", changeTo: "{field}: {to}", changeGone: "{field}: removed. It was {from}",
+  fieldProof: "Proof", fieldProofHint: "A link, or a sentence that says how it was checked.", needProof: "This space asks for proof: a link, or a sentence that says how it was checked.",
+  finishCard: "Finish the card", finishedElsewhere: "Someone else already finished this card. Your text was not saved and is still here: copy it if you need it.", openProof: "Open the proof", proofIs: "Proof: {proof}",
+  settingsDone: "When a card is done", settingsProof: "Ask for proof", settingsProofHint: "A link, or a sentence that says how it was checked. You and the agents have to give it. Cards that are already done stay as they are.",
+  archive: "Archive", archiveIt: "Put in the archive", archivedNow: "It is in the archive.", archivedOn: "archived {when}", bringBack: "Bring back", broughtBack: "It is back in Done.",
+  archiveSearch: "Search the archive", archiveEmpty: "The archive is empty. A card that is done can be put here, out of the way.", archiveFound: { one: "{n} card in here", other: "{n} cards in here" }, archiveHas: { one: "{n} card found in the archive", other: "{n} cards found in the archive" },
+  archiveAll: "Archive everything done", archiveAllAsk: { one: "Put the {n} card that is done in the archive?", other: "Put the {n} cards that are done in the archive?" }, archivedMany: { one: "{n} card went to the archive.", other: "{n} cards went to the archive." }, notNow: "Not now",
+  saveFirst: "Save what you changed first.", awayElsewhere: "This card went to the archive. Bring it back to change it.", errArchiveFull: "The archive is full. Delete some of its cards first.",
+  sayArchived: "Archived: {title}", sayBrought: "Back from the archive: {title}",
+
   agent: "Agent", model: "Model", state: "State", created: "Created", updated: "Updated", finished: "Finished",
   saved: "Saved.", added: "Added.", removed: "Deleted.", completed: "Done: {title}", undo: "Undo",
 
@@ -110,7 +148,7 @@ const en = {
 
   errT3Connected: "T3 Code is already connected.", errT3Many: "Too many sign-ins are waiting. Finish one or wait ten minutes.",
   errT3Missing: "T3 Code was not found. Open it and look again.", errT3Refused: "T3 Code did not accept the connection request. Try again.",
-  errFull: "The board is full. Delete some cards first.", errTooLong: "Too long. A title has up to 200 characters, a note 4,000, a project 80 and a link 2,000.",
+  errFull: "The board is full. Archive or delete some cards first.", errTooLong: "Too long. A title has up to 200 characters, a note 4,000, a project 80 and a link 2,000.",
 
   // Notices about the T3 Code connection: "t3_" and the code in src/said.rs.
   t3_stranger: "Another user of this computer answers at the address of T3 Code. Boardlings sent nothing there.",
@@ -210,6 +248,44 @@ const pt = {
   mirror: "Este cartão espelha uma conversa do T3 Code. Para mudar, abra a conversa.",
   mirrorLost: "Este cartão espelha uma conversa de uma máquina que parou de responder. Ele mostra o que havia da última vez.",
   readOnly: "Este cartão não pode ser editado aqui.",
+  onlyYou: "Só você resolve", waitingFor: "Esperando {name}", waitingWho: "Falta dizer quem", nextIs: "Próximo: {step}",
+  dueOn: "Prazo {day}", dueToday: "Vence hoje", overdue: "Atrasado: {day}", inCharge: "Responsável: {name}", tagged: "Etiqueta: {tag}",
+  draftNeeds: "Rascunho. Falta: {what}", forAgents: "Para um agente",
+
+  whoFor: "Para quem é?", forMe: "Para mim", forMeHint: "Um lembrete, ou algo que você faz.", forAgent: "Para um agente", forAgentHint: "Trabalho que um agente pega na fila.",
+  missingMark: "falta", readyMark: "pronto", exampleIs: "Por exemplo: {example}",
+  stillMissing: "Ainda falta: {what}. Guarde como rascunho agora e termine depois. Nenhum agente pega antes disso.",
+  allThere: "Está completo. Um agente pode pegar em A seguir.",
+  addDraft: "Guardar rascunho", addQueue: "Pôr na fila", addedDraft: "Rascunho guardado. Ele fica em Com você até ficar completo.", addedQueue: "Está na fila.",
+  textKept: "Seu texto está guardado. Novo cartão traz de volta.", textBack: "Isto é o que você estava escrevendo.", startOver: "Começar de novo",
+  askContext: "Contexto", askContextLike: "Os clientes ligam para saber o horário. A página não mostra.",
+  askDeliver: "O que entregar", askDeliverLike: "Uma página com o horário de funcionamento, com link no menu.",
+  askCheck: "Como conferir", askCheckLike: "Abrir a página no celular: o horário dos sete dias está lá.",
+  fieldNextStep: "Próximo passo", fieldWaitingFor: "Esperando quem", fieldWaitingForHint: "O nome da pessoa, ou do que ele espera.",
+  fieldDue: "Prazo", fieldAssignee: "Responsável", fieldTags: "Etiquetas", fieldTagsHint: "Separadas por vírgula.",
+  more: "Mais", about: "Sobre este cartão",
+
+  spaceSettings: "Configurar o espaço", settingsAsk: "O que um cartão para agente precisa dizer",
+  settingsAskHint: "Sem tudo isso, o cartão fica como rascunho e nenhum agente pega. Vale também para os cartões que já estão na fila.",
+  askName: "Pergunta {n}", askLike: "Exemplo da pergunta {n}", askAdd: "Acrescentar pergunta", askRemove: "Tirar a pergunta {n}", askNeedsName: "Escreva a pergunta, ou tire-a.",
+  settingsYou: "O que só você resolve", settingsYouHint: "Um cartão que ninguém começou, com esta etiqueta e com você como responsável, vai para Com você. Nenhum agente o pega na fila. Deixe os dois vazios para desligar.",
+  fieldOwner: "Seu nome, como nos cartões", fieldPersonTag: "Etiqueta que pede uma pessoa", settingsHalf: "Preencha os dois, ou deixe os dois vazios.",
+  errRefused: "As perguntas deste espaço mudaram. Seu texto continua aqui: tente de novo.", errSameAsk: "Duas perguntas têm o mesmo nome.", errTags: "Um cartão tem até 10 etiquetas, cada uma com até 30 letras.",
+
+  comments: "Comentários", commentsNone: "Nenhum comentário ainda.", commentCount: { one: "{n} comentário", other: "{n} comentários" }, fieldComment: "Escrever um comentário", commentAdd: "Comentar", needComment: "Escreva o comentário.",
+  commentRemove: "Apagar o comentário de {name}", commentRemoveAsk: "Apagar este comentário? Não dá para desfazer.", byYou: "Você", byBoard: "O painel", errComments: "Um cartão tem até 500 comentários.",
+  sayComment: "{name} comentou em {title}",
+  history: "Histórico", historyNone: "Nada mudou desde que o painel passou a guardar o histórico.", whatCreated: "Criou o cartão.", whatArchived: "Guardou no arquivo.", whatUnarchived: "Trouxe de volta do arquivo.",
+  changeFrom: "{field}: de {from} para {to}", changeTo: "{field}: {to}", changeGone: "{field}: retirado. Era {from}",
+  fieldProof: "Prova", fieldProofHint: "Um link, ou uma frase que diga como foi conferido.", needProof: "Este espaço pede uma prova: um link, ou uma frase que diga como foi conferido.",
+  finishCard: "Concluir o cartão", finishedElsewhere: "Outra pessoa ou agente já concluiu este cartão. Seu texto não foi salvo e continua aqui: copie se precisar dele.", openProof: "Abrir a prova", proofIs: "Prova: {proof}",
+  settingsDone: "Quando um cartão fica pronto", settingsProof: "Pedir uma prova", settingsProofHint: "Um link, ou uma frase que diga como foi conferido. Você e os agentes precisam dar. Os cartões que já estão feitos ficam como estão.",
+  archive: "Arquivo", archiveIt: "Guardar no arquivo", archivedNow: "Está no arquivo.", archivedOn: "guardado em {when}", bringBack: "Trazer de volta", broughtBack: "Voltou para Feito.",
+  archiveSearch: "Buscar no arquivo", archiveEmpty: "O arquivo está vazio. Um cartão feito pode ser guardado aqui, fora do caminho.", archiveFound: { one: "{n} cartão aqui", other: "{n} cartões aqui" }, archiveHas: { one: "{n} cartão encontrado no arquivo", other: "{n} cartões encontrados no arquivo" },
+  archiveAll: "Guardar tudo que está feito", archiveAllAsk: { one: "Guardar no arquivo o {n} cartão que está feito?", other: "Guardar no arquivo os {n} cartões que estão feitos?" }, archivedMany: { one: "{n} cartão foi para o arquivo.", other: "{n} cartões foram para o arquivo." }, notNow: "Agora não",
+  saveFirst: "Salve antes o que você mudou.", awayElsewhere: "Este cartão foi para o arquivo. Traga-o de volta para mudar.", errArchiveFull: "O arquivo está cheio. Apague alguns cartões dele primeiro.",
+  sayArchived: "Guardado no arquivo: {title}", sayBrought: "De volta do arquivo: {title}",
+
   agent: "Agente", model: "Modelo", state: "Estado", created: "Criado", updated: "Atualizado", finished: "Concluído",
   saved: "Salvo.", added: "Criado.", removed: "Apagado.", completed: "Feito: {title}", undo: "Desfazer",
 
@@ -259,7 +335,7 @@ const pt = {
 
   errT3Connected: "O T3 Code já está conectado.", errT3Many: "Há aprovações demais esperando. Termine uma ou espere dez minutos.",
   errT3Missing: "O T3 Code não foi encontrado. Abra-o e procure de novo.", errT3Refused: "O T3 Code não aceitou o pedido de conexão. Tente de novo.",
-  errFull: "O painel está cheio. Apague alguns cartões primeiro.", errTooLong: "Longo demais. O título vai até 200 caracteres, a nota até 4.000, o projeto até 80 e o link até 2.000.",
+  errFull: "O painel está cheio. Guarde no arquivo ou apague alguns cartões primeiro.", errTooLong: "Longo demais. O título vai até 200 caracteres, a nota até 4.000, o projeto até 80 e o link até 2.000.",
 
   t3_stranger: "Outro usuário deste computador responde no endereço do T3 Code. O Boardlings não enviou nada para lá.",
   t3_unproven: "O Boardlings não conseguiu confirmar a tempo que o T3 Code roda com o seu usuário, por isso não enviou nada para lá. O T3 Code pode estar ocupado, ou outro usuário deste computador pode estar usando o endereço dele.",
@@ -320,6 +396,12 @@ export function translate(root = document) {
   for (const node of root.querySelectorAll("[data-t-hint]")) node.placeholder = t(node.dataset.tHint);
 }
 
+/** A day written as 2027-01-31, without a clock: it is the same day in every time zone. */
+export function day(iso) {
+  const [year, month, date] = String(iso).split("-").map(Number), then = new Date(year, month - 1, date), near = year === new Date().getFullYear();
+  return Number.isNaN(then.getTime()) ? "" : new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", ...(near ? {} : { year: "numeric" }) }).format(then);
+}
+export const list = (words) => new Intl.ListFormat(locale, { style: "long", type: "conjunction" }).format(words);
 const relative = new Intl.RelativeTimeFormat(locale, { numeric: "auto", style: "narrow" });
 const exact = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
 export function ago(iso, now) {

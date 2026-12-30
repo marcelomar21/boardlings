@@ -199,7 +199,7 @@ fn a_step_from_an_older_board_stays_with_its_agent() {
         let s = Store::open(Some(&f)).unwrap();
         let id = s.create(&Actor::You, &json!({ "title": "one" })).unwrap().id;
         s.work(&me, &id, &json!("Reading")).unwrap();
-        s.edit(&id, &json!({ "column": "done" })).unwrap();
+        s.edit(&Actor::You, &id, &json!({ "column": "done" })).unwrap();
         id
     };
     let c = rusqlite::Connection::open(&f).unwrap();
@@ -211,13 +211,13 @@ fn a_step_from_an_older_board_stays_with_its_agent() {
     }
     // What the board says is kept with the agent, and goes away with the next step.
     let s = Store::open(Some(&f)).unwrap();
-    s.edit(&id, &json!({ "column": "next" })).unwrap();
+    s.edit(&Actor::You, &id, &json!({ "column": "next" })).unwrap();
     s.work(&me, &id, &json!("Reading")).unwrap();
-    s.edit(&id, &json!({ "column": "done" })).unwrap();
+    s.edit(&Actor::You, &id, &json!({ "column": "done" })).unwrap();
     drop(s);
     let s = Store::open(Some(&f)).unwrap();
     assert_eq!(s.board().unwrap()["agents"][0]["said"], json!({ "code": "finished", "title": "one" }));
-    s.edit(&id, &json!({ "column": "next" })).unwrap();
+    s.edit(&Actor::You, &id, &json!({ "column": "next" })).unwrap();
     s.work(&me, &id, &json!("Finished: one")).unwrap();
     assert_eq!(s.board().unwrap()["agents"][0]["said"], Value::Null);
 }
@@ -237,7 +237,7 @@ async fn mcp_speaks_to_agents_only() {
     assert_eq!(b.with_key(&key, "POST", "/mcp", json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await.status, 202);
     let t = b.with_key(&key, "POST", "/mcp", list).await.json();
     let names: Vec<&str> = t["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["board_read", "card_add", "card_update", "card_done", "work_start", "work_stop"]);
+    assert_eq!(names, ["board_read", "card_add", "card_update", "card_done", "card_read", "comment_add", "archive_read", "work_start", "work_stop", "queue_read", "queue_take"]);
     let call = async |name: &str, args: Value| b.with_key(&key, "POST", "/mcp", json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": name, "arguments": args } })).await.json()["result"].clone();
     let c = call("card_add", json!({ "title": "Write docs", "project": "Guide" })).await["structuredContent"].clone();
     let id = c["id"].clone();
