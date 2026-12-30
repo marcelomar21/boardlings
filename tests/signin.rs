@@ -67,8 +67,22 @@ async fn a_token_that_is_not_good_lets_nobody_in() {
     let head = |k: &'static str, v: Value| -> Lie { Box::new(move |o| o.head = Box::new(move |h| h[k] = v.clone())) };
     let now = boardlings::util::now_s();
     let all: Vec<(&str, Lie, &str)> = vec![
-        ("signed by somebody else, under the name of the key", Box::new(|o| (o.signs, o.head) = (("RS256", 1), Box::new(|h| h["kid"] = json!("key-0")))), "refused"),
-        ("signed by somebody else, under no name", Box::new(|o| (o.signs, o.head) = (("RS256", 1), Box::new(|h| drop(h.as_object_mut().unwrap().remove("kid"))))), "refused"),
+        (
+            "signed by somebody else, under the name of the key",
+            Box::new(|o| {
+                o.signs = ("RS256", 1);
+                o.head = Box::new(|h| h["kid"] = json!("key-0"));
+            }),
+            "refused",
+        ),
+        (
+            "signed by somebody else, under no name",
+            Box::new(|o| {
+                o.signs = ("RS256", 1);
+                o.head = Box::new(|h| drop(h.as_object_mut().unwrap().remove("kid")));
+            }),
+            "refused",
+        ),
         ("signed by a key that is not published", Box::new(|o| o.signs = ("RS256", 1)), "refused"),
         (
             "changed after it was signed",
