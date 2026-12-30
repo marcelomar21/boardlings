@@ -1,6 +1,9 @@
 // They panic when whoever reads leaves early. `out!` and `err!`, in src/util.rs, do not.
 #![deny(clippy::print_stdout, clippy::print_stderr)]
-use boardlings::{access::Access, access::MAIN, backup, client, client::Origin, err, http, net, out, paths, people::By, rules::Rules, rules::KNOWN, shell, signin, spaces, spaces::Spaces, store::Fail, store::Store, t3, util};
+use boardlings::{
+    access::Access, access::MAIN, backup, client, client::Origin, door, door::Terms, door::WhenDone, err, http, net, out, paths, people::By, rules::Rules, rules::KNOWN, shell, signin, spaces, spaces::Spaces, store::Fail, store::Store, t3,
+    util,
+};
 use serde_json::{json, Value};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -39,6 +42,12 @@ Works with T3 Code. Not affiliated with or endorsed by T3 Code.
   boardlings people release <email>          let somebody come in with a new account of the same address
   boardlings backup <folder>    copy every space to a new folder inside this one; the board may be running
   boardlings restore <copy>     bring a copy back, where there is no board yet
+  boardlings door new <name>    let a program leave errors on the board, and do nothing else; --space <id> as above
+      --per-hour <number>       how many it can send in an hour, from 1 to 1000; the rest is counted (60)
+      --when-done <what>        when an error comes back after its card is done: reopen the card, or make a new one
+  boardlings door set <name>    change --per-hour or --when-done
+  boardlings door list          list the doors
+  boardlings door revoke <name> end a door; its cards stay
   boardlings uninstall          delete the program; --purge also deletes your data
 
 Options for boardlings and boardlings demo:
@@ -85,6 +94,8 @@ struct Options {
     person_tag: Option<String>,
     asks: Vec<String>,
     proof: Option<bool>,
+    per_hour: Option<i64>,
+    when_done: Option<WhenDone>,
     words: Vec<String>,
 }
 impl Options {
@@ -125,6 +136,8 @@ fn read(args: impl Iterator<Item = String>) -> Out<Options> {
                     _ => return Err("--proof is on or off.".into()),
                 })
             }
+            "--per-hour" => o.per_hour = Some(value("a number")?.parse().map_err(|_| "--per-hour needs a number from 1 to 1000.")?),
+            "--when-done" => o.when_done = Some(WhenDone::parse(&value("reopen or new")?).ok_or("--when-done is reopen or new.")?),
             "--ask" => o.asks.push(value("something to ask")?),
             "--help" | "-h" => o.words = vec!["help".into()],
             "--version" | "-V" => o.words = vec!["version".into()],
@@ -165,7 +178,9 @@ async fn run(o: Options) -> Out<()> {
     let signs = o.sign_in.is_some() || o.client.is_some() || o.secret_file.is_some() || o.spare_key;
     if !o.serves() && (o.host.is_some() || o.public.is_some() || o.port.is_some() || o.no_open || o.require_key || o.new_key || signs)
         || (o.purge && words != ["uninstall"])
-        || ((o.with_t3 || o.space.is_some()) && !matches!(words.as_slice(), ["key", "new", _] | ["people", "add", _]))
+        || (o.with_t3 && !matches!(words.as_slice(), ["key", "new", _] | ["people", "add", _]))
+        || (o.space.is_some() && !matches!(words.as_slice(), ["key" | "door", "new", _] | ["people", "add", _]))
+        || ((o.per_hour.is_some() || o.when_done.is_some()) && !matches!(words.as_slice(), ["door", "new" | "set", _]))
         || ((o.owner.is_some() || o.person_tag.is_some() || o.proof.is_some() || !o.asks.is_empty()) && !matches!(words.as_slice(), ["space", "set", _]))
     {
         return Err("This option does not go with this command. See boardlings --help.".into());
@@ -199,6 +214,33 @@ async fn run(o: Options) -> Out<()> {
                 return Err(format!("There is no key named {name}."));
             }
             out!("The key {name} no longer works.");
+            Ok(())
+        }
+        ["door", "new", name] => {
+            let (access, space) = (access()?, o.space.as_deref().unwrap_or(MAIN));
+            let password = access.new_door(name, space, Terms { per_hour: o.per_hour, when_done: o.when_done }).map_err(say)?;
+            out!("{password}");
+            err!("This door takes errors for the space {space}. It reads nothing and changes nothing else.");
+            err!("Keep this password now: it is not shown again.\nAddress: <board address>{}, with the header Authorization: Bearer <password>", door::PATH);
+            Ok(())
+        }
+        ["door", "set", name] => {
+            if o.per_hour.is_none() && o.when_done.is_none() {
+                return Err("Say what to change: --per-hour or --when-done. See boardlings --help.".into());
+            }
+            let access = access()?;
+            access.door(name, None).and_then(|_| access.change_door(name, Terms { per_hour: o.per_hour, when_done: o.when_done })).map_err(say)?;
+            print_door(&access.door(name, None).map_err(say)?);
+            Ok(())
+        }
+        ["door", "list"] => {
+            access()?.doors().map_err(say)?.iter().for_each(print_door);
+            Ok(())
+        }
+        ["door", "revoke", name] => {
+            let access = access()?;
+            access.door(name, None).and_then(|_| access.revoke_door(name)).map_err(say)?;
+            out!("The door {name} no longer works.");
             Ok(())
         }
         ["space", "new", name] => {
@@ -295,6 +337,9 @@ async fn run(o: Options) -> Out<()> {
         }
         _ => Err("Unknown command. See boardlings --help.".into()),
     }
+}
+fn print_door(d: &door::Door) {
+    out!("{}  created {}  space {}  up to {} an hour  when done: {}", d.name, d.created, d.space, d.per_hour, d.when_done.key());
 }
 fn folder() -> Out<PathBuf> {
     let d = paths::data_dir()?;
@@ -410,6 +455,10 @@ fn status() -> Out<()> {
         let people = access.people().map_err(say)?;
         if !people.is_empty() {
             out!("People: {}", people.iter().map(|p| format!("{} ({})", p.email, p.role())).collect::<Vec<_>>().join(", "));
+        }
+        let doors = access.doors().map_err(say)?;
+        if !doors.is_empty() {
+            out!("Doors for errors: {}", doors.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", "));
         }
     }
     out!("Data: {}", d.display());

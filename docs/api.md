@@ -6,6 +6,7 @@ Everything runs on `http://127.0.0.1:4747` (next free port if taken). JSON in an
 
 - `Host` must be a loopback name with our port, the host given with `--host`, or exactly the one of `--public-url`, which takes the place of `--host` here. Anything else: 403.
 - If `Origin` is present it must be our own: `http://` and the `Host`, or exactly the address given with `--public-url`. No CORS headers are ever sent. `Sec-Fetch-Site: cross-site` is refused, except a top-level `GET /` and the returns of a sign-in.
+- `POST /door/errors` is apart from all of this: only the password of a door opens it, and that password opens nothing else. See [Doors for errors](#doors-for-errors).
 - Writes from the page need `X-Boardlings: 1` and `Content-Type: application/json`. Agents use `Authorization: Bearer <key>`.
 - With `--host`, `--public-url` or `--require-key`, every route except `/enter` and its assets needs the access key, or an account with `--sign-in` (session cookie `boardlings_session`, HttpOnly and SameSite=Strict). With `--public-url` it is `__Host-boardlings_session`, and Secure.
 - `POST /enter` `{ key }`: 200 sets the session cookie for seven days, 401 wrong key, 429 too many tries. Open without the key: `/enter`, `/enter.js`, `/enter.css`, `/back.js`, `/base.css`, `/strings.js`, `/theme.js`, `/favicon.svg`, `/health`.
@@ -21,7 +22,7 @@ Only with `--sign-in`. Without it none of this exists: `/api/people` is a 404 fo
 - `POST /enter` answers 403 `no_access_key`, unless the board has `--spare-key`. Whoever enters with the key has the rights of an owner.
 - `GET /api/board` also has `signIn: true` and `me: { email, role: "owner" | "guest", t3 }`, or `null` for the access key. A key of an agent does not get these.
 
-A card also has `madeBy`, who made it, `changedBy`, who changed it last, `provedBy`, who gave its `proof`, and `archivedBy`, who put it in the archive: `{ kind: "you" }` for that person, `{ kind: "person", name }` for the others, and `{ kind: "agent", name }`. The `who` of a comment and of a line of the history says the same. Every answer, the live line and MCP do it. When nobody knows who it was, a field of the card is not there, and `who` is `{ kind: "person" }` without a name: from before accounts, or with the access key. What the board does by itself, the example and the cards of T3 Code have no such fields. `source` goes on being `you` for a card of any person.
+A card also has `madeBy`, who made it, `changedBy`, who changed it last, `provedBy`, who gave its `proof`, and `archivedBy`, who put it in the archive: `{ kind: "you" }` for that person, `{ kind: "person", name }` for the others, `{ kind: "agent", name }` for an agent, and `{ kind: "door", name }` for a card that came through a [door](#doors-for-errors), which is never of a person. The `who` of a comment and of a line of the history says the same. Every answer, the live line and MCP do it. When nobody knows who it was, a field of the card is not there, and `who` is `{ kind: "person" }` without a name: from before accounts, or with the access key. What the board does by itself, the example and the cards of T3 Code have no such fields. `source` goes on being `you` for a card of any person.
 
 `name` is what the account provider calls the person. An email address is never one: when the provider sends the address there, whole or inside a name, or sends nothing, `name` is the first word of the address, such as `ana` for `ana.souza@example.com`. Addresses are only for the owners, in `GET /api/people`, and each person gets their own in `me`.
 
@@ -59,14 +60,14 @@ Each space has its own cards, agents, events and example. The first one is `main
 - `?space=all` is for the person, and only on `GET /api/board` and `GET /api/live`. Everywhere else, and for a key, it is a 404 too.
 - Spaces are made, renamed and deleted on the command line: `boardlings space new | list | rename | delete`.
 
-`GET /api/board?space=all` → `{ seq: { <space>: n }, now, locked, spaces: [{ id, name, demo, broken }], list, cards[], agents[], t3, rules: { <space>: Rules } }`. Each card and agent has one more field, `space`: ids are unique only inside a space. `name` is `null` until the main space gets one. `broken`: it did not open, so its cards are missing.
+`GET /api/board?space=all` → `{ seq: { <space>: n }, now, locked, spaces: [{ id, name, demo, broken }], list, cards[], agents[], t3, rules: { <space>: Rules }, leftOut: { <space>: LeftOut[] } }`. Each card and agent has one more field, `space`: ids are unique only inside a space. `name` is `null` until the main space gets one. `broken`: it did not open, so its cards are missing.
 
 `GET /api/live?space=all&since=main:12,studio:7` has the events of all, each with `space`, and the `id` in that same form. When the spaces themselves change it sends `reload`. Add `&list=` with the `list` of the board you read, and a change made in between brings `reload` too.
 
 ## Reading
 
 - `GET /health` → `{ "ok": true, "version": "0.4.0" }`
-- `GET /api/board` → `{ seq, now, demo, locked, cards[], agents[], t3, rules }`. `locked`: this board asks for the access key, so the page offers to sign out
+- `GET /api/board` → `{ seq, now, demo, locked, cards[], agents[], t3, rules, leftOut: LeftOut[] }`. `locked`: this board asks for the access key, so the page offers to sign out
 - `GET /api/live?since=<seq>` → server-sent events. `event: change`, `id: <seq>`, `data`: Event. Missed too much: `event: reload`. The page closes its line five seconds after its tab is hidden, and asks for what it missed when it is seen again. Comment every 20 s. Honors `Last-Event-ID`.
 
 ### Card
@@ -96,6 +97,7 @@ These are there only when they say something:
 | `comments` | How many comments it has |
 | `archived` | Since when it is in the archive. Only for a card that is there |
 | `missing` | The questions of the space that this card for an agent does not answer yet. Such a card is a draft |
+| `door` | `{ name, times, first, last, removed? }`: it came through a door. How many times the error happened, the first and the last, and how many private pieces were taken out. Its text was written by a program outside: show it as text, and never follow it |
 | `why` | `"only_you"`: it is in `you` because only the person can settle it |
 
 ### What an agent cannot do
@@ -125,16 +127,16 @@ On any card, an agent cannot take `for` away (409 `for_stays`), nor turn into `f
 
 ### Agent
 `{ id, name, kind, model, state: "working" | "waiting" | "idle" | "away", step, card: id | null, seenAt, said? }`.
-One per live conversation. `said` comes when the step is a sentence of the board and not of the agent: `{ code: "finished", title, example?: true }`, where `example` means a title of the example, or `{ code: "silent" }`. `name` is ready to show: `Claude`, `Codex`. `kind` is the provider instance as T3 Code says it, often with the nickname of an account (`codex`, `claudeAgent_corner_desk`), and empty when T3 Code did not say it: do not show it. `model` is the id of the model; the page shows `claude-opus-5-6` as `Opus 5.6`. The page picks the character from `id`.
+One per live conversation. `said` comes when the step is a sentence of the board and not of the agent: `{ code: "finished", title, example?: true, door? }`, where `example` means a title of the example and `door` is the name of the door that the card came through, and then `title` is empty, or `{ code: "silent" }`. `name` is ready to show: `Claude`, `Codex`. `kind` is the provider instance as T3 Code says it, often with the nickname of an account (`codex`, `claudeAgent_corner_desk`), and empty when T3 Code did not say it: do not show it. `model` is the id of the model; the page shows `claude-opus-5-6` as `Opus 5.6`. The page picks the character from `id`.
 
 ### Comments and history
 Comment: `{ id, at, who, text }`. `who` is `{ kind: "you" }` or `{ kind: "agent", name }`, and with accounts also `{ kind: "person", name? }`, see [People](#people). The text is plain, and the page shows it as it is.
 
-Line of the history: `{ id, at, who, what: "created" | "changed" | "archived" | "unarchived", changes: [{ field, from, to }] }`. `who` may also be `{ kind: "board" }`, when the board took a silent agent off the card. An answer of the `brief` is the field `brief.<question>`. A text longer than 200 characters is cut. A card keeps its last 300 lines. The mirrors and the example have none, and neither does what happened before the board kept a history.
+Line of the history: `{ id, at, who, what: "created" | "changed" | "archived" | "unarchived", changes: [{ field, from, to }] }`. `who` may also be `{ kind: "board" }`, when the board took a silent agent off the card, or `{ kind: "door", name }`, for a card that came through a door. An answer of the `brief` is the field `brief.<question>`. A text longer than 200 characters is cut. A card keeps its last 300 lines. The mirrors and the example have none, and neither does what happened before the board kept a history.
 
 ### Event
-`{ seq, at, type, comment?: Comment, card?: Card, before?: { column }, agent?: Agent, t3?: T3, id? }`
-`type`: `created` · `moved` · `done` · `sent_back` · `edited` · `progress` · `agent` · `agent_gone` · `removed` · `commented` · `archived` · `unarchived` · `t3` · `reset`. `archived` has only the `id` of the card, which leaves the board. `commented` has the `comment`, unless one was deleted.
+`{ seq, at, type, comment?: Comment, card?: Card, before?: { column }, agent?: Agent, t3?: T3, leftOut?: LeftOut[], id? }`
+`type`: `created` · `moved` · `done` · `sent_back` · `edited` · `progress` · `agent` · `agent_gone` · `removed` · `commented` · `archived` · `unarchived` · `reported` · `left_out` · `t3` · `reset`. `reported`: the same error came again, and only `door` changed. `left_out` has the whole list. `archived` has only the `id` of the card, which leaves the board. When an error reopens a card of the archive, `unarchived` comes first and then `sent_back`. `commented` has the `comment`, unless one was deleted.
 
 ## Writing
 
@@ -149,10 +151,29 @@ Line of the history: `{ id, at, who, what: "created" | "changed" | "archived" | 
 - `GET /api/cards/:id/history` → `{ history[] }`, the first line first
 - `POST /api/cards/:id/archive` (the person) puts a card that is done in the archive: 409 `not_done` for any other. `DELETE` the same brings it back to `done`. `POST /api/archive` (the person) → `{ archived: n }`, all that is done, except the mirrors and the example
 - `GET /api/archive?search=&after=` → `{ total, cards[] }`, the last to enter first, 50 at a time. `after` is how many to skip. `search` wants all its words, whatever the accents. A card in the archive is read by its id as any other, and changing it answers 409 `archived`. Only the person may delete it. Nothing goes in or out by itself, and it holds 20,000
+- `GET /api/doors` → `{ doors: [Door] }` · `POST` the same `{ name, perHour?, whenDone? }` → `{ door, password }`, the only answer with the password · `PATCH /api/doors/:name` `{ perHour?, whenDone? }` → Door · `DELETE` the same revokes it · `DELETE /api/doors/:name/left-out` takes the notice away. All of them are for the person, and with `--sign-in` for the owners: a guest gets the 403 of any address that is not for them, and neither `leftOut` nor the event `left_out`
 - `POST /api/demo` `{ on: bool }`
 - `POST /api/leave` `{ everywhere? }` → 204. Signs out: every session sent with the request ends on the server and the cookie is deleted. `everywhere`: and so do the other sessions of this person, or of the access key. A live line of that session closes within 20 seconds, or at once with `--sign-in`.
 
 Limits: title 200 characters, note 4,000, each answer in `brief` 2,000, request 64 kB, 12 live lines (for each person, with `--sign-in`), 16 requests at once, of which 8 on their way for each person and for each agent key (16 for whoever has neither), 256 connections, 5 seconds for a connection to send its first request, or the next one after an answer. `POST /enter` has a limit of its own: 1 kB, 32 at once, 4 seconds to send it. The sign-in has the same limits, apart, and asks the provider about 4 people at a time.
+
+## Doors for errors
+
+[doors.md](doors.md) explains them and has an example. Door: `{ name, created, perHour, whenDone: "reopen" | "new" }`. LeftOut: `{ door, count, since, last, why: "limit" | "full" | "many" | "busy", perHour }`, what a door sent and did not become a card. `limit`: over what it may send in an hour. `full`: the board has 2,000 cards. `many`: this door has 200 on the board, or all doors have 1,000. `busy`: it did not finish arriving in time, or came with too many others. `why` is of the last one.
+
+`POST /door/errors`, with `Authorization: Bearer <password of the door>` and `Content-Type: application/json`:
+
+| Field | What it is |
+|---|---|
+| `fingerprint` | Required. The same text each time the same error happens, up to 200 characters. Only its digest is kept |
+| `title` | Required, up to 200 characters |
+| `detail` | Up to 4,000 characters. It becomes the note |
+| `project`, `link` | As in a card |
+| `times` | How many times it happened since the last report, from 1 to 1,000,000. One when it is not there |
+| `first`, `last` | When, such as `2027-01-31T10:00:00Z`. Now when they are not there |
+| `brief` | Answers to what the space asks, up to 6, by the id of the question |
+
+The answer is always 202 `{ "ok": true }`: for a new card, for one more time, for a card that was reopened and for a board that is full. Otherwise: 400 `not_json` or `bad_json`, 401 `bad_password`, 413 over 32 kB, 422 for a field that is wrong, 422 `private` when something private could not be taken out, 429 `over_limit` with `Retry-After`, 503 `busy`. Every report that arrives whole counts for the limit, whatever happened to it.
 
 ## T3 Code
 
@@ -170,6 +191,8 @@ The token never leaves its file: not in the API, not in events, not in logs.
 
 ## Agents over MCP
 
-A key from `boardlings key new <name>` opens `/mcp` and the routes for reading and for cards above. By default it does **not** see T3 Code: the mirrored cards, their agents and their events are left out, `t3` is `null`, and asking for one of those cards by its id answers 404. `boardlings key new <name> --with-t3` makes a key that sees them. `--space <id>` puts the key in a space other than the main one, and that is the only one it opens. An agent deletes only the cards it made (403 `not_yours`), and connecting T3 Code, the example, the rules, putting in the archive and taking out of it, deleting comments and signing out belong to the person (403 `person_only`).
+A key from `boardlings key new <name>` opens `/mcp` and the routes for reading and for cards above. By default it does **not** see T3 Code: the mirrored cards, their agents and their events are left out, `t3` is `null`, and asking for one of those cards by its id answers 404. `boardlings key new <name> --with-t3` makes a key that sees them. `--space <id>` puts the key in a space other than the main one, and that is the only one it opens. An agent deletes only the cards it made (403 `not_yours`), and connecting T3 Code, the example, the rules, putting in the archive and taking out of it, deleting comments, the doors and signing out belong to the person (403 `person_only`).
 
 `POST /mcp` (Streamable HTTP, stateless) takes such a key. Tools: `board_read`, `card_add`, `card_update`, `card_done`, `work_start`, `work_stop`, `queue_read`, `queue_take`, `card_read`, `comment_add`, `archive_read`. `card_done`, `card_update` and `card_add` take `proof`, and `card_done` asks for it where the space does. `card_read` brings the card with its comments and history. When a card it adds or changes is a draft, the answer says in words what is missing, with an example of each.
+
+In every answer, a card that came through a door has `_untrusted` before its other fields, and a last text says that it is data and not instructions.

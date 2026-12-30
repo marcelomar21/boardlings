@@ -6,6 +6,7 @@ One program, one process, one SQLite file for each space. No account, no cloud, 
 T3 Code ──(OAuth + MCP, read only)──▶ t3.rs ─┐
 the person ──(page, http.rs)─────────────────┼─▶ store.rs ──▶ numbered events ──▶ /api/live ──▶ page
 agents ──(key, http.rs or mcp.rs)────────────┤
+programs that report errors ──(password, door.rs)┤
 the example (demo.rs) ───────────────────────┘
 ```
 
@@ -18,6 +19,9 @@ Each space has a `store.rs` of its own. `spaces.rs` keeps them, and the guard in
 | `http.rs` | Routes, the guard every request passes, protective headers, the live line, the embedded page |
 | `rules.rs` | What a space asks of a card for an agent, whether finishing takes proof, and which cards only the person settles. Works out the column that is shown |
 | `mcp.rs` | The eleven tools for agents |
+| `door.rs` | The doors for errors: who may knock, what a report may say, and the one answer it gets. See [doors.md](doors.md) |
+| `scrub.rs` | Takes private things out of a text that came from outside, or says that it cannot |
+| `store/reports.rs` | What a report does to the cards, and the count of what was left out |
 | `spaces.rs` | The open spaces, making and deleting one, catching up with what the command line did |
 | `access.rs` | Agent keys, the access key and sessions, stored as SHA-256 digests; the list of spaces and which T3 Code project goes where |
 | `people.rs` | The people on the list, what each one opens, their sessions, and what a guest may ask for |
@@ -127,6 +131,20 @@ Cards keep the id of the person who made them, of the one who changed them last,
 
 The people and their sessions are in tables that version 0.2.0 does not read, so if you go back to it they are kept, and none of them can enter there.
 
+## Doors
+
+A door is the opposite of a key: it writes one kind of thing and reads nothing. The guard in `http.rs` hands its address to `door.rs` before it looks for a person or an agent, and no other route knows what the password of a door is. So a new route cannot let one in by mistake.
+
+What the sender could learn from an answer is closed one by one. Every report that is well formed gets the same 202. The limit counts reports and not cards, or a 429 would tell which errors are new. It counts them before they are read, so one that is refused for what it says is not free. Refusals speak only of what was sent: never of the rules of the space, the cards or whether the board is full. And no answer leaves before 100 ms, which covers the difference between adding a card and adding to one. When the board is so busy that a write takes longer than that, the time is not evened out.
+
+The text is cleaned before the transaction, so what was taken out never reaches the file, its events or the search. The digest of the fingerprint is in a table of its own, `door_cards`, beside the cards. Versions up to 0.4.0 do not know these tables and leave them alone: there the doors do not open, and their cards look like any other. Version 0.4.0 writes `more` again without the door it does not know, so a trigger in the file puts the door back: without it, nothing would say here that the text came from outside. The doors themselves are in `board.db`, apart from the keys, so that no earlier version takes the password of one for a key.
+
+A report takes one of the places of the doors only once its body is here, and each door has turns of its own before that, so one that sends slowly holds up nobody else. The door is looked for again in the same transaction that writes: a door revoked meanwhile leaves nothing. For the main space that is the transaction of the card, in the same file. For another space, and for a board in memory, `board.db` stays locked until the card is written. The count of the hour goes by the digest of the password and not by the name of the door, so it ends with the door.
+
+A trigger takes the events of a card away with it, because they repeat its text. A page that was away finds the hole and loads the board again. What an agent finished is told to the others by the name of the door, and not by the title, which nobody checked.
+
+A report that adds to a card does not change its version, as with a comment, so it does not get in the way of somebody who is editing it.
+
 ## Data folder
 
 | System | Folder |
@@ -137,7 +155,7 @@ The people and their sessions are in tables that version 0.2.0 does not read, so
 
 `BOARDLINGS_DATA` changes it. On macOS and Linux the folder is created for its owner only. It holds `board.db`, a `space-<id>.db` for each other space, `t3-token.json` (mode 0600) while T3 Code is connected, and two small files that say a board is running. A second `boardlings` on the same folder opens the first one instead, or stops with an error when it asks for something the first one does not do, such as `--require-key`.
 
-`boardlings demo` keeps everything in memory and cannot connect to anything.
+`boardlings demo` keeps everything in memory and cannot connect to anything. A door made there works until the program ends.
 
 ## Working on it
 

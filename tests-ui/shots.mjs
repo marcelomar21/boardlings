@@ -83,6 +83,17 @@ await builder("PATCH", "/api/cards/" + made[0], { nextStep: "Print a draft", due
 await builder("POST", `/api/cards/${made[0]}/work`, { step: "Drawing the letters" });
 await later.ask("POST", `/api/cards/${made[3]}/comments`, { text: "It took two coats." });
 for (const id of made.slice(3)) await later.ask("POST", `/api/cards/${id}/archive`);
+// A shop whose watcher leaves errors here.
+const doors = await board({ demo: false }), watcher = doors.command(["door", "new", "shop-watcher", "--per-hour", "14"]), nightly = doors.command(["door", "new", "nightly-jobs", "--when-done", "new"]);
+await doors.ask("PATCH", "/api/rules", { asks: ["context"] });
+const knock = (password, body) => fetch(doors.url + "/door/errors", { method: "POST", headers: { Authorization: "Bearer " + password, "Content-Type": "application/json" }, body: JSON.stringify({ fingerprint: body.title, ...body }) });
+const seen = { context: "Buyers see an empty page after they pay." };
+await knock(watcher, { title: "Checkout: the payment took too long", detail: "TimeoutError in pay()\nbuyer: " + ["ana", "example.com"].join("@") + "\nretry 3 of 3", project: "corner-shop", times: 41, first: "2026-01-04T08:12:00Z", link: "https://example.com/errors/7", brief: seen });
+await knock(watcher, { title: "Cart: the total is empty", project: "corner-shop", times: 3 });
+await knock(nightly, { title: "The backup stopped halfway", detail: "Disk full", brief: { context: "It runs at two in the morning." } });
+await doors.ask("POST", "/api/cards", { title: "Call the printer shop", column: "you" });
+for (let i = 0; i < 30; i++) await knock(watcher, { title: "Cart: the total is empty" });
+const seeDoors = async (p) => { await p.click(".drawer button", "See the doors"); await p.until("the doors", () => document.querySelector(".doors li")); };
 const pick = (name) => async (p) => { await p.click(".space-pick", name); await cards(p); };
 // She came in once, and has another account with the same address now.
 if ("signin-unlink-panel signin-other-account signin-people-panel".includes(only)) {
@@ -94,7 +105,7 @@ if ("signin-unlink-panel signin-other-account signin-people-panel".includes(only
 }
 // A card of hers, which he changed.
 const BY = "Encomendar as molduras";
-if (["signin-by-panel", "signin-by-talk-panel", "signin-by-archive-panel"].some((name) => name.includes(only))) {
+if (["signin-by-panel", "signin-by-talk-panel", "signin-by-archive-panel", "signin-by-door-panel"].some((name) => name.includes(only))) {
   accounts.names["ana@example.com"] = "Ana Souza";
   accounts.names["bo@example.com"] = "Bo Lima";
   const write = (method, path, body) => fetch(path, { method, headers: { "X-Boardlings": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json());
@@ -108,6 +119,11 @@ if (["signin-by-panel", "signin-by-talk-panel", "signin-by-archive-panel"].some(
     // He finished another one, and she put it away.
     if (email.startsWith("bo")) other = (await p.run(write, "POST", "/api/cards?space=studio", { title: "Lixar o batente", column: "done", proof: "Vi pronto na terça." })).id;
     if (!ask) await p.run(write, "POST", `/api/cards/${other}/archive?space=studio`, {});
+    // And a program outside left an error.
+    if (!ask) {
+      const password = signed.command(["door", "new", "loja", "--space", "studio"]);
+      await p.run((password) => fetch("/door/errors", { method: "POST", headers: { Authorization: "Bearer " + password, "Content-Type": "application/json" }, body: JSON.stringify({ fingerprint: "pay", title: "O pagamento demorou demais", detail: "TimeoutError em pay()", times: 3 }) }).then((r) => r.status), password);
+    }
     await p.close();
   }
 }
@@ -171,6 +187,12 @@ try {
     await shoot(`later-resting-${look}`, later, page, [cards, (p) => p.click("#resting"), (p) => p.click(".stored summary")]);
     await shoot(`later-search-${look}`, later, page, [cards, tab("done"), (p) => p.type("#search", "the"), (p) => p.has("#archive-found", "archive")]);
     await shoot(`later-archive-panel-${look}`, later, page, [cards, tab("done"), (p) => p.click("#column-done .stored-open"), (p) => p.click(".stored summary", "Paint the back wall")]);
+    await shoot(`door-board-${look}`, doors, page, [cards, tab("next")]);
+    await shoot(`door-open-card-${look}`, doors, page, [cards, tab("next"), (p) => p.click(".card-open", "Checkout")]);
+    await shoot(`door-draft-card-${look}`, doors, page, [cards, tab("you"), (p) => p.click(".card-open", "Cart")]);
+    await shoot(`door-list-panel-${look}`, doors, page, [cards, (p) => p.click("#settings"), seeDoors]);
+    await shoot(`door-made-panel-${look}`, doors, page, [cards, (p) => p.click("#settings"), seeDoors, (p) => p.type("#field-doorName", look), (p) => p.click(".drawer button", "Create door"), (p) => p.until("made", () => document.querySelector(".fresh code"))]);
+    await shoot(`door-portuguese-panel-${look}`, doors, { ...page, language: "pt-BR" }, [cards, (p) => p.click("#settings"), (p) => p.click(".drawer button", "Ver as portas")]);
     await shoot(`machines-you-${look}`, group, page, [cards, tab("you")]);
     await shoot(`machines-panel-${look}`, group, page, [panel, (p) => p.until("the machines", () => document.querySelector(".machine-group .place")), (p) => p.run(() => document.getElementById("t3-places").scrollIntoView())]);
     const door = { ...page, anyCertificate: true, language: "pt-BR" };
@@ -191,6 +213,7 @@ try {
     await shoot(`signin-unlink-panel-${look}`, signed, door, [as("ana@example.com"), people, (p) => p.click(".person:nth-child(4) .button.danger", "Desvincular")]);
     await shoot(`signin-by-panel-${look}`, signed, door, [as("bo@example.com"), (p) => p.click(".card-open", BY)]);
     await shoot(`signin-by-archive-panel-${look}`, signed, door, [as("bo@example.com"), cards, tab("done"), (p) => p.click("#column-done .stored-open"), (p) => p.click(".stored summary", "Lixar o batente"), (p) => p.click(".stored .fold > summary", "Histórico"), (p) => p.has(".stored .said li", "Criou")]);
+    await shoot(`signin-by-door-panel-${look}`, signed, door, [as("bo@example.com"), (p) => p.click(".card-open", "O pagamento demorou"), (p) => p.click(".fold > summary", "Sobre este cartão"), (p) => p.has("#drawer .facts", "Criado por"), (p) => p.run(() => document.querySelector("#drawer .facts").scrollIntoView())]);
     await shoot(`signin-by-talk-panel-${look}`, signed, door, [as("bo@example.com"), (p) => p.click(".card-open", BY), (p) => p.has(".talk li", "carvalho"), (p) => p.click(".fold > summary", "Histórico"), (p) => p.has(".said li", "Criou"), (p) => p.run(() => document.querySelector(".talk").scrollIntoView())]);
     await shoot(`signin-other-account-${look}`, signed, door, [(p) => p.click("#account-go"), (p) => p.click("a", "eve@"), (p) => p.until("the refusal", () => document.querySelector(".after"))]);
     await shoot(`machines-working-${look}`, group, page, [cards, tab("working")]);
@@ -213,7 +236,7 @@ try {
   if (!only) await rest();
 } finally {
   await browser.close();
-  await Promise.all([demo, empty, linked, found, locked, shared, work, later, group, signed, spare].map((b) => b.close()));
+  await Promise.all([demo, empty, linked, found, locked, shared, work, later, group, doors, signed, spare].map((b) => b.close()));
   await Promise.all([t3.close(), several.close(), accounts.close()]);
 }
 console.log(wrong.length ? wrong.join("\n") : "The console was clean in every picture.");

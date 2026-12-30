@@ -172,6 +172,9 @@ test("a guest sees whose a card is, and what only the owners change is not there
       const old = await b.ask("POST", "/api/cards?space=" + space, { title: "Put away in the " + space, column: "done" });
       await b.ask("POST", `/api/cards/${old.id}/archive?space=${space}`);
     }
+    // A program outside leaves an error, and has more to say than it may.
+    const password = b.command(["door", "new", "shop", "--space", "studio", "--per-hour", "1"]);
+    for (const want of [202, 429]) assert.equal((await fetch(b.url + "/door/errors", { method: "POST", headers: { Authorization: "Bearer " + password, "Content-Type": "application/json" }, body: '{"fingerprint":"pay","title":"The payment took too long"}' })).status, want);
   } });
   try {
     const bo = await browser.page({ anyCertificate: true, language: "pt-BR", width: 390, height: 844, touch: true });
@@ -182,6 +185,14 @@ test("a guest sees whose a card is, and what only the owners change is not there
     await bo.has(".card", "Sign for the studio");
     assert.deepEqual([await inside("Sign for the studio", "[data-reason=only-you]"), await inside("Sign for the studio", ".stamp"), await inside("Sign for the studio")], [["Só Cy Reis resolve"], [], false]);
     assert.equal((await inside("Water the plants", ".stamp")).length, 1);
+    // The error is there with its door. That the door left something out is for the owners, and so are the doors.
+    assert.equal((await inside("The payment took too long", ".from-door")).length, 1);
+    assert.deepEqual([await visible(bo, "#bar"), await bo.run(() => document.documentElement.outerHTML.includes("ficou de fora"))], [[], false]);
+    await bo.click(".card-open", "The payment took too long");
+    await bo.click(".fold > summary", "Sobre este cartão");
+    assert.equal(await bo.until("who made it", () => [...document.querySelectorAll("#drawer .facts dt")].find((x) => x.textContent === "Criado por")?.nextElementSibling.textContent), "Porta shop");
+    await bo.key("Escape");
+    await bo.until("it closes", () => !document.querySelector("#drawer[open]"));
     await bo.click(".space-pick", "Garden");
     await bo.has(".card", "Sign for the garden");
     assert.deepEqual([await inside("Sign for the garden", "[data-reason=only-you]"), (await inside("Sign for the garden", ".stamp")).length], [["Só você resolve"], 1], "this one is theirs");
@@ -207,6 +218,18 @@ test("a guest sees whose a card is, and what only the owners change is not there
     assert.ok(!text.join().includes("garden") && !text.join().includes("Guardar tudo"), text.join());
     clean(wide);
     await wide.close();
+
+    // An owner is told, and has the doors.
+    const ana = await browser.page({ anyCertificate: true });
+    await ana.go(own.url);
+    await enterAs(ana, ANA);
+    await ana.click(".space-pick", "Studio");
+    await ana.has("#bar", "1 error from the door shop was left out");
+    await ana.click("#settings");
+    await ana.click(".drawer button", "See the doors");
+    await ana.has(".doors li", "shop");
+    clean(ana);
+    await ana.close();
   } finally { await own.close(); }
 });
 test("whoever is not on the list is told so, and may use another account", async () => {

@@ -129,7 +129,7 @@ impl Rules {
         match who {
             Actor::You(_) => Ok(()),
             Actor::Guest(_) => self.open_to_guests(c),
-            Actor::Agent(_) => self.open_to_agents(c),
+            Actor::Agent(_) | Actor::Door(_) => self.open_to_agents(c),
         }
     }
     fn open_to_guests(&self, c: &Card) -> Res<()> {

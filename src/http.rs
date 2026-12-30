@@ -1,5 +1,6 @@
 //! The doors: page, API, live events, T3 Code sign-in and MCP. Every request passes `guard` first.
 use crate::access::{Access, Row, MAIN, SESSION_DAYS};
+use crate::door;
 use crate::mcp;
 use crate::people::{guest_may, owner_only, sign_in_first, Person};
 use crate::said::Notice;
@@ -118,11 +119,28 @@ pub struct App {
     /// The places of each caller who is here now.
     places: Mutex<HashMap<Caller, Arc<Semaphore>>>,
     entries: Semaphore,
+    pub(crate) doors: Semaphore,
+    pub(crate) arriving: door::Arriving,
     wrong: Mutex<Vec<Instant>>,
 }
 impl App {
     pub fn new(spaces: Arc<Spaces>, access: Arc<Access>, t3: Arc<T3>, hosts: Hosts, locked: bool) -> Self {
-        Self { spaces, access, t3, hosts, locked, signin: None, key_door: true, lines: Default::default(), slots: Semaphore::new(REQUESTS), places: Default::default(), entries: Semaphore::new(ENTRIES), wrong: Default::default() }
+        Self {
+            spaces,
+            access,
+            t3,
+            hosts,
+            locked,
+            signin: None,
+            key_door: true,
+            lines: Default::default(),
+            slots: Semaphore::new(REQUESTS),
+            places: Default::default(),
+            entries: Semaphore::new(ENTRIES),
+            doors: Semaphore::new(door::PLACES),
+            arriving: Default::default(),
+            wrong: Default::default(),
+        }
     }
     /// People enter with an account. `spare_key`: and the access key still opens the board, as an owner.
     pub fn with_sign_in(self, signin: SignIn, spare_key: bool) -> Self {
@@ -142,6 +160,14 @@ impl App {
     /// One card, as the answer to whoever changed it.
     pub fn card(&self, sees: &Sees, c: &Card) -> Value {
         self.signed(sees, json!({ "card": c }))["card"].take()
+    }
+    /// The same, for the routes. Without accounts it is the card itself, with its fields in the order they have always had.
+    fn shown(&self, sees: &Sees, mut c: Card) -> Json<Shown> {
+        if self.signin.is_some() {
+            return Json(Shown::Signed(self.card(sees, &c)));
+        }
+        (c.made_by, c.changed_by, c.proved_by, c.archived_by) = (None, None, None, None);
+        Json(Shown::Plain(Box::new(c)))
     }
     pub fn signed(&self, sees: &Sees, mut v: Value) -> Value {
         self.sign(&mut v, sees);
@@ -211,7 +237,7 @@ impl App {
     }
     /// Every space in one answer, each card and agent with the space it is in. Only for people, and to a guest only the spaces they open.
     fn boards(&self, scope: &Scope, sees: &Sees) -> Res<Value> {
-        let (mut seq, mut rules, mut cards, mut agents, mut demos, mut bad) = (serde_json::Map::new(), serde_json::Map::new(), vec![], vec![], vec![], scope.bad.clone());
+        let (mut seq, mut rules, mut left, mut cards, mut agents, mut demos, mut bad) = (serde_json::Map::new(), serde_json::Map::new(), serde_json::Map::new(), vec![], vec![], vec![], scope.bad.clone());
         for s in &scope.spaces {
             // One that broke does not hide the others, and the page says which one is missing.
             let Ok(mut b) = s.store.view(sees.t3) else {
@@ -220,6 +246,7 @@ impl App {
             };
             seq.insert(s.id.clone(), b["seq"].take());
             rules.insert(s.id.clone(), self.rules(s, sees, b["rules"].take()));
+            left.insert(s.id.clone(), b["leftOut"].take());
             for (from, to) in [("cards", &mut cards), ("agents", &mut agents)] {
                 for mut x in b[from].as_array_mut().map(std::mem::take).unwrap_or_default() {
                     x["space"] = json!(s.id);
@@ -238,7 +265,7 @@ impl App {
             // The total would tell of conversations in spaces that this person does not open.
             t3["threads"] = json!(scope.spaces.iter().map(|s| self.t3.status(Some(&s.id)).threads).sum::<usize>());
         }
-        let mut b = json!({ "seq": seq, "now": crate::util::now(), "locked": self.locked, "spaces": list, "list": mark, "rules": rules, "cards": cards, "agents": agents, "t3": t3 });
+        let mut b = json!({ "seq": seq, "now": crate::util::now(), "locked": self.locked, "spaces": list, "list": mark, "rules": rules, "leftOut": left, "cards": cards, "agents": agents, "t3": t3 });
         sees.trim(&mut b);
         self.sign(&mut b, sees);
         self.tell_who(&mut b, sees);
@@ -338,6 +365,12 @@ impl App {
         self.caller(h).ok().map(|(_, now)| now.person == sees.person)
     }
 }
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Shown {
+    Plain(Box<Card>),
+    Signed(Value),
+}
 /// Whose places a request takes.
 #[derive(PartialEq, Eq, Hash)]
 enum Caller {
@@ -366,11 +399,19 @@ impl Sees {
         }
         rows
     }
+    /// May this event reach whoever is looking? What a door left out is for the owners, and `trim` says why.
+    fn hears(&self, m: &News) -> bool {
+        (self.t3 || !m.t3) && !(self.guest() && m.body["type"] == "left_out")
+    }
     /// The address of T3 Code may carry the name of a machine, or of a person. On this computer it says nothing, so a key still gets that one.
     /// The same goes for a guest.
     fn trim(&self, v: &mut Value) {
         if (self.space.is_some() || self.guest()) && v["t3"]["origin"].as_str().is_some_and(|o| o.starts_with("https:")) {
             v["t3"]["origin"] = Value::Null;
+        }
+        // What a door left out is for whoever has the doors. A guest does not hear that there are any, past the name on a card.
+        if let Some(o) = v.as_object_mut().filter(|_| self.guest()) {
+            o.remove("leftOut");
         }
     }
 }
@@ -452,12 +493,12 @@ async fn board(State(a): S, Extension(scope): In, Extension(sees): E) -> Res<Jso
     if scope.all { a.boards(&scope, &sees) } else { a.board(scope.one()?, &sees) }.map(Json)
 }
 async fn create(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Input(b): Input) -> Res<Response> {
-    Ok((StatusCode::CREATED, Json(a.card(&sees, &scope.one()?.store.create(&who, &b)?))).into_response())
+    Ok((StatusCode::CREATED, a.shown(&sees, scope.one()?.store.create(&who, &b)?)).into_response())
 }
 async fn edit(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok(Json(a.card(&sees, &s.store.edit(&who, &id, &b)?)).into_response())
+    Ok(a.shown(&sees, s.store.edit(&who, &id, &b)?).into_response())
 }
 async fn remove(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
     let s = scope.one()?;
@@ -468,12 +509,12 @@ async fn remove(Extension(scope): In, Extension(who): Extension<Actor>, Extensio
 async fn work(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok(Json(a.card(&sees, &s.store.work(&who, &id, &b["step"])?)).into_response())
+    Ok(a.shown(&sees, s.store.work(&who, &id, &b["step"])?).into_response())
 }
 async fn stop_work(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Response> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok(Json(a.card(&sees, &s.store.stop_work(&who, &id)?)).into_response())
+    Ok(a.shown(&sees, s.store.stop_work(&who, &id)?).into_response())
 }
 async fn comments(State(a): S, Extension(scope): In, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
     let s = scope.one()?;
@@ -534,6 +575,23 @@ async fn rules(State(a): S, Extension(scope): In, Extension(sees): E) -> Res<Jso
 }
 async fn change_rules(Extension(scope): In, Input(b): Input) -> Res<Json<Value>> {
     Ok(Json(scope.one()?.store.change_rules(&b)?.json()))
+}
+async fn doors(State(a): S, Extension(scope): In) -> Res<Json<Value>> {
+    door::list(&a.access, &scope.one()?.id).map(Json)
+}
+async fn new_door(State(a): S, Extension(scope): In, Input(b): Input) -> Res<Response> {
+    Ok((StatusCode::CREATED, Json(door::create(&a.access, &scope.one()?.id, &b)?)).into_response())
+}
+async fn change_door(State(a): S, Extension(scope): In, Path(name): Path<String>, Input(b): Input) -> Res<Json<Value>> {
+    door::change(&a.access, &scope.one()?.id, &name, &b).map(Json)
+}
+async fn revoke_door(State(a): S, Extension(scope): In, Path(name): Path<String>) -> Res<Json<Value>> {
+    door::revoke(&a.access, &scope.one()?.id, &name)?;
+    Ok(Json(json!({ "ok": true })))
+}
+async fn saw_left_out(Extension(scope): In, Path(name): Path<String>) -> Res<Json<Value>> {
+    scope.one()?.store.saw_left_out(&name)?;
+    Ok(Json(json!({ "ok": true })))
 }
 async fn demo(Extension(scope): In, Input(b): Input) -> Res<Json<Value>> {
     let Some(on) = b["on"].as_bool() else { return Err(Fail(422, "bad_field", "Send { \"on\": true } or { \"on\": false }.".into())) };
@@ -667,7 +725,7 @@ async fn live(State(a): S, Extension(scope): In, Extension(sees): E, h: HeaderMa
         for (n, l) in missed.into_iter().enumerate() {
             for m in l {
                 at[n] = m.body["seq"].as_i64().unwrap_or(at[n]);
-                if sees.t3 || !m.t3 {
+                if sees.hears(&m) {
                     yield Ok(change(&at, n, m.body));
                 }
             }
@@ -692,7 +750,7 @@ async fn live(State(a): S, Extension(scope): In, Extension(sees): E, h: HeaderMa
                         let s = m.body["seq"].as_i64().unwrap_or(0);
                         if s > at[n] {
                             at[n] = s;
-                            if sees.t3 || !m.t3 {
+                            if sees.hears(&m) {
                                 yield Ok(change(&at, n, m.body));
                             }
                         }
@@ -835,6 +893,10 @@ fn trusted(a: &App, m: &Method, path: &str, h: &HeaderMap) -> Res<()> {
         if path == "/mcp" {
             return Err(no_key());
         }
+        // A door looks for its password by itself.
+        if path == door::PATH {
+            return Ok(());
+        }
         // A form cannot send our header, so the one on the entry page has to prove its origin instead.
         let entry_form = path == "/enter" && is_form(h) && h.contains_key(header::ORIGIN);
         if head(h, "x-boardlings") != Some("1") && !entry_form {
@@ -866,7 +928,7 @@ fn admit(a: &App, m: &Method, uri: &Uri, h: &HeaderMap) -> Res<Rights> {
         None
     };
     let writes = ![Method::GET, Method::HEAD].contains(m);
-    if matches!(who, Actor::Agent(_)) && (people || path.starts_with("/api/t3") || ["/api/demo", "/api/leave"].contains(&path) || (writes && persons(path))) {
+    if matches!(who, Actor::Agent(_)) && (people || path.starts_with("/api/t3") || path.starts_with("/api/doors") || ["/api/demo", "/api/leave"].contains(&path) || (writes && persons(path))) {
         return Err(Fail(403, "person_only", "Only the person can do this, on the board.".into()));
     }
     if sees.guest() && (path.starts_with("/api/") && !guest_may(m, path) || path == "/t3/callback") {
@@ -892,6 +954,10 @@ async fn guard(State(a): S, req: Request<Body>, next: Next) -> Response {
     }
     if let Err(e) = trusted(&a, &m, &path, h) {
         return e.into_response();
+    }
+    // A door has its own password, and no other one opens it. Nothing after this line knows what a door is.
+    if path == door::PATH {
+        return if m == Method::POST { door::knock(&a, req).await } else { no_method().await.into_response() };
     }
     let writes = ![Method::GET, Method::HEAD].contains(&m);
     // The return of a sign-in comes from T3 Code without our cookie. Its one-time state is what lets it in.
@@ -972,7 +1038,7 @@ async fn guard(State(a): S, req: Request<Body>, next: Next) -> Response {
 }
 /// Protective headers, outside everything else so that refusals carry them too.
 async fn shield(req: Request<Body>, next: Next) -> Response {
-    let private = req.uri().path().starts_with("/api/") || req.uri().path() == "/mcp";
+    let private = req.uri().path().starts_with("/api/") || ["/mcp", door::PATH].contains(&req.uri().path());
     let mut r = next.run(req).await;
     let h = r.headers_mut();
     for (k, v) in [
@@ -1011,6 +1077,9 @@ pub fn routes(a: Arc<App>) -> Router {
         .route("/api/queue", get(queue))
         .route("/api/queue/take", post(take))
         .route("/api/rules", get(rules).patch(change_rules))
+        .route("/api/doors", get(doors).post(new_door))
+        .route("/api/doors/{name}", patch(change_door).delete(revoke_door))
+        .route("/api/doors/{name}/left-out", delete(saw_left_out))
         .route("/api/demo", post(demo))
         .route("/api/leave", post(leave))
         .route("/api/people", get(signin::people).post(signin::set_person))
@@ -1069,7 +1138,7 @@ pub fn background(a: &Arc<App>) {
         loop {
             tokio::time::sleep(Duration::from_secs(30)).await;
             let done = a.access.keys().and_then(|k| {
-                let mut done = Ok(());
+                let mut done = door::tell_lost(&a);
                 // One that does not open is already in the log. One that fails leaves the others to be swept.
                 for s in a.spaces.all()?.0 {
                     let here: Vec<String> = k.iter().filter(|k| k.space == s.id).map(|k| k.name.clone()).collect();

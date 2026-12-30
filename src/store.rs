@@ -9,6 +9,8 @@ use std::path::Path;
 use std::sync::Mutex;
 use tokio::sync::broadcast;
 
+mod reports;
+
 /// Status, short code and a plain sentence.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fail(pub u16, pub &'static str, pub String);
@@ -120,6 +122,9 @@ pub struct More {
     /// How many comments it has.
     #[serde(skip_serializing_if = "zero")]
     pub comments: i64,
+    /// The door it came through. Then its text was written by a program outside, and nobody here answers for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub door: Option<reports::Through>,
 }
 fn zero(n: &i64) -> bool {
     *n == 0
@@ -255,12 +260,17 @@ pub enum Said {
         /// The title is one of the example's.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         example: bool,
+        /// The card came through this door. Then the title is empty: other agents read this, with nothing to say that a program
+        /// outside wrote it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        door: Option<String>,
     },
     Silent,
 }
 impl Said {
     fn sentence(&self) -> String {
         match self {
+            Self::Finished { door: Some(name), .. } => format!("Finished a card from the door {name}"),
             Self::Finished { title, .. } => format!("Finished: {title}"),
             Self::Silent => "No signal for 20 minutes".into(),
         }
@@ -282,6 +292,8 @@ pub enum Actor {
     /// Somebody else, by the id of their account: they do not settle what only the person settles.
     Guest(String),
     Agent(String),
+    /// A program that can only report an error.
+    Door(String),
 }
 impl Actor {
     /// As it is written next to a comment and in the history.
@@ -289,6 +301,7 @@ impl Actor {
         match self {
             Actor::You(_) | Actor::Guest(_) => json!({ "kind": "you" }),
             Actor::Agent(name) => json!({ "kind": "agent", "name": name }),
+            Actor::Door(name) => json!({ "kind": "door", "name": name }),
         }
     }
     /// The person's account. An agent has none, and neither has whoever came in without one.
@@ -296,12 +309,13 @@ impl Actor {
         match self {
             Actor::You(id) => id.as_deref(),
             Actor::Guest(id) => Some(id),
-            Actor::Agent(_) => None,
+            Actor::Agent(_) | Actor::Door(_) => None,
         }
     }
     fn who(&self) -> Option<Who> {
         match self {
             Actor::Agent(name) => Some(Who::Agent { name: name.clone() }),
+            Actor::Door(name) => Some(Who::Door { name: name.clone() }),
             _ => self.account().map(|id| Who::Person { id: id.into() }),
         }
     }
@@ -310,8 +324,16 @@ impl Actor {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Who {
-    Person { id: String },
-    Agent { name: String },
+    Person {
+        id: String,
+    },
+    Agent {
+        name: String,
+    },
+    /// A program outside, by the door it has.
+    Door {
+        name: String,
+    },
 }
 /// The column `authors` of a card.
 #[derive(Serialize, Deserialize)]
@@ -418,6 +440,10 @@ fn cards(t: &Connection, rest: &str, p: impl rusqlite::Params) -> Res<Vec<Card>>
         }
         if let Some(m) = more {
             c.more = serde_json::from_str(&m)?;
+            // Also of a card from before anybody was written down.
+            if let Some(d) = &c.more.door {
+                c.made_by = Some(Who::Door { name: d.name.clone() });
+            }
             // An earlier version moves a card without knowing what is here.
             if c.column != Column::Waiting {
                 c.more.waiting_for = None;
@@ -574,7 +600,7 @@ fn trace(t: &Transaction, who: Option<&Actor>, old: &Card, new: &Card, before: C
         v => v.clone(),
     };
     let fields: std::collections::BTreeSet<&String> = [&a, &b].into_iter().filter_map(|v| v.as_object()).flat_map(|o| o.keys()).collect();
-    let skip = ["version", "updatedAt", "createdAt", "doneAt", "said", "comments", "why", "missing", "archived", "reason", "pulls"];
+    let skip = ["version", "updatedAt", "createdAt", "doneAt", "said", "comments", "why", "missing", "archived", "reason", "pulls", "door"];
     let changes: Vec<Value> = fields.into_iter().filter(|k| !skip.contains(&k.as_str()) && !BY.contains(&k.as_str()) && a[*k] != b[*k]).map(|k| json!({ "field": k, "from": short(&a[k]), "to": short(&b[k]) })).collect();
     if changes.is_empty() {
         return Ok(());
@@ -605,7 +631,7 @@ impl Card {
         let m = &self.more;
         let mut all = vec![self.title.as_str(), &self.note];
         all.extend([&self.project, &m.next_step, &m.assignee, &m.proof].into_iter().flatten().map(String::as_str));
-        all.extend(m.tags.iter().chain(m.brief.values()).map(String::as_str));
+        all.extend(m.tags.iter().chain(m.brief.values()).chain(m.door.as_ref().map(|d| &d.name)).map(String::as_str));
         let all = util::plain(&all.join(" "));
         words.iter().all(|w| all.contains(w))
     }
@@ -836,6 +862,7 @@ impl Store {
              CREATE TRIGGER IF NOT EXISTS card_quoted BEFORE DELETE ON cards WHEN EXISTS(SELECT 1 FROM comments WHERE card=old.id) BEGIN
                UPDATE events SET body=json_remove(body,'$.comment') WHERE body->>'$.type'='commented' AND body->>'$.card.id'=old.id; END;",
         )?;
+        reports::tables(&c)?;
         rename_agents(&mut c)?;
         let told = c.query_row("SELECT v FROM settings WHERE k=?1", [rules::SETTING], |r| r.get(0)).optional()?;
         Ok(Self { con: Mutex::new(c), told: Mutex::new(told), live: broadcast::channel(256).0 })
@@ -878,7 +905,7 @@ impl Store {
         let rules = rules_of(&t)?;
         let cards: Vec<Card> = cards(&t, "WHERE archived IS NULL AND (?1 OR source<>'t3') ORDER BY ord", [t3])?.iter().map(|c| rules.shown(c)).collect();
         let agents: Vec<Agent> = all(&t, "SELECT data FROM agents WHERE ?1 OR source<>'t3' ORDER BY rowid", [t3])?;
-        Ok(json!({ "seq": seq(&t)?, "now": util::now(), "cards": cards, "agents": agents, "rules": rules.json() }))
+        Ok(json!({ "seq": seq(&t)?, "now": util::now(), "cards": cards, "agents": agents, "rules": rules.json(), "leftOut": reports::left_out(&t)? }))
     }
     pub fn card(&self, id: &str) -> Res<Card> {
         let c = lock(&self.con);
@@ -991,7 +1018,11 @@ impl Store {
                 c.done_at = (c.column == Column::Done).then(util::now);
                 c.reason = None;
                 if c.column != Column::Working {
-                    let said = (c.column == Column::Done).then(|| Said::Finished { title: clip(&c.title, 80), example: c.example.iter().any(|f| f == "title") });
+                    let said = (c.column == Column::Done).then(|| Said::Finished {
+                        title: if c.more.door.is_some() { String::new() } else { clip(&c.title, 80) },
+                        example: c.example.iter().any(|f| f == "title"),
+                        door: c.more.door.as_ref().map(|d| d.name.clone()),
+                    });
                     detach(t, evs, &mut c, State::Idle, said)?;
                 }
             }
@@ -1004,8 +1035,8 @@ impl Store {
         let mut talked = false;
         self.change(|t, evs| {
             let mut c = card(t, id)?;
-            talked = c.more.comments > 0;
-            if c.archived.is_none() || matches!(who, Actor::Agent(_)) {
+            talked = c.more.comments > 0 || c.more.door.is_some();
+            if c.archived.is_none() || !matches!(who, Actor::You(_) | Actor::Guest(_)) {
                 writable(&c)?; // a person may delete from the archive too
             }
             if let Actor::Agent(name) = who {
@@ -1021,7 +1052,7 @@ impl Store {
             t.execute("DELETE FROM cards WHERE id=?1", [id])?;
             event(t, evs, Some(c.source), "removed", json!({ "id": id }))
         })?;
-        // What people said on it does not stay in the file.
+        // What people said on it, or what a program outside wrote, does not stay in the file.
         if talked {
             self.settle()?;
         }
@@ -1214,6 +1245,7 @@ impl Store {
                     put_agent(t, evs, Source::Agent, &a)?;
                 }
             }
+            reports::tell(t, evs)?;
             t.execute("DELETE FROM events WHERE seq<=?1", [seq(t)? - KEEP_EVENTS])?;
             Ok(())
         })
