@@ -32,7 +32,7 @@ pub fn no_space() -> Fail {
 }
 fn broken(id: &str) -> impl Fn(rusqlite::Error) -> Fail + '_ {
     move |e| {
-        eprintln!("could not open the space {id}: {e}");
+        crate::err!("could not open the space {id}: {e}");
         storage()
     }
 }
@@ -73,7 +73,7 @@ impl Spaces {
         let file = self.dir.as_ref().ok_or_else(no_space)?.join(paths::space_file(id));
         let store = Store::open_existing(&file).map_err(|e| if lock(&self.bad).insert(id.into()) { broken(id)(e) } else { storage() })?;
         if lock(&self.bad).remove(id) {
-            eprintln!("the space {id} opens again");
+            crate::err!("the space {id} opens again");
         }
         let store = Arc::new(store);
         let s = Arc::new(Space { id: id.into(), demo: Demo::new(store.clone(), false, false)?, store });

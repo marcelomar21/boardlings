@@ -206,7 +206,7 @@ async fn trust() -> Result<Arc<ClientConfig>, Silence> {
     let mut roots = RootCertStore::empty();
     roots.add_parsable_certificates(found.certs);
     if roots.is_empty() {
-        eprintln!("this computer has no list of trusted certificates, so no https address can be used");
+        crate::err!("this computer has no list of trusted certificates, so no https address can be used");
         return Err(Silence::Untrusted);
     }
     let versions = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider())).with_safe_default_protocol_versions().map_err(|_| Silence::Down)?;

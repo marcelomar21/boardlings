@@ -34,9 +34,9 @@ O comando baixa um programa só, confere a soma SHA-256, instala na sua pasta de
 
 1. Abra o T3 Code.
 2. No painel, escolha **Conectar o T3 Code**, e de novo na janela que se abre ao lado.
-3. O T3 Code abre a página de aprovação dele. Escolha **Read only** (só leitura).
+3. O T3 Code abre a página de aprovação dele. Confira **Read only** (só leitura) por último, logo antes de aprovar: depois que você digita um código, a escolha pode mudar.
 
-Suas conversas tomam o lugar do exemplo em poucos segundos. Se o T3 Code pedir um código, crie um nele, em **Settings, Sharing & access**.
+Suas conversas tomam o lugar do exemplo em poucos segundos. Se o T3 Code pedir um código, crie um nele, em **Settings, Sharing & access**. Se a aprovação der mais que Read only, o Boardlings recusa e devolve o acesso: conecte de novo.
 
 Se você ligou outras máquinas no T3 Code, os agentes delas também aparecem, cada cartão com o nome da sua máquina. Uma máquina que para de responder mantém os cartões, marcados com a hora do último contato.
 

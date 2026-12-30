@@ -446,3 +446,63 @@ async fn another_address_keeps_every_rule_with_its_machine() {
         }
     }
 }
+
+/// The nickname of an account is as private on another machine as it is on this one, also in what an earlier version left stored.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_nickname_of_an_account_comes_from_another_machine() {
+    const NICKNAME: &str = "corner_desk";
+    let f = three().await;
+    let who = |kind: &str| json!(format!("{kind}_{NICKNAME}"));
+    f.set(|f| f.threads[0]["providerInstanceId"] = who("codex"));
+    f.at("m-attic", |m| m.threads[0]["providerInstanceId"] = who("claudeAgent"));
+    f.at("m-barn", |m| m.threads[0]["providerInstanceId"] = who("someNewAgent"));
+    let names = |s: &Value| {
+        let of = |title: &str| card(s, title)["agent"]["name"].as_str().unwrap_or("-").to_string();
+        let mut agents: Vec<_> = s["agents"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap().to_string()).collect();
+        agents.sort();
+        ([of("near chat"), of("attic chat"), of("barn chat")], agents)
+    };
+    let good = (["Codex", "Claude", "Some New"].map(String::from), ["Claude", "Codex", "Some New"].map(String::from).to_vec());
+    let b = board(Setup { t3: Some(f.port), ..Default::default() }).await;
+    studio(&b);
+    let life = Life::of(&b);
+    sign_in(&b, &f).await;
+    until(&b, "names", |b| b["cards"].as_array().unwrap().len() == 3 && !card(b, "attic chat")["project"].is_null()).await;
+    send(&b, Some("Attic"), "attic-lamp", "studio").await;
+    assert_eq!(names(&all(&b).await), good);
+    let dir = b.dir.clone();
+    life.end().await;
+    drop(b);
+
+    // As an earlier version wrote them, in both spaces.
+    let files = [paths::DATABASE.to_string(), paths::space_file("studio")].map(|n| dir.0.join(n));
+    let count = "SELECT (SELECT count(*) FROM cards WHERE data->>'$.agent.name' LIKE '%desk') + (SELECT count(*) FROM agents WHERE data->>'$.name' LIKE '%desk')
+         + (SELECT count(*) FROM events WHERE body->>'$.agent.name' LIKE '%desk' OR body->>'$.card.agent.name' LIKE '%desk')";
+    let stored = || files.each_ref().map(|f| rusqlite::Connection::open(f).unwrap().query_row(count, [], |r| r.get::<_, i64>(0)).unwrap());
+    for file in &files {
+        let c = rusqlite::Connection::open(file).unwrap();
+        c.execute_batch(
+            "UPDATE cards SET data=json_set(data,'$.agent.name',data->>'$.agent.kind') WHERE source='t3';
+             UPDATE agents SET data=json_set(data,'$.name',data->>'$.kind') WHERE source='t3';
+             UPDATE events SET body=json_set(body,'$.card.agent.name',body->>'$.card.agent.kind') WHERE body->>'$.card.agent.kind' LIKE '%desk';
+             UPDATE events SET body=json_set(body,'$.agent.name',body->>'$.agent.kind') WHERE body->>'$.agent.kind' LIKE '%desk';",
+        )
+        .unwrap();
+    }
+    assert!(stored().iter().all(|n| *n > 0), "{:?}", stored());
+    // T3 Code is closed when the board opens, so nothing comes to correct them.
+    f.set(|f| f.down = true);
+    f.at("m-attic", |m| m.down = true);
+    let b = board_in(dir, Setup { t3: Some(f.port), ..Default::default() }).await;
+    let s = all(&b).await;
+    assert_eq!(names(&s), good);
+    assert_eq!(places(&s), ["attic chat@Attic>studio", "barn chat@Barn>main", "near chat@->main"]);
+    assert_eq!(stored(), [0, 0]);
+    // It opens, and one of the machines still does not answer: what is shown of it is what was stored.
+    let life = Life::of(&b);
+    f.set(|f| f.down = false);
+    let s = until(&b, "one lost", |b| card(b, "attic chat")["lostSince"].is_string() && card(b, "barn chat")["agent"]["state"] == "working").await;
+    assert_eq!(names(&s), good);
+    assert_eq!(stored(), [0, 0]);
+    life.end().await;
+}
