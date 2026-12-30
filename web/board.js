@@ -502,7 +502,7 @@ function renderStored() {
     }, 200);
   }
   el.hidden = !sought.found.length;
-  once("archive-found", JSON.stringify([key, sought.found]), () => redraw(el, ...sought.found.map(({ space, n }) => h("div", { class: "filter" },
+  once("archive-found", JSON.stringify([key, sought.found]), () => redraw(el, ...sought.found.map(({ space, n }) => h("div", { class: "filter", "data-space": space },
     h("span", { role: "status", text: [places.length > 1 && spaceName(space), t("archiveHas", { n })].filter(Boolean).join(" · ") }), h("button", { type: "button", class: "button", text: t("restingSee"), on: { click: () => act.archived(words, space) } })))));
 }
 

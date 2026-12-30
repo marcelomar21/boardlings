@@ -127,6 +127,30 @@ test("a search says what is in each of the two, and leads to it", async (t) => {
   await p.until("nothing is looked for", () => document.getElementById("resting-found").hidden && document.getElementById("archive-found").hidden);
 });
 
+test("what a search found leads to its own space, also after another one comes or goes", async (t) => {
+  const { b, p } = await scene(t, { still: true }, []);
+  b.command(["space", "new", "Studio"]);
+  const stored = async (space, title) => { const { id } = await b.ask("POST", "/api/cards?space=" + space, { title, column: "done" }); await b.ask("POST", `/api/cards/${id}/archive?space=${space}`); return id; };
+  const leads = async (row, space, title) => {
+    await p.click(`#archive-found .filter:${row}-child button`, "See it there");
+    await p.has("#drawer .stored-title", title);
+    assert.equal(await p.run(() => document.getElementById("field-space").value), space);
+    await shut(p);
+  };
+  await stored("studio", "Lamp of the studio");
+  await open(b, p);
+  await p.has("#spaces", "Studio");
+  await p.type("#search", "lamp");
+  await p.has("#archive-found", "Studio · 1 card found in the archive");
+  const id = await stored("main", "Lamp oil");
+  await p.has("#archive-found", "Main · 1 card found in the archive");
+  await leads("first", "main", "Lamp oil");
+  await leads("last", "studio", "Lamp of the studio");
+  await b.ask("DELETE", `/api/cards/${id}/archive?space=main`);
+  await p.until("only the studio", () => document.querySelectorAll("#archive-found .filter").length === 1);
+  await leads("last", "studio", "Lamp of the studio");
+});
+
 test("a conversation that stops is not finished, whatever the space asks of its cards", async (t) => {
   const { b, p, change } = await scene(t, {}, [thread("a", "Rewire the lamp", "running")]);
   await b.ask("PATCH", "/api/rules", { owner: "Ana", personTag: "needs-ana", asks: ["deliver", "check"], proof: true });
