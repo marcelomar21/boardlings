@@ -1,9 +1,7 @@
 // What the server writes by itself, in the language of the page. What a person or an agent wrote stays as it came.
 import { t, example } from "/strings.js";
 
-/** An agent, or whoever is on a card. */
 export function localAgent(agent) {
-  if (!agent) return agent;
   const { id, kind, said } = agent;
   let step = agent.step;
   if (id.startsWith("demo-")) step = example(step);
@@ -15,14 +13,14 @@ export function localCard(card) {
   let { title, note } = card;
   if (card.source === "demo") [title, note] = [example(title), example(note)];
   if (card.source === "t3" && title === "Untitled") title = t("untitled"); // T3 Code gave it no title
-  return { ...card, title, note, agent: localAgent(card.agent) };
+  return { ...card, title, note };
 }
 /** The notice that comes with the state of the T3 Code connection. */
 export const t3Notice = (t3) => (t3.code ? t("t3_" + t3.code) : t3.message);
 
 // Refusals with a sentence of their own, by status and code. For the others the status is enough.
 const REFUSALS = {
-  "409 connected": "errT3Connected", "409 example_only": "t3Example", "422 bad_link": "badLink", "422 bad_origin": "t3AddressBad", "422 board_full": "errFull",
+  "404 no_space": "spaceGone", "409 connected": "errT3Connected", "409 example_only": "t3Example", "422 bad_link": "badLink", "422 bad_origin": "t3AddressBad", "422 board_full": "errFull",
   "422 no_title": "needTitle", "422 too_long": "errTooLong", "429 too_many": "errT3Many", "503 not_found": "errT3Missing", "503 t3_refused": "errT3Refused",
 };
 const STATUS = [0, 401, 403, 404, 409, 413, 429, 503];

@@ -25,6 +25,11 @@ const connect = async (b) => {
 };
 await connect(linked);
 await linked.ask("POST", "/api/cards", { title: "Call the printer shop", note: "Ask about the matte paper.", project: "home", column: "next" });
+const shared = await board({ demo: false });
+shared.command(["space", "rename", "main", "Home"]);
+shared.command(["space", "new", "Studio"]);
+for (const [space, title, column] of [["main", "Pick a color for the hallway", "you"], ["main", "Buy soil for the balcony", "next"], ["studio", "Approve the autumn poster", "you"], ["studio", "Choose the paper", "you"], ["studio", "Write the release notes", "next"]]) await shared.ask("POST", "/api/cards?space=" + space, { title, column });
+const pick = (name) => async (p) => { await p.click(".space-pick", name); await cards(p); };
 const wrong = [];
 async function shoot(name, b, how, steps = []) {
   const p = await browser.page(how);
@@ -47,12 +52,15 @@ try {
     await shoot(`t3-panel-${look}`, found, page, [panel]);
     await shoot(`t3-connected-${look}`, linked, page, [cards, tab("you")]);
     await shoot(`t3-connected-panel-${look}`, linked, page, [panel]);
+    await shoot(`spaces-everything-${look}`, shared, page, [cards]);
     if (dark) return;
     await shoot(`t3-not-found-${look}`, demo, page, [panel]);
     await shoot(`empty-${look}`, empty, page);
     await shoot(`new-card-${look}`, empty, page, [(p) => p.click("#new")]);
     await shoot(`mirror-card-${look}`, linked, page, [(p) => p.click(".card-open", "Rename")]);
     await shoot(`own-card-${look}`, linked, page, [cards, tab("next"), (p) => p.click(".card-open", "Call the printer")]);
+    await shoot(`spaces-studio-${look}`, shared, page, [pick("Studio")]);
+    await shoot(`spaces-new-card-${look}`, shared, page, [(p) => p.click("#new")]);
     await shoot(`enter-${look}`, locked, page);
     await shoot(`portuguese-${look}`, linked, { ...page, language: "pt-BR" }, [cards, panel]);
   })));
@@ -69,7 +77,7 @@ try {
   for (const [size, how] of Object.entries(sizes)) await shoot(`t3-expired-${size}-light`, linked, how, [panel]);
 } finally {
   await browser.close();
-  await Promise.all([demo, empty, linked, found, locked].map((b) => b.close()));
+  await Promise.all([demo, empty, linked, found, locked, shared].map((b) => b.close()));
   await t3.close();
 }
 console.log(wrong.length ? wrong.join("\n") : "The console was clean in every picture.");

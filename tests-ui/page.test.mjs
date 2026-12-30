@@ -129,9 +129,11 @@ test("text from outside is only ever text, and only http links are links", async
   const bad = '<img src=x onerror="window.pwned=1"><script>window.pwned=1</script>';
   await b.ask("POST", "/api/cards", { title: bad, note: bad, project: "<b>p</b>", column: "you" });
   // The server refuses these; the page must not trust it. So they are put into the answer on its way.
-  await p.cdp("Fetch.enable", { patterns: [{ urlPattern: "*/api/board", requestStage: "Response" }] });
+  await p.cdp("Fetch.enable", { patterns: [{ urlPattern: "*/api/board*", requestStage: "Response" }] });
   const intercept = p.on("Fetch.requestPaused", async (m) => {
-    const { body, base64Encoded } = await p.cdp("Fetch.getResponseBody", { requestId: m.requestId });
+    const answer = await p.cdp("Fetch.getResponseBody", { requestId: m.requestId }).catch(() => null);
+    if (!answer) return; // the page that asked is gone
+    const { body, base64Encoded } = answer;
     const data = JSON.parse(base64Encoded ? Buffer.from(body, "base64").toString() : body), base = data.cards[0], now = new Date().toISOString();
     const agent = { id: "x", name: bad, kind: "codex", model: bad, state: "waiting", step: bad };
     data.cards.push({ ...base, id: "bad-1", title: "Bad link", link: "javascript:window.pwned=1", pulls: [{ url: "javascript:window.pwned=1", state: "open" }, { url: "data:text/html,x", state: null }], agent, reason: "input", updatedAt: now });
@@ -275,7 +277,7 @@ test("seven tabs at once: the hidden ones let go of their line, and come back up
 test("says so when the board does not open, and tries again", async (t) => {
   const { b, p } = await scene(t, { demo: false, noisy: true });
   await p.cdp("Network.enable");
-  await p.cdp("Network.setBlockedURLs", { urls: ["*/api/board"] });
+  await p.cdp("Network.setBlockedURLs", { urls: ["*/api/board*"] });
   await p.go(b.url);
   await p.has(".failed", "The board did not open");
   await p.cdp("Network.setBlockedURLs", { urls: [] });

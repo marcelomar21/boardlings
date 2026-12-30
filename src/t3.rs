@@ -1,15 +1,16 @@
 //! The T3 Code connection, through the door T3 Code documents for outside agents: OAuth with PKCE, then MCP, read only.
 //! Two tools are called, `t3_thread_list` and `t3_project_list`. Messages are never read.
+use crate::access::{Access, MAIN};
 use crate::client::{self, Answer, Line, Origin, Owner, Silence};
-use crate::demo::Demo;
 use crate::paths;
 use crate::said;
-use crate::store::{fail, Card, Column, Fail, Pull, Reason, Res, Source, State as Doing, Store, Worker};
+use crate::spaces::Spaces;
+use crate::store::{fail, Card, Column, Fail, Pull, Reason, Res, Source, State as Doing, Worker};
 use crate::util::{self, clip, lock};
 use hyper::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -80,7 +81,12 @@ struct Pending {
     until: Instant,
 }
 struct Inner {
+    /// `threads` counts every space here. Each space hears only its own number, in `status`.
     status: Status,
+    /// Conversations in each space.
+    counts: HashMap<String, usize>,
+    /// The projects T3 Code has, by id, for the person to choose where each one goes.
+    projects: BTreeMap<String, String>,
     origin: Option<Origin>,
     saved: Option<Saved>,
     /// Changes whenever the token does, so an answer that was on its way is thrown out.
@@ -102,8 +108,8 @@ pub struct Config {
 }
 pub struct T3 {
     config: Config,
-    store: Arc<Store>,
-    demo: Arc<Demo>,
+    spaces: Arc<Spaces>,
+    access: Arc<Access>,
     inner: Mutex<Inner>,
     wake: Notify,
 }
@@ -177,28 +183,114 @@ async fn revoke(o: &Origin, owner: Owner, path: &str, token: &str) -> bool {
 }
 
 impl T3 {
-    pub fn new(config: Config, store: Arc<Store>, demo: Arc<Demo>) -> Res<Self> {
+    pub fn new(config: Config, spaces: Arc<Spaces>, access: Arc<Access>) -> Res<Self> {
         let saved = config.token.as_ref().and_then(|p| read_saved(p));
         let origin = saved.as_ref().and_then(|s| Origin::parse(&s.origin));
-        match saved {
+        let ready = match saved {
             // Nothing is known until the first answer, so nobody moves yet.
-            Some(_) => store.mirror_away(Source::T3)?,
-            None => store.purge(Source::T3)?,
+            Some(_) => spaces.each(|s| s.store.mirror_away(Source::T3)),
+            None => spaces.each(|s| s.store.purge(Source::T3)),
+        };
+        ready.or_else(only_log)?;
+        // An earlier version, which puts everything in the main space, may have used this folder in between. What it left waits for
+        // the first answer from T3 Code, which says where it goes.
+        if spaces.list()?.len() > 1 {
+            spaces.main().store.forget_strays()?;
+            spaces.each(|s| s.store.forget_strays()).or_else(only_log)?;
         }
         let status = Status { state: if saved.is_some() { Link::Connecting } else { Link::NotFound }, origin: origin.as_ref().map(Origin::to_string), since: Some(util::now()), threads: 0, message: None, code: None };
-        Ok(Self { config, store, demo, inner: Mutex::new(Inner { status, origin, saved, turn: 0, pending: HashMap::new() }), wake: Notify::new() })
+        let inner = Inner { status, counts: HashMap::new(), projects: BTreeMap::new(), origin, saved, turn: 0, pending: HashMap::new() };
+        Ok(Self { config, spaces, access, inner: Mutex::new(inner), wake: Notify::new() })
     }
-    pub fn status(&self) -> Status {
-        lock(&self.inner).status.clone()
+    /// What a space may know: the number of conversations is its own. `None` counts them all.
+    pub fn status(&self, space: Option<&str>) -> Status {
+        let i = lock(&self.inner);
+        Status { threads: space.map_or(i.status.threads, |s| i.counts.get(s).copied().unwrap_or(0)), ..i.status.clone() }
     }
-    /// Changes the state and announces it when it is news.
-    fn set(&self, i: &mut Inner, state: Link, threads: usize, message: Option<&str>) {
+    fn state(&self) -> Link {
+        lock(&self.inner).status.state
+    }
+    /// Changes the state and announces it, in each space where it is news.
+    fn set(&self, i: &mut Inner, state: Link, counts: HashMap<String, usize>, message: Option<&str>) {
         let since = if i.status.state == state { i.status.since.clone() } else { Some(util::now()) };
-        let new = Status { state, origin: i.origin.as_ref().map(Origin::to_string), since, threads, message: message.map(String::from), code: message.and_then(said::code) };
-        if new != i.status {
-            i.status = new.clone();
-            let _ = self.store.announce("t3", json!({ "t3": new }));
+        let new = Status { state, origin: i.origin.as_ref().map(Origin::to_string), since, threads: counts.values().sum(), message: message.map(String::from), code: message.and_then(said::code) };
+        let same = Status { threads: new.threads, ..i.status.clone() } == new;
+        let _ = self.spaces.each(|s| {
+            let (old, now) = (i.counts.get(&s.id).copied().unwrap_or(0), counts.get(&s.id).copied().unwrap_or(0));
+            if same && old == now {
+                return Ok(());
+            }
+            s.store.announce("t3", json!({ "t3": Status { threads: now, ..new.clone() } }))
+        });
+        (i.status, i.counts) = (new, counts);
+    }
+    /// The projects and the space of each one.
+    pub fn projects(&self) -> Res<Value> {
+        let to = self.access.projects()?;
+        let i = lock(&self.inner);
+        let mut all: Vec<_> = i.projects.iter().collect();
+        all.sort_by_key(|(id, name)| (name.to_lowercase(), (*id).clone()));
+        Ok(json!({ "projects": all.into_iter().map(|(id, name)| json!({ "id": id, "name": name, "space": to.get(id).map_or(MAIN, String::as_str) })).collect::<Vec<_>>() }))
+    }
+    /// Sends a project to a space, with the conversations it already has.
+    pub fn send_project(&self, project: &str, space: &str) -> Res<()> {
+        // The reader puts cards on the boards with this lock held, so it never works with half of the change.
+        let mut i = lock(&self.inner);
+        if !i.projects.contains_key(project) {
+            return fail(404, "not_found", "T3 Code has no project with this id.");
         }
+        let to = self.spaces.get(space)?;
+        if self.access.projects()?.get(project).map_or(MAIN, String::as_str) == space {
+            return Ok(());
+        }
+        let (open, bad) = self.spaces.all()?;
+        if !bad.is_empty() {
+            return fail(503, "storage", "A space did not open, so nothing was changed.");
+        }
+        self.access.send_project(project, space)?;
+        let mut cards = vec![];
+        for s in open.iter().filter(|s| s.id != space) {
+            cards.append(&mut s.store.take_project(project)?);
+        }
+        to.store.adopt(&cards)?;
+        let mut counts = HashMap::new();
+        for s in &open {
+            counts.insert(s.id.clone(), s.store.count(Some(Source::T3))? as usize);
+        }
+        let (state, said) = (i.status.state, i.status.message.clone());
+        if !i.counts.is_empty() {
+            self.set(&mut i, state, counts, said.as_deref());
+        }
+        Ok(())
+    }
+    /// Puts each conversation in the space of its project, and only there. Returns how many each space has.
+    fn deal(&self, cards: Vec<Card>) -> Res<HashMap<String, usize>> {
+        let to = self.access.projects()?;
+        let (open, bad) = self.spaces.all()?;
+        let mut hands: HashMap<&str, Vec<Card>> = HashMap::new();
+        for c in cards {
+            let space = c.t3_project.as_ref().and_then(|p| to.get(p)).map_or(MAIN, String::as_str);
+            // The conversations of a space that did not open wait for it: no other space gets them.
+            if !bad.iter().any(|b| b == space) {
+                hands.entry(space).or_default().push(c);
+            }
+        }
+        let (mut counts, mut done) = (HashMap::new(), Ok(()));
+        // Out of the old space first: for a moment a conversation may be nowhere, but never in two places.
+        if open.len() > 1 {
+            for s in &open {
+                let away: HashSet<String> = hands.iter().filter(|(id, _)| **id != s.id).flat_map(|(_, l)| l.iter().map(|c| c.id.clone())).collect();
+                if !away.is_empty() {
+                    s.store.let_go(&away)?;
+                }
+            }
+        }
+        for s in &open {
+            let l = hands.remove(s.id.as_str()).unwrap_or_default();
+            counts.insert(s.id.clone(), l.len());
+            done = done.and(s.store.mirror(Source::T3, l));
+        }
+        done.map(|()| counts)
     }
     fn drop_token(&self, i: &mut Inner) -> Option<Saved> {
         i.turn += 1;
@@ -206,6 +298,10 @@ impl T3 {
             eprintln!("could not delete the T3 Code token file in the data folder; delete it by hand");
         }
         i.saved.take()
+    }
+
+    fn purge(&self) -> Res<()> {
+        self.spaces.each(|s| s.store.purge(Source::T3))
     }
 
     pub async fn find(&self, asked: Option<&str>) -> Res<Status> {
@@ -221,15 +317,15 @@ impl T3 {
                 Some(o) if lock(&self.inner).origin.as_ref() != Some(&o) => fail(409, "connected", "Disconnect the current T3 Code first."),
                 _ => {
                     // The person says T3 Code is back: do not sit out the rest of the wait.
-                    if self.status().state == Link::Lost {
+                    if self.state() == Link::Lost {
                         self.wake.notify_one();
                     }
-                    Ok(self.status())
+                    Ok(self.status(None))
                 }
             };
         }
         self.look(asked, true).await;
-        Ok(self.status())
+        Ok(self.status(None))
     }
     async fn look(&self, asked: Option<Origin>, thorough: bool) -> Option<Doors> {
         let known = lock(&self.inner).origin.clone();
@@ -256,14 +352,14 @@ impl T3 {
                     i.origin = Some(d.origin.clone());
                     // The reason a sign-in failed stays on the screen until something else happens.
                     let (state, said) = if waiting { (Link::Connecting, None) } else { (Link::Found, left.or_else(|| i.status.message.clone().filter(|_| i.status.state == Link::Found && !thorough))) };
-                    self.set(&mut i, state, 0, said.as_deref());
+                    self.set(&mut i, state, HashMap::new(), said.as_deref());
                 }
                 None => {
                     i.origin = None;
                     i.pending.clear();
                     // The state says the rest.
                     let said = left.as_deref().or(why);
-                    self.set(&mut i, Link::NotFound, 0, said);
+                    self.set(&mut i, Link::NotFound, HashMap::new(), said);
                 }
             }
         }
@@ -330,7 +426,7 @@ impl T3 {
             return fail(429, "too_many", "Too many sign-ins are waiting. Finish one or wait ten minutes.");
         }
         i.pending.insert(state, Pending { doors, client, verifier, until: Instant::now() + APPROVAL });
-        self.set(&mut i, Link::Connecting, 0, None);
+        self.set(&mut i, Link::Connecting, HashMap::new(), None);
         Ok(url)
     }
     fn redirect(&self) -> String {
@@ -349,7 +445,7 @@ impl T3 {
         let refuse = |m: &str| {
             let mut i = lock(&self.inner);
             if i.saved.is_none() {
-                self.set(&mut i, Link::Found, 0, Some(m));
+                self.set(&mut i, Link::Found, HashMap::new(), Some(m));
             }
             Err(m.to_string())
         };
@@ -406,7 +502,7 @@ impl T3 {
                 i.origin = Some(p.doors.origin.clone());
                 i.saved = Some(saved);
                 i.pending.clear();
-                self.set(&mut i, Link::Connecting, 0, None);
+                self.set(&mut i, Link::Connecting, HashMap::new(), None);
             }
             wrote
         };
@@ -415,7 +511,7 @@ impl T3 {
             return refuse(m);
         }
         // Real work replaces the example.
-        if self.demo.set(false).is_err() {
+        if self.spaces.each(|s| s.demo.set(false)).is_err() {
             eprintln!("could not turn the example off");
         }
         self.wake.notify_one();
@@ -428,7 +524,8 @@ impl T3 {
             i.pending.clear();
             let s = self.drop_token(&mut i);
             // A database in trouble must not stop the token from being revoked: this is the last copy of it.
-            (s, i.origin.clone(), self.store.purge(Source::T3))
+            i.projects.clear();
+            (s, i.origin.clone(), self.purge())
         };
         let revoked = match (&saved, &origin) {
             (Some(s), Some(o)) => revoke(o, self.config.owner, &s.revoke, &s.token).await,
@@ -438,7 +535,7 @@ impl T3 {
         let mut i = lock(&self.inner);
         if i.saved.is_none() {
             let state = if i.origin.is_some() { Link::Found } else { Link::NotFound };
-            self.set(&mut i, state, 0, (!revoked).then_some(said::REVOKE_THERE));
+            self.set(&mut i, state, HashMap::new(), (!revoked).then_some(said::REVOKE_THERE));
         }
         drop(i);
         purged.map(|()| revoked)
@@ -453,8 +550,8 @@ impl T3 {
                 // `boardlings disconnect` in a terminal deletes the file under a running board.
                 if i.saved.is_some() && !self.config.token.as_ref().is_some_and(|p| p.exists()) {
                     self.drop_token(&mut i);
-                    let _ = self.store.purge(Source::T3);
-                    self.set(&mut i, Link::Found, 0, None);
+                    let _ = self.purge();
+                    self.set(&mut i, Link::Found, HashMap::new(), None);
                 }
                 (i.saved.clone(), i.origin.clone(), i.turn)
             };
@@ -467,7 +564,7 @@ impl T3 {
                     let had = !i.pending.is_empty();
                     i.pending.retain(|_, p| p.until > Instant::now());
                     if had && i.pending.is_empty() {
-                        self.set(&mut i, Link::Found, 0, Some(said::TOO_SLOW));
+                        self.set(&mut i, Link::Found, HashMap::new(), Some(said::TOO_SLOW));
                     }
                     !matches!(i.status.state, Link::Connecting | Link::Expired)
                 };
@@ -502,33 +599,34 @@ impl T3 {
             Ok(rows) => {
                 *fails = 0;
                 let cards = to_cards(&rows, projects, util::now_s());
-                let n = cards.len();
-                if let Err(e) = self.store.mirror(Source::T3, cards) {
+                i.projects = projects.iter().map(|(id, name)| (id.clone(), clip(name, 80))).collect();
+                let counts = self.deal(cards).unwrap_or_else(|e| {
                     eprintln!("could not store the T3 Code conversations: {}", e.1);
-                }
-                self.set(&mut i, Link::Connected, n, None);
+                    i.counts.clone()
+                });
+                self.set(&mut i, Link::Connected, counts, None);
                 // A large T3 Code is read less often, so reading never takes more than a tenth of the time.
                 self.config.every.max(took * 10).min(SLOWEST)
             }
             Err(Trouble::Expired | Trouble::Refused) => {
                 self.drop_token(&mut i);
-                let _ = self.store.purge(Source::T3);
-                self.set(&mut i, Link::Expired, 0, Some(said::ENDED[usize::from(left)]));
+                let _ = self.purge();
+                self.set(&mut i, Link::Expired, HashMap::new(), Some(said::ENDED[usize::from(left)]));
                 return None;
             }
             Err(t) => {
                 // One silence may be a hiccup. A stranger is not.
                 *fails = if t == Trouble::Stranger { (*fails).max(1) } else { *fails } + 1;
                 if *fails >= 2 {
-                    let _ = self.store.mirror_away(Source::T3);
-                    let n = i.status.threads;
+                    let _ = self.spaces.each(|s| s.store.mirror_away(Source::T3));
+                    let counts = i.counts.clone();
                     let said = match t {
                         Trouble::Down => said::SILENT,
                         Trouble::Unproven => said::UNPROVEN,
                         Trouble::Stranger => said::STRANGER,
                         _ => said::STRANGE,
                     };
-                    self.set(&mut i, Link::Lost, n, Some(said));
+                    self.set(&mut i, Link::Lost, counts, Some(said));
                 }
                 (self.config.every * 2u32.pow((*fails).min(6))).min(SLOWEST)
             }
@@ -539,6 +637,11 @@ impl T3 {
     async fn nap(&self, d: Duration) {
         let _ = tokio::time::timeout(d, self.wake.notified()).await;
     }
+}
+/// A space in trouble does not keep the board from opening.
+fn only_log(e: Fail) -> Res<()> {
+    eprintln!("T3 Code cards in a space: {}", e.2);
+    Ok(())
 }
 fn read_saved(p: &Path) -> Option<Saved> {
     let s: Saved = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?;
@@ -771,6 +874,7 @@ pub fn to_cards(rows: &[Value], projects: &HashMap<String, String>, now: i64) ->
         let card_id = format!("t3-{}", if plain { id.to_string() } else { util::sha(id)[..32].to_string() });
         let title = first(r, &["title"]).map_or("Untitled".into(), |t| clip(&t, crate::store::TITLE));
         let mut c = Card::new(card_id.clone(), Source::T3, title, column);
+        c.t3_project = r["projectId"].as_str().filter(|p| !p.is_empty()).map(String::from);
         c.project = r["projectId"].as_str().and_then(|p| projects.get(p)).map(|n| clip(n, 80));
         c.link = r["link"].as_str().and_then(util::web_link);
         c.reason = reason;

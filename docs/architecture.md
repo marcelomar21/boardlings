@@ -1,6 +1,6 @@
 # Architecture
 
-One program, one process, one SQLite file. No account, no cloud, no telemetry, no update check: Boardlings sends nothing out. An agent with a key does read the board, and may send on what it reads. [api.md](api.md) is the contract with the page.
+One program, one process, one SQLite file for each space. No account, no cloud, no telemetry, no update check: Boardlings sends nothing out. An agent with a key does read the board, and may send on what it reads. [api.md](api.md) is the contract with the page.
 
 ```
 T3 Code ──(OAuth + MCP, read only)──▶ t3.rs ─┐
@@ -9,13 +9,16 @@ agents ──(key, http.rs or mcp.rs)────────────┤
 the example (demo.rs) ───────────────────────┘
 ```
 
+Each space has a `store.rs` of its own. `spaces.rs` keeps them, and the guard in `http.rs` picks which one a request may touch.
+
 | File | What it owns |
 |---|---|
 | `store.rs` | Cards, agents and events. Every change passes here, inside a transaction, and is announced only once stored |
 | `t3.rs` | Finding T3 Code, the sign-in, the reading loop, turning conversations into cards. See [t3-code.md](t3-code.md) |
 | `http.rs` | Routes, the guard every request passes, protective headers, the live line, the embedded page |
 | `mcp.rs` | The six tools for agents |
-| `access.rs` | Agent keys, the access key and sessions, stored as SHA-256 digests |
+| `spaces.rs` | The open spaces, making and deleting one, catching up with what the command line did |
+| `access.rs` | Agent keys, the access key and sessions, stored as SHA-256 digests; the list of spaces and which T3 Code project goes where |
 | `said.rs` | The notices about the T3 Code connection, each with the code the page translates |
 | `client.rs` | HTTP to loopback only: no TLS, DNS, proxy or redirects |
 | `net.rs` | Accepting connections, with limits on headers, connections and stalled readers |
@@ -29,6 +32,22 @@ the example (demo.rs) ───────────────────�
 Each change gets the next number. A page that lost its line sends the last number it saw and receives what it missed, up to 300 events. When it missed more, or some of those events were wiped, it gets `reload` and reads the board again. More than twelve new cards at once arrive as one `reset`. The last 1,000 events are kept.
 
 A character moves only because of an event. An agent that says nothing for 20 minutes is taken off its card, and when T3 Code stops answering its agents are shown as away.
+
+## Spaces
+
+A space is a board apart: its cards, agents, events and example are in its own file. The main one is `board.db`, which is also where the list of spaces and the keys are, so a folder from version 0.1.0 needs no conversion. Version 0.1.0 still opens the folder: it shows the main space and does not know the others.
+
+What keeps them apart:
+
+- A `Store` holds one file and knows nothing about the others. There is no "space" column to forget in a query.
+- The space is settled in the guard, before any route runs. Routes receive it, and never read `?space=` themselves.
+- A key is made for one space and cannot change. When it names another one, the answer is the 404 of a space that does not exist, on every route, and the list of spaces is not even read. Its digest is stored so that version 0.1.0, which would open the main space to any key, refuses it.
+- Live lines listen to the channel of one space. Event numbers count inside a space, and so does the number of conversations in `t3`.
+- `?space=all` is for the person, and only to read. `tests/spaces.rs` tries to cross by every way in.
+
+`boardlings space` changes the list in `board.db`. A running board follows the list on each request, and looks at it every second for its open lines. When a space is deleted its keys go in the same step, then its lines close, then its files are deleted. Its id is kept, without the name, and is never used again: a new space with the same name gets `studio-2`, so nothing that still knows the old one reaches the new one. The event numbers of a new space start from the clock, so a number from one space is never taken for one of another.
+
+A conversation that starts to belong to another space leaves the old one without a trace. Its card goes, and with it every event of T3 Code kept there, since old events quote titles. An open page hears only `reset`. If a space cannot be opened, its conversations wait for it and are not shown elsewhere. Version 0.1.0 puts every conversation in the main space, so when a board with more than one space starts, the cards that version wrote are taken out until T3 Code says where each one goes.
 
 ## Who may ask
 
@@ -60,7 +79,7 @@ A cookie belongs to an address, not to a port. When you open the board at an add
 | Linux | `$XDG_DATA_HOME/boardlings`, or `~/.local/share/boardlings` |
 | Windows | `%LOCALAPPDATA%\Boardlings\data` |
 
-`BOARDLINGS_DATA` changes it. On macOS and Linux the folder is created for its owner only. It holds `board.db`, `t3-token.json` (mode 0600) while T3 Code is connected, and two small files that say a board is running. A second `boardlings` on the same folder opens the first one instead, or stops with an error when it asks for something the first one does not do, such as `--require-key`.
+`BOARDLINGS_DATA` changes it. On macOS and Linux the folder is created for its owner only. It holds `board.db`, a `space-<id>.db` for each other space, `t3-token.json` (mode 0600) while T3 Code is connected, and two small files that say a board is running. A second `boardlings` on the same folder opens the first one instead, or stops with an error when it asks for something the first one does not do, such as `--require-key`.
 
 `boardlings demo` keeps everything in memory and cannot connect to anything.
 

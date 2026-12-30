@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { languages } from "../web/strings.js";
-import { launch } from "./browser.mjs";
+import { launch, sleep } from "./browser.mjs";
 import { board } from "./board.mjs";
 import { fakeT3, thread } from "./fake-t3.mjs";
 
@@ -11,7 +11,7 @@ before(async () => { browser = await launch(); });
 after(() => browser.close());
 
 // Names, addresses and what an agent or a person wrote: the same in every language.
-const NAMES = ["Boardlings", "T3 Code", "Maple", "Comet", "Biscuit", "Orbit", "Juniper", "storefront", "corner-shop", "field-guide", "model-x", "workshop", "builder", "t3 auth pairing create --scope orchestration:read",
+const NAMES = ["Boardlings", "T3 Code", "Maple", "Comet", "Biscuit", "Orbit", "Juniper", "storefront", "corner-shop", "field-guide", "print-room", "Studio", "model-x", "workshop", "builder", "t3 auth pairing create --scope orchestration:read",
   "Which color for the button?", "Qual a cor do botão?", "Rebuild the index", "Reading the logs", "nobody has this"];
 // Browsers do not agree on "5m ago" and "5 min. ago".
 const DATES = {
@@ -115,7 +115,7 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
       const n = p.opened.length;
       await p.click("#t3-now .actions .strong");
       await p.has("#t3-now h3", say.t3ConnectingHead);
-      for (let i = 0; i < 100 && !p.opened[n]?.url.includes("/oauth/authorize"); i++) await new Promise((ok) => setTimeout(ok, 50));
+      for (let i = 0; i < 100 && !p.opened[n]?.url.includes("/oauth/authorize"); i++) await sleep(50);
       await p.cdp("Page.bringToFront");
       return p.opened[n].url;
     };
@@ -162,6 +162,42 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
     await p.has("#t3-problem", say.t3GoneHalf);
     await p.has("#t3-now .hint", say.t3_revoke_there);
     await check(p, "disconnected on one side");
+  });
+
+  test(`${language}: spaces`, async (t) => {
+    const t3 = await fakeT3([thread("a", "Rebuild the index", "running"), thread("b", "Which color for the button?", "running", { projectId: "p2" })]);
+    const b = await board({ demo: false, t3: t3.origin }), p = await browser.page({ language });
+    t.after(async () => { await p.close(); await b.close(); await t3.close(); });
+    b.command(["space", "new", "Studio"]); // the main one has no name of its own, so the page gives it one
+    for (const [space, column] of [["main", "you"], ["studio", "you"], ["studio", "you"]]) await b.ask("POST", "/api/cards?space=" + space, { title: "Rebuild the index", column });
+    let url;
+    for (let i = 0; i < 100 && !url; i++) url = await b.ask("POST", "/api/t3/connect").then((x) => x.url, () => sleep(50));
+    await fetch(/href="([^"]+)"/.exec(await fetch(url).then((x) => x.text()))[1].replace(/&amp;/g, "&"));
+    await p.go(b.url);
+    await p.has("#spaces", say.everything);
+    await p.has(".card .space", say.spaceMain);
+    await p.has(".t3-state", say.t3On);
+    await check(p, "every space together");
+    assert.deepEqual(await p.run(() => [...document.querySelectorAll(".space-pick")].map((x) => x.getAttribute("aria-label"))), [[say.everything, 3], [say.spaceMain, 1], ["Studio", 2]].map(([name, n]) => say.spaceNeeds[n === 1 ? "one" : "other"].replace("{name}", name).replace("{n}", n)));
+    await p.click("#new");
+    await p.has("#drawer label", say.fieldSpace);
+    await check(p, "a new card, with a space to choose");
+    await p.key("Escape");
+    await p.click(".card-open");
+    await check(p, "a card in a space");
+    await p.key("Escape");
+    await p.click("#t3-open");
+    await p.has("#t3-places h3", say.placesHead);
+    await p.has("#t3-places .hint", say.spaceMain);
+    await check(p, "where each project goes");
+    await p.key("Escape");
+    await p.run(async () => { const { S, render } = await import("/board.js"); S.spaces[1].broken = true; render(); });
+    await p.has("#bar", say.spaceBroken.replace("{name}", "Studio"));
+    await check(p, "a space that did not open");
+    await p.click('.space-pick[data-space="studio"]');
+    b.command(["space", "delete", "studio"], "studio\n");
+    await p.has(".toast", say.spaceGone);
+    await check(p, "a space that was deleted");
   });
 
   test(`${language}: the access key page`, async (t) => {

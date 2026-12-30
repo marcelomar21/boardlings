@@ -184,7 +184,7 @@ async fn off_loopback_everything_needs_the_key() {
     assert_eq!(raw(p, "GET", "/api/board", &[("Host", &host), ("Cookie", "boardlings_session=made-up")], None).await.status, 401);
     // A wrong key is not saved by a good cookie, and an agent's key does not open the entry.
     assert_eq!(raw(p, "GET", "/api/board", &[("Host", &host), ("Cookie", &session), ("Authorization", "Bearer nope")], None).await.status, 401);
-    let agent = b.app.access.new_key("builder", false).unwrap();
+    let agent = b.app.access.new_key("builder", false, "main").unwrap();
     assert_eq!(b.with_key(&agent, "GET", "/api/board", json!({})).await.status, 200);
 
     assert_eq!(enter(json!({ "key": agent }).to_string(), page()).await.status, 401);
@@ -214,7 +214,7 @@ fn keys_are_stored_as_digests() {
     let d = Temp::new();
     let f = d.0.join("board.db");
     let a = boardlings::access::Access::open(Some(&f)).unwrap();
-    let (agent, access) = (a.new_key("builder", false).unwrap(), a.new_access_key().unwrap());
+    let (agent, access) = (a.new_key("builder", false, "main").unwrap(), a.new_access_key().unwrap());
     let session = a.enter(&access).unwrap().unwrap();
     let mut raw = String::new();
     for f in ["board.db", "board.db-wal"] {
@@ -322,7 +322,7 @@ async fn leaving_ends_the_session_on_the_server() {
         // A copy of the cookie is worth nothing now, and the other device stays in.
         assert_eq!((see(&one).await, see(&other).await), (401, 200));
         assert_eq!(raw(p, "POST", "/api/leave", &[("Cookie", &one), OURS, JSON], Some("{}")).await.status, 401);
-        let agent = b.app.access.new_key("builder", false).unwrap();
+        let agent = b.app.access.new_key("builder", false, "main").unwrap();
         assert_eq!(b.with_key(&agent, "POST", "/api/leave", json!({})).await.status, 403);
         // Another service at this address planted a cookie of the same name in front of the real ones.
         let third = enter().await;
@@ -338,7 +338,7 @@ async fn slow_visitors_do_not_stop_the_board() {
     use tokio::io::AsyncWriteExt;
     let b = board(Setup { host: Some("board.example"), ..Default::default() }).await;
     let key = b.app.access.new_access_key().unwrap();
-    let agent = b.app.access.new_key("builder", false).unwrap();
+    let agent = b.app.access.new_key("builder", false, "main").unwrap();
     // The entry, and what is open without the key: nobody writes there, so nobody waits for what they send.
     for path in ["/enter", "/health", "/base.css"] {
         let mut slow = vec![];

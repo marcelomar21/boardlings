@@ -46,6 +46,10 @@ The fields of the answer are not a promise from T3 Code, so each one is read on 
 
 Agents with a Boardlings key do not see these cards, unless the key was made with `--with-t3`.
 
+## With more than one space
+
+Every project goes to the main space until you choose another one, on the board, under **T3 Code**. The choice takes the conversations it already has along, and the old space keeps nothing about them. A subagent stays with the conversation that started it. Boardlings keeps only the id of the project, and keeps it after you disconnect, so that connecting again does not put a project back in the main space.
+
 ## When something goes wrong
 
 | State | Meaning |

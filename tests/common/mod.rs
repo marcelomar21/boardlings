@@ -8,8 +8,8 @@ use axum::{Form, Json, Router};
 use boardlings::{
     access::Access,
     client::{Origin, Who},
-    demo::Demo,
     http, net, paths,
+    spaces::Spaces,
     store::Store,
     t3, util,
 };
@@ -129,18 +129,17 @@ pub async fn board_in(dir: Arc<Temp>, s: Setup) -> Board {
     let l = net::listen("127.0.0.1:0".parse().unwrap()).unwrap();
     let port = l.local_addr().unwrap().port();
     let file = dir.0.join(paths::DATABASE);
-    let store = Arc::new(Store::open(Some(&file)).unwrap());
     if !s.demo {
-        store.set("demo", "off").unwrap();
+        Store::open(Some(&file)).unwrap().set("demo", "off").unwrap();
     }
     let token = dir.0.join(paths::TOKEN);
-    let demo = Arc::new(Demo::new(store.clone(), false, t3::stored(&token).is_some()).unwrap());
+    let access = Arc::new(Access::open(Some(&file)).unwrap());
+    let spaces = Arc::new(Spaces::open(Some(dir.0.clone()), access.clone(), false, t3::stored(&token).is_some()).unwrap());
     let candidates = s.t3.iter().map(|p| Origin::parse(&format!("http://127.0.0.1:{p}")).unwrap()).collect();
     let config = t3::Config { token: Some(token), candidates, cli: s.cli, port, every: Duration::from_millis(s.every.unwrap_or(40)), look_again: Duration::from_millis(s.look_again.unwrap_or(30_000)), owner };
-    let link = Arc::new(t3::T3::new(config, store.clone(), demo.clone()).unwrap());
-    let access = Access::open(Some(&file)).unwrap();
+    let link = Arc::new(t3::T3::new(config, spaces.clone(), access.clone()).unwrap());
     let hosts = http::Hosts { port, extra: s.host.map(String::from), public: s.public.map(|p| http::public_host(p).unwrap()) };
-    let app = Arc::new(http::App::new(store, access, link, demo, hosts, s.host.is_some() || s.public.is_some()));
+    let app = Arc::new(http::App::new(spaces, access, link, hosts, s.host.is_some() || s.public.is_some()));
     tokio::spawn(net::serve(l, http::routes(app.clone()), Duration::from_secs(5)));
     if s.background {
         http::background(&app);
@@ -189,6 +188,17 @@ impl Live {
         let mut l = Self(s, String::new());
         l.until("hello").await;
         l
+    }
+    /// Reads until the server ends the line, with an empty chunk, and returns all of it.
+    pub async fn rest(mut self) -> String {
+        let t = Instant::now();
+        while !self.1.ends_with("\r\n0\r\n\r\n") {
+            let mut b = [0; 4096];
+            let n = tokio::time::timeout(Duration::from_secs(10).saturating_sub(t.elapsed()), self.0.read(&mut b)).await.unwrap_or_else(|_| panic!("the line stayed open\n{}", self.1)).unwrap();
+            assert!(n > 0, "cut without an end\n{}", self.1);
+            self.1 += &String::from_utf8_lossy(&b[..n]);
+        }
+        self.1
     }
     /// Reads until the event with `mark` is complete, and returns everything up to its end.
     pub async fn until(&mut self, mark: &str) -> String {
@@ -338,7 +348,7 @@ async fn tools(State(f): F, h: HeaderMap, Json(m): Json<Value>) -> Response {
             let next = (at + rows.len() < f.threads.len()).then_some(at + rows.len());
             json!({ "threads": rows, "nextCursor": next, "total": f.threads.len() })
         }
-        "t3_project_list" => json!({ "projects": [{ "id": "p1", "title": "corner-shop", "workspaceRoot": "/made/up/path" }], "nextCursor": null }),
+        "t3_project_list" => json!({ "projects": [{ "id": "p1", "title": "corner-shop", "workspaceRoot": "/made/up/path" }, { "id": "p2", "title": "side-garden" }], "nextCursor": null }),
         _ => panic!("Boardlings called {name}"),
     };
     let r = json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "content": [{ "type": "text", "text": data.to_string() }], "structuredContent": data, "isError": false } });

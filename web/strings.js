@@ -13,6 +13,11 @@ const en = {
   agentFiltered: "Only cards by {name}", showAll: "Show all",
   stateWorking: "Working", stateWaiting: "Waiting", stateIdle: "Idle", stateAway: "Away",
 
+  spaces: "Spaces", everything: "Everything", spaceMain: "Main", fieldSpace: "Space",
+  spaceNeeds: { one: "{name}, {n} card needs you", other: "{name}, {n} cards need you" },
+  spaceGone: "This space was deleted.", spaceBroken: "The space {name} did not open. Its cards are not here.",
+  placesHead: "Where each project goes", placesHint: "A new project goes to {name}.",
+
   search: "Search cards", newCard: "New card", theme: "Switch between light and dark",
   liveOn: "Live", liveStarting: "Connecting…", liveRetry: "Reconnecting…", liveError: "Offline",
   sayLost: "Connection lost. Trying again.", sayBack: "Connection is back.",
@@ -139,6 +144,11 @@ const pt = {
   agents: "Agentes", agentsNone: "Nenhum agente ativo.", agentFilter: "{name}, {state}. Mostrar só os cartões deste agente.",
   agentFiltered: "Só os cartões de {name}", showAll: "Mostrar todos",
   stateWorking: "Trabalhando", stateWaiting: "Esperando", stateIdle: "Livre", stateAway: "Fora",
+
+  spaces: "Espaços", everything: "Tudo", spaceMain: "Principal", fieldSpace: "Espaço",
+  spaceNeeds: { one: "{name}, {n} cartão com você", other: "{name}, {n} cartões com você" },
+  spaceGone: "Este espaço foi apagado.", spaceBroken: "O espaço {name} não abriu. Os cartões dele não estão aqui.",
+  placesHead: "Para onde vai cada projeto", placesHint: "Um projeto novo vai para {name}.",
 
   search: "Buscar cartões", newCard: "Novo cartão", theme: "Alternar entre claro e escuro",
   liveOn: "Ao vivo", liveStarting: "Conectando…", liveRetry: "Reconectando…", liveError: "Sem conexão",

@@ -77,7 +77,7 @@ test("whatever the server says by itself has a sentence on the page", () => {
   assert.deepEqual([...rust("store.rs").matchAll(/"code": "(\w+)"/g)].map((m) => m[1]).sort(), ["finished", "silent"]);
   // Refusals: a sentence of its own, or one of these, where the status says enough or the page never causes it.
   const own = [...files["said.js"].matchAll(/"(\d{3} \w+)": "/g)].map((m) => m[1]);
-  const status = ["400 bad_json", "400 not_json", "422 bad_field", "422 bad_column", "422 unknown_field", "422 no_step", "422 bad_name", "422 bad_arguments", "404 not_found", "409 name_taken", "409 read_only", "409 stale", "409 done", "409 taken", "413 too_large", "429 too_many_tabs", "429 too_many_tries", "503 busy", "503 storage"];
+  const status = ["400 bad_json", "400 not_json", "422 bad_field", "422 bad_column", "422 unknown_field", "422 no_step", "422 bad_name", "422 bad_arguments", "404 not_found", "409 name_taken", "409 main_space", "409 read_only", "409 stale", "409 done", "409 taken", "413 too_large", "429 too_many_tabs", "429 too_many_tries", "503 busy", "503 storage"];
   const sent = new Set(readdirSync(new URL("../src/", import.meta.url)).flatMap((f) => [...rust(f).matchAll(/\b(?:Fail|fail)\((\d{3}), "(\w+)"/g)].map((m) => m[1] + " " + m[2])).filter((x) => !/^40[13] /.test(x)));
   assert.deepEqual([...sent].filter((x) => !own.includes(x) && !status.includes(x)), [], "say it in web/said.js");
   assert.deepEqual([...own, ...status].filter((x) => !sent.has(x)), [], "the server does not send it any more");
