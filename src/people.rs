@@ -72,7 +72,7 @@ fn keep_an_owner(c: &Connection) -> Res<()> {
 impl Access {
     pub fn people(&self) -> Res<Vec<Person>> {
         let c = lock(&self.con);
-        let emails: Vec<String> = c.prepare("SELECT email FROM people ORDER BY owner DESC, created, email")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        let emails: Vec<String> = c.prepare("SELECT email FROM people ORDER BY owner DESC, email")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
         let mut all = vec![];
         for e in emails {
             all.extend(read(&c, &e)?);

@@ -34,7 +34,8 @@ export async function board({ demo = true, host = null, t3 = null, port = null }
       await sleep(100);
     }
   };
-  it.stop = async () => { if (it.child.exitCode != null) return; const gone = new Promise((ok) => it.child.once("exit", ok)); it.child.kill(); await Promise.race([gone, sleep(3000).then(() => it.child.kill("SIGKILL"))]); };
+  // This one, even if another was started before the time is up.
+  it.stop = async () => { const child = it.child; if (child.exitCode != null) return; const gone = new Promise((ok) => child.once("exit", ok)); child.kill(); await Promise.race([gone, sleep(3000).then(() => child.kill("SIGKILL"))]); };
   it.close = async () => { await it.stop(); rmSync(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); };
   /** The access key, which the program shows once. */
   it.key = async () => {

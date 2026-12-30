@@ -219,6 +219,14 @@ impl Live {
         l.until("hello").await;
         l
     }
+    /// Panics if the server ends the line right away.
+    pub async fn stays(&mut self) {
+        let mut b = [0; 4096];
+        if let Ok(n) = tokio::time::timeout(Duration::from_millis(50), self.0.read(&mut b)).await {
+            self.1 += &String::from_utf8_lossy(&b[..n.unwrap()]);
+        }
+        assert!(!self.1.contains("event: reload") && !self.1.ends_with("0\r\n\r\n"), "the line did not stay open\n{}", self.1);
+    }
     /// Reads until the server ends the line, with an empty chunk, and returns all of it.
     pub async fn rest(mut self) -> String {
         let t = Instant::now();

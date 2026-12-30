@@ -750,7 +750,10 @@ async fn a_folder_with_people_goes_to_the_version_before_and_back() {
     for (path, title) in [("/api/cards", "In the main one"), ("/api/cards?space=studio", "Only in the studio")] {
         assert_eq!(raw(r.1, "POST", path, &page, Some(&json!({ "title": title }).to_string())).await.status, 201);
     }
+    // The example is made again at each start, with new times.
+    assert_eq!(raw(r.1, "POST", "/api/demo", &page, Some("{\"on\":false}")).await.status, 200);
     let before = raw(r.1, "GET", "/api/board?space=all", &[], None).await.json()["cards"].clone();
+    assert_eq!(before.as_array().unwrap().len(), 2);
     drop(r);
 
     assert!(run(&t.0, &["people", "owner", "ana@example.com"]).0 && run(&t.0, &["people", "add", "bo@example.com", "--space", "studio"]).0);

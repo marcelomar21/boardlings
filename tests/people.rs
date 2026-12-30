@@ -195,6 +195,19 @@ async fn a_guest_does_not_know_that_there_are_other_spaces() {
 fn head(cookie: &str) -> String {
     format!("Host: {NAME}\r\nCookie: {cookie}\r\n")
 }
+/// An open line, as the page asks for it: from what it just read. Without that the server would end it at once, and a test that waits for the
+/// end would see nothing. `space`: `all`, or one of them.
+async fn line(b: &Board, cookie: &str, space: &str) -> Live {
+    let read = b.at(cookie, "GET", &format!("/api/board?space={space}"), None).await.json();
+    let since = match &read["seq"] {
+        Value::Object(all) => all.iter().map(|(id, n)| format!("{id}:{n}")).collect::<Vec<_>>().join(","),
+        n => n.to_string(),
+    };
+    let list = read["list"].as_str().map(|l| format!("&list={l}")).unwrap_or_default();
+    let mut l = Live::open_as(b.port, &format!("/api/live?space={space}&since={since}{list}"), &head(cookie)).await;
+    l.stays().await;
+    l
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn conversations_only_reach_a_guest_who_may_see_them() {
@@ -247,15 +260,16 @@ async fn whoever_is_removed_stops_receiving_at_once() {
     let ana = cookie(&b, ANA);
     // On the board, with two devices open.
     let (one, two) = (b.inside(&p, BO).await, b.inside(&p, BO).await);
-    let lines = (Live::open_as(b.port, "/api/live?space=all", &head(&one)).await, Live::open_as(b.port, "/api/live?space=studio", &head(&two)).await);
+    let lines = (line(&b, &one, "all").await, line(&b, &two, "studio").await);
     let r = b.at(&ana, "DELETE", "/api/people/bo%40example.com", None).await;
     assert_eq!(r.status, 403, "without our header");
     let r = raw(b.port, "DELETE", "/api/people/bo%40example.com", &[("Host", NAME), ("Cookie", &ana), OURS], None).await;
     assert_eq!((r.status, r.json()["people"].as_array().unwrap().len()), (200, 1));
-    b.at(&ana, "POST", "/api/cards?space=studio", Some(json!({ "title": "After the goodbye" }))).await;
-    for l in [lines.0, lines.1] {
-        assert!(!l.rest().await.contains("After the goodbye"));
-    }
+    // Both close by themselves: nothing has happened on the board since.
+    let t = std::time::Instant::now();
+    lines.0.rest().await;
+    lines.1.rest().await;
+    assert!(t.elapsed() < Duration::from_secs(3));
     for c in [&one, &two] {
         assert_eq!(b.at(c, "GET", "/api/board", None).await.status, 401);
     }
@@ -267,7 +281,7 @@ async fn whoever_is_removed_stops_receiving_at_once() {
     // From the terminal: another program, with its own connection to the same file.
     let terminal = boardlings::access::Access::open(Some(&b.dir.0.join("board.db"))).unwrap();
     let bo = cookie(&b, BO);
-    let l = Live::open_as(b.port, "/api/live?space=studio", &head(&bo)).await;
+    let l = line(&b, &bo, "studio").await;
     terminal.remove_person(BO, false).unwrap();
     // The very next event, without waiting for the board to look at the list.
     b.at(&ana, "POST", "/api/cards?space=studio", Some(json!({ "title": "After the command" }))).await;
@@ -275,7 +289,7 @@ async fn whoever_is_removed_stops_receiving_at_once() {
     // And with no event at all.
     b.app.access.set_person(BO, false, false, &["studio".into()], true).unwrap();
     tokio::time::sleep(Duration::from_millis(1100)).await;
-    let l = Live::open_as(b.port, "/api/live?space=studio", &head(&cookie(&b, BO))).await;
+    let l = line(&b, &cookie(&b, BO), "studio").await;
     let t = std::time::Instant::now();
     terminal.remove_person(BO, false).unwrap();
     l.rest().await;
@@ -290,7 +304,7 @@ async fn a_guest_loses_only_the_space_that_closed() {
     let sees = async || b.at(&bo, "GET", "/api/board?space=all", None).await.json()["spaces"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     assert_eq!(set(json!(["studio", "main"])).await, 200);
     assert_eq!(sees().await, ["main", "studio"]);
-    let l = Live::open_as(b.port, "/api/live?space=all", &head(&bo)).await;
+    let l = line(&b, &bo, "all").await;
     assert_eq!(set(json!(["main"])).await, 200);
     assert!(l.rest().await.contains("reload"));
     assert_eq!((sees().await, b.at(&bo, "GET", "/api/board?space=studio", None).await.status), (vec!["main".to_string()], 404));
@@ -313,12 +327,12 @@ async fn signs_out_of_one_device_or_of_all() {
     let (one, two, three) = (b.inside(&p, ANA).await, b.inside(&p, ANA).await, b.inside(&p, ANA).await);
     let (bo, with_key, with_key_too) = (b.inside(&p, BO).await, spare().await, spare().await);
     let is_in = async |c: &str| b.at(c, "GET", "/api/board", None).await.status == 200;
-    let l = Live::open_as(b.port, "/api/live", &head(&one)).await;
+    let l = line(&b, &one, "main").await;
     let r = b.at(&one, "POST", "/api/leave", Some(json!({}))).await;
     assert!(r.status == 204 && r.header("set-cookie").unwrap().contains("Max-Age=0"));
     l.rest().await;
     assert!(!is_in(&one).await && is_in(&two).await && is_in(&three).await);
-    let l = Live::open_as(b.port, "/api/live", &head(&three)).await;
+    let l = line(&b, &three, "main").await;
     assert_eq!(b.at(&two, "POST", "/api/leave", Some(json!({ "everywhere": true }))).await.status, 204);
     l.rest().await;
     assert!(!is_in(&two).await && !is_in(&three).await);
@@ -333,11 +347,11 @@ async fn the_open_lines_of_a_guest_do_not_use_up_those_of_the_owner() {
     let (ana, bo) = (cookie(&b, ANA), cookie(&b, BO));
     let mut open = vec![];
     for _ in 0..12 {
-        open.push(Live::open_as(b.port, "/api/live", &head(&bo)).await);
+        open.push(line(&b, &bo, "studio").await);
     }
     let r = b.at(&bo, "GET", "/api/live", None).await;
     assert_eq!((r.status, r.json()["error"].as_str()), (429, Some("too_many_tabs")));
-    Live::open_as(b.port, "/api/live", &head(&ana)).await;
+    line(&b, &ana, "main").await;
     drop(open);
 }
 
