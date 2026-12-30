@@ -8,7 +8,7 @@ import { comments, history } from "/talk.js";
 import { archive, proofOf, storable } from "/archive.js";
 import { resting } from "/resting.js";
 import { drawMachines, machineOf, lostText } from "/machines.js";
-import { S, many, current, spaceName, columnName, agentStateName, reasonName, pullLabel, linkName, stepOf, toast, cardEl, whyLines, missingNames } from "/board.js";
+import { S, many, guest, settles, current, spaceName, columnName, agentStateName, reasonName, pullLabel, linkName, stepOf, toast, cardEl, whyLines, missingNames } from "/board.js";
 
 let act = {}, view = null; // view: { kind: "card" | "new" | "finish" | "archive" | "resting" | "t3" | "rules", id, ... }
 const drawer = () => byId("drawer");
@@ -73,7 +73,7 @@ export function openCard(id) {
     return;
   }
   const mine = { kind: "card", id, sig: JSON.stringify(card), version: card.version };
-  const talk = comments(card, { ...said(card), write: (text) => act.comment(card, text), erase: (n) => act.uncomment(card, n) });
+  const talk = comments(card, { ...said(card), write: (text) => act.comment(card, text), erase: !guest() && ((n) => act.uncomment(card, n)) });
   const past = card.source !== "demo" && history(card, said(card, "history")); // the example has none
   const f = cardForm(card, async () => {
     const current = S.cards.get(id) || card, changed = f.changes();
@@ -87,7 +87,7 @@ export function openCard(id) {
   }, { space: card.space, explain, shut, extra: (ask) => [storable(card) && button("archiveIt", async () => {
     if (mine.dirty()) { f.notice.textContent = t("saveFirst"); return; }
     try { await act.archive(id); shut(); } catch (error) { f.notice.textContent = explain(error); }
-  }), button("remove", () => ask("removeAsk", "remove", async () => {
+  }), settles(card) && button("remove", () => ask("removeAsk", "remove", async () => {
     try { await act.remove(id); f.settle(); shut(); toast(t("removed")); } catch (error) { f.notice.textContent = explain(error); }
   }, "keep"), "danger push")].filter(Boolean) });
   const why = h("div", { class: "why" }, ...whyLines(card)), proof = proofOf(card, { class: "button" });

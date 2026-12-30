@@ -107,7 +107,9 @@ A cookie belongs to an address, not to a port. When you open the board at an add
 
 `--sign-in` puts an account in the place of the access key. How to set it up is in [server.md](server.md).
 
-The guard finds out who is calling, and settles two things before any route runs: the spaces, as for a key, and whether a guest may use this route at all. The list of what a guest may do is short and is in one place, `guest_may`. A route that is not on it is closed to guests, so a new one starts closed. `tests/people.rs` has a table with every route and every role, and fails when a route is missing from it.
+The guard finds out who is calling, and settles two things before any route runs: the spaces, as for a key, and whether a guest may use this route at all. The list of what a guest may do is short and is in one place, `guest_may`. A route that is not on it is closed to guests, so a new one starts closed. `tests/people.rs` has a table with every route, method and role, and fails when one is missing from it.
+
+It also says which kind of person is writing. `Actor::You` settles what only the person settles: an owner, or the guest that the rules of the space name (`Access::called`). Everybody else who has an account is `Actor::Guest`, and `rules.rs` refuses them the same things as an agent there. Only an owner writes the list of people and the rules, so nobody becomes that person on their own. That is why the name from the account provider does not count.
 
 It does this twice. The first time is before it waits for anything, so that a stranger holds no place. The second is when the body has arrived and there is a place to run in, because that can take seconds, and somebody may have been removed meanwhile. A change in the list of people looks once more inside the transaction that writes it. What a caller sends is read in places of their own, so a slow one only holds up themselves.
 

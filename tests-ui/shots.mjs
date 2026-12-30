@@ -45,6 +45,13 @@ const fill = async (b) => {
   b.command(["people", "add", "bo@example.com", "--space", "studio"]);
   b.command(["people", "add", "cy@example.com", "--space", "studio,garden", "--with-t3"]);
   b.command(["people", "add", "eve@example.com", "--space", "garden"]);
+  await b.ask("PATCH", "/api/rules?space=studio", { owner: "Ana", personTag: "ana decide" });
+  const lease = await b.ask("POST", "/api/cards?space=studio", { title: "Assinar o contrato do ateliê", assignee: "Ana", tags: ["ana decide", "contrato"], due: "2099-02-03", note: "A dona do prédio quer de volta nesta semana." });
+  await b.ask("POST", `/api/cards/${lease.id}/comments?space=studio`, { text: "Falta conferir a página 3." });
+  for (const title of ["Encomendar a tinta", "Comparar três gráficas", "Pintar a parede dos fundos"]) {
+    const { id } = await b.ask("POST", "/api/cards?space=studio", { title, column: "done", proof: "Vi pronto na segunda." });
+    if (title !== "Encomendar a tinta") await b.ask("POST", `/api/cards/${id}/archive?space=studio`);
+  }
   for (const [space, title, column] of [["main", "Pick a color for the hallway", "you"], ["main", "Buy soil for the balcony", "next"], ["studio", "Approve the autumn poster", "you"], ["studio", "Choose the paper", "you"], ["studio", "Write the release notes", "next"], ["garden", "Draw the beds by season", "you"]]) await b.ask("POST", "/api/cards?space=" + space, { title, column });
 };
 const [signed, spare] = await Promise.all([signedBoard(accounts, { fill }), signedBoard(accounts, { spareKey: true })]);
@@ -151,7 +158,11 @@ try {
     await shoot(`signin-enter-${look}`, signed, door);
     await shoot(`signin-people-panel-${look}`, signed, door, [as("ana@example.com"), people]);
     await shoot(`signin-guest-${look}`, signed, door, [as("bo@example.com"), cards]);
+    await shoot(`signin-only-person-card-${look}`, signed, door, [as("bo@example.com"), cards, (p) => p.click(".card-open", "Assinar o contrato"), (p) => p.has(".talk", "página 3")]);
     if (dark) return;
+    await shoot(`signin-guest-done-${look}`, signed, door, [as("bo@example.com"), cards, tab("done")]);
+    await shoot(`signin-guest-archive-panel-${look}`, signed, door, [as("bo@example.com"), cards, tab("done"), (p) => p.click("#column-done .stored-open"), (p) => p.click(".stored summary", "Pintar a parede")]);
+    await shoot(`signin-owner-archive-panel-${look}`, signed, door, [as("ana@example.com"), cards, pick("Studio"), tab("done"), (p) => p.click("#column-done .stored-open")]);
     await shoot(`signin-enter-english-${look}`, signed, { ...door, language: "en-US" });
     await shoot(`signin-enter-spare-${look}`, spare, door);
     await shoot(`signin-owner-${look}`, signed, door, [as("ana@example.com"), cards, bottom]);

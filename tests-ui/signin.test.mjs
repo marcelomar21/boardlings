@@ -102,6 +102,57 @@ test("an owner enters, changes the list, and a guest sees only what was chosen",
   clean(ana); clean(bo);
   await ana.close(); await bo.close();
 });
+test("a guest sees whose a card is, and what only the owners change is not there", async () => {
+  // On this board Bo is the person of the garden, and somebody else is the one of the studio.
+  const own = await signedBoard(provider, { fill: async (b) => {
+    await fill(b);
+    b.command(["people", "add", BO, "--space", "studio,garden"]);
+    for (const [space, owner] of [["studio", "Cy Reis"], ["garden", "Bo"]]) {
+      await b.ask("PATCH", "/api/rules?space=" + space, { owner, personTag: "needs-you" });
+      await b.ask("POST", "/api/cards?space=" + space, { title: "Sign for the " + space, assignee: owner, tags: ["needs-you"], note: "Page 2" });
+      const { id } = await b.ask("POST", "/api/cards?space=" + space, { title: "Ended in the " + space, column: "done" });
+      await b.ask("POST", `/api/cards/${id}/comments?space=${space}`, { text: "It went well" });
+      const old = await b.ask("POST", "/api/cards?space=" + space, { title: "Put away in the " + space, column: "done" });
+      await b.ask("POST", `/api/cards/${old.id}/archive?space=${space}`);
+    }
+  } });
+  const card = (title) => `.card[data-title="${title}"]`;
+  try {
+    const bo = await browser.page({ anyCertificate: true, language: "pt-BR", width: 390, height: 844, touch: true });
+    await bo.go(own.url);
+    await enterAs(bo, BO);
+    await bo.click(".space-pick", "Studio");
+    const inside = (title, selector) => bo.run((title, selector) => { const c = [...document.querySelectorAll(".card")].find((c) => c.querySelector("h3").textContent.includes(title)); return selector ? [...c.querySelectorAll(selector)].map((e) => e.innerText.trim()) : c.classList.contains("movable"); }, title, selector);
+    await bo.has(".card", "Sign for the studio");
+    assert.deepEqual([await inside("Sign for the studio", "[data-reason=only-you]"), await inside("Sign for the studio", ".stamp"), await inside("Sign for the studio")], [["Só Cy Reis resolve"], [], false]);
+    assert.equal((await inside("Water the plants", ".stamp")).length, 1);
+    await bo.click(".space-pick", "Garden");
+    await bo.has(".card", "Sign for the garden");
+    assert.deepEqual([await inside("Sign for the garden", "[data-reason=only-you]"), (await inside("Sign for the garden", ".stamp")).length], [["Só você resolve"], 1], "this one is theirs");
+    assert.deepEqual(await visible(bo, "#settings, #t3-open, #people, #resting"), []);
+    assert.ok(await fits(bo));
+
+    // The card of another person: it is read and commented, and not deleted. Of a comment, only an owner deletes.
+    await bo.click(".space-pick", "Studio");
+    await bo.click(".card-open", "Sign for the studio");
+    await bo.has(".drawer", "Só Cy Reis resolve");
+    assert.ok(!(await visible(bo, ".drawer button")).includes("Apagar"), String(await visible(bo, ".drawer button")));
+    await bo.close();
+
+    // The archive opens for a guest, card by card.
+    const wide = await browser.page({ anyCertificate: true, language: "pt-BR" });
+    await wide.go(own.url);
+    await enterAs(wide, BO);
+    await wide.click(".space-pick", "Studio");
+    await wide.has("#column-done .card", "Ended in the studio");
+    await wide.click("#column-done .stored-open");
+    await wide.has(".stored", "Put away in the studio");
+    const text = await visible(wide, "#drawer");
+    assert.ok(!text.join().includes("garden") && !text.join().includes("Guardar tudo"), text.join());
+    clean(wide);
+    await wide.close();
+  } finally { await own.close(); }
+});
 test("whoever is not on the list is told so, and may use another account", async () => {
   const p = await open({ width: 390, height: 844 });
   await p.click("#account-go");

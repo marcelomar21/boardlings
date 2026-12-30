@@ -136,7 +136,9 @@ boardlings people release bo@example.com                     # they have a new a
 
 | | Owner | Guest |
 |---|---|---|
-| Cards | Of every space, and all together | Of their spaces: reads, creates, changes and deletes |
+| Cards | Of every space, and all together | Of their spaces: reads, creates, changes, comments, puts away and deletes |
+| Cards that only one person settles | Yes | Only when the settings of the space have their name |
+| The settings of a space, putting away everything done | Yes | No |
 | The other spaces | Yes | Does not know that there are any |
 | Cards of T3 Code | Yes | Only when an owner allows it, and only in their spaces |
 | T3 Code connection, people, example | Yes | No |
@@ -145,6 +147,7 @@ The agent keys are made and ended on the server, so nobody sees them on the page
 
 Good to know:
 
+- In the settings of a space, **Your name** can be a guest: write their address, or what comes before the `@`, as `Ana Souza` for `ana.souza@example.com`. Then that guest settles the cards that wait for this person, and other guests only comment on them.
 - A session lasts seven days on each device. **Sign out** ends that one, and **Sign out of all devices** ends all of that person.
 - Closing an account at the provider does not end a session that is already here. Remove the person from the list too.
 - The list knows people by email address, and keeps the first account that comes in with each one. If your provider gives an old address to somebody new, they do not get in. When it is the same person with a new account, unlink the old one: **Unlink account** under **People**, or `boardlings people release`. Each provider has accounts of its own, so after a change of provider the first one to come in counts again.

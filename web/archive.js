@@ -1,7 +1,7 @@
 // The archive: cards that were done and put away. They are looked for here, read, and brought back.
 import { h, icon, memory, reconcile, isLink, linkIn, externalLink } from "/util.js";
 import { t, when, list } from "/strings.js";
-import { S, many, spaceName, askName } from "/board.js";
+import { S, many, guest, spaceName, askName } from "/board.js";
 import { comments, history } from "/talk.js";
 
 const button = (key, fn, extra = "") => h("button", { type: "button", class: "button " + extra, text: t(key), on: { click: fn } });
@@ -76,9 +76,9 @@ export function archive(first, act, { explain, words = "" }) {
     return li;
   }
   const ready = () => [...S.cards.values()].filter((card) => card.space === space() && storable(card)).length;
-  /** All that is done, at once. It can be undone only one by one, so it asks. */
+  /** All that is done, at once. It can be undone only one by one, so it asks. A guest puts them away one by one. */
   function rest() {
-    const n = ready();
+    const n = guest() ? 0 : ready();
     if (foot.firstChild && n) return; // the button, or its question: neither depends on how many there are
     foot.replaceChildren(...(n ? [button("archiveAll", () => {
       const no = button("notNow", () => { foot.replaceChildren(); rest(); foot.firstChild?.focus(); });

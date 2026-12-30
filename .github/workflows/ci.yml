@@ -92,6 +92,7 @@ jobs:
           published 0.2.0 ce120e44225670b5c8706897f347cc02866bd01833ff1e156f954c86b073a345
           published 0.2.1 30eca68ed69b722ccf1ed9340a6db52cfddbfc1c512c295b95df6f436995b243
           published 0.3.0 a6eb0ea6b6a3492ad593f1821e3c074e4687b4420d779771bae7f0356fd9fda9
+          published 0.4.0 1467f27c818853aa320fd0112ea31fcfc6e546873cecc1a8618de2f24a5b1ec3
       - run: cargo test --locked --no-fail-fast
       - name: Page tests
         if: runner.os == 'Linux' && hashFiles('tests-ui/run.mjs') != ''

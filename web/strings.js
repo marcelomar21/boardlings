@@ -61,7 +61,7 @@ const en = {
   mirror: "This card mirrors a conversation in T3 Code. To change it, open the conversation.",
   mirrorLost: "This card mirrors a conversation on a machine that stopped answering. It shows what was there the last time.",
   readOnly: "This card cannot be edited here.",
-  onlyYou: "Only you can settle this", waitingFor: "Waiting for {name}", waitingWho: "Say who it is waiting for", nextIs: "Next: {step}",
+  onlyYou: "Only you can settle this", onlyThem: "Only {name} can settle this", errOnlyYou: "Only the person this space belongs to can settle this card.", waitingFor: "Waiting for {name}", waitingWho: "Say who it is waiting for", nextIs: "Next: {step}",
   dueOn: "Due {day}", dueToday: "Due today", overdue: "Overdue: {day}", inCharge: "In charge: {name}", tagged: "Tag: {tag}",
   draftNeeds: "Draft. Missing: {what}", forAgents: "For an agent",
 
@@ -274,7 +274,7 @@ const pt = {
   mirror: "Este cartão espelha uma conversa do T3 Code. Para mudar, abra a conversa.",
   mirrorLost: "Este cartão espelha uma conversa de uma máquina que parou de responder. Ele mostra o que havia da última vez.",
   readOnly: "Este cartão não pode ser editado aqui.",
-  onlyYou: "Só você resolve", waitingFor: "Esperando {name}", waitingWho: "Falta dizer quem", nextIs: "Próximo: {step}",
+  onlyYou: "Só você resolve", onlyThem: "Só {name} resolve", errOnlyYou: "Só a pessoa a quem este espaço pertence resolve este cartão.", waitingFor: "Esperando {name}", waitingWho: "Falta dizer quem", nextIs: "Próximo: {step}",
   dueOn: "Prazo {day}", dueToday: "Vence hoje", overdue: "Atrasado: {day}", inCharge: "Responsável: {name}", tagged: "Etiqueta: {tag}",
   draftNeeds: "Rascunho. Falta: {what}", forAgents: "Para um agente",
 

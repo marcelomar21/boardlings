@@ -21,7 +21,22 @@ Only with `--sign-in`. Without it none of this exists: `/api/people` is a 404 fo
 - `POST /enter` answers 403 `no_access_key`, unless the board has `--spare-key`. Whoever enters with the key has the rights of an owner.
 - `GET /api/board` also has `signIn: true` and `me: { email, role: "owner" | "guest", t3 }`, or `null` for the access key. A key of an agent does not get these.
 
-An owner opens everything. A guest opens only the spaces they were given. For a guest, `?space=all` is all of theirs, no `space` is the first of theirs, any other space is a 404 `no_space`, and `spaces`, `list` and `threads` count only theirs. `t3` is `null` for a guest who may not see it. A guest may use the routes for reading and for cards, and `POST /api/leave`. Everywhere else the answer is 403 `owner_only`.
+An owner opens everything. A guest opens only the spaces they were given. For a guest, `?space=all` is all of theirs, no `space` is the first of theirs, any other space is a 404 `no_space`, and `spaces`, `list` and `threads` count only theirs. A guest who may not see T3 Code gets `t3: null` and none of its cards, neither at rest nor in the counts, and each of those cards answers 404 by its id.
+
+| | Owner | Guest | Key of an agent |
+|---|---|---|---|
+| Board, live line, comments, history, archive, queue and rules: reading | yes | in their spaces | in its space |
+| Cards: adding, changing, deleting | yes | yes, but see below | see [what an agent cannot do](#what-an-agent-cannot-do) |
+| Comments: writing | yes | yes | yes |
+| Comments: deleting | yes | 403 `owner_only` | 403 `person_only` |
+| One card into the archive, and back | yes | yes | 403 `person_only` |
+| Everything done into the archive, at once | yes | 403 `owner_only` | 403 `person_only` |
+| `POST /api/queue/take`, `POST /api/cards/:id/work` | 403 `agents_only` | 403 `agents_only` | yes |
+| Changing the rules, the example | yes | 403 `owner_only` | 403 `person_only` |
+| People, T3 Code | yes | 403 `owner_only` | 403 `person_only` |
+| `POST /api/leave` | yes | yes | 403 `person_only` |
+
+**What only the person settles.** The person is whoever the `owner` in the rules of the space names: one of the people on the list, by the whole address or by what comes before the `@`, where `Ana Souza` is `ana.souza@…` too. The owners of the board can always settle such a card. Another guest gets 409 `only_you` where an agent would, except that they may not delete it either way, and may write in the note and comment. When the name is of nobody on the list, or of two people, only the owners settle it. The name that an account provider sends does not count, since people choose it themselves. For a guest, the rules have one more field, `yours`: whether they are that person.
 
 For owners:
 

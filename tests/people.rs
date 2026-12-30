@@ -1,6 +1,7 @@
 //! What each role gets from each door, and that a guest learns nothing about what is not theirs.
 mod common;
 use boardlings::people::By;
+use boardlings::store::Actor;
 use common::provider::*;
 use common::*;
 use serde_json::{json, Value};
@@ -36,7 +37,7 @@ async fn status(port: u16, method: &str, path: &str, who: &(&str, String), body:
 /// Any answer but a refusal: the route itself has tests of its own.
 const DOES: u16 = 0;
 /// Method, path, body, and what comes of it for: nobody, an agent of the studio, a guest of the studio, an owner.
-/// `{here}` is a new card of the studio and `{there}` one of the main space.
+/// `{here}` is a new card of the studio, with the comment `{said}`, `{done}` one that is done, and `{there}` one of the main space.
 const TABLE: &[(&str, &str, &str, [u16; 4])] = &[
     // Open to anyone.
     ("GET", "/health", "", [200, 200, 200, 200]),
@@ -60,6 +61,24 @@ const TABLE: &[(&str, &str, &str, [u16; 4])] = &[
     ("GET", "/api/live?space=studio", "", [401, 200, 200, 200]),
     ("GET", "/api/live?space=main", "", [401, 404, 404, 200]),
     ("GET", "/api/live?space=all", "", [401, 404, 200, 200]),
+    ("GET", "/api/archive?space=studio", "", [401, 200, 200, 200]),
+    ("GET", "/api/archive?space=main", "", [401, 404, 404, 200]),
+    ("GET", "/api/archive?space=all", "", [401, 404, 404, 404]),
+    ("GET", "/api/queue?space=studio", "", [401, 200, 200, 200]),
+    ("GET", "/api/queue?space=main", "", [401, 404, 404, 200]),
+    ("GET", "/api/queue?space=all", "", [401, 404, 404, 404]),
+    ("GET", "/api/rules?space=studio", "", [401, 200, 200, 200]),
+    ("GET", "/api/rules?space=main", "", [401, 404, 404, 200]),
+    ("GET", "/api/rules?space=all", "", [401, 404, 404, 404]),
+    ("GET", "/api/cards/{here}/comments?space=studio", "", [401, 200, 200, 200]),
+    ("GET", "/api/cards/{there}/comments?space=main", "", [401, 404, 404, 200]),
+    ("GET", "/api/cards/{there}/comments?space=studio", "", [401, 404, 404, 404]),
+    ("GET", "/api/cards/{here}/history?space=studio", "", [401, 200, 200, 200]),
+    ("GET", "/api/cards/{there}/history?space=main", "", [401, 404, 404, 200]),
+    ("GET", "/api/cards/{there}/history?space=studio", "", [401, 404, 404, 404]),
+    // The queue is for whoever works from it. Before the cards below, so that this agent is not on one yet.
+    ("POST", "/api/queue/take?space=studio", "{\"step\":\"x\"}", [401, 200, 403, 403]),
+    ("POST", "/api/queue/take?space=main", "{\"step\":\"x\"}", [401, 404, 404, 403]),
     // Cards.
     ("POST", "/api/cards?space=studio", "{\"title\":\"x\"}", [401, 201, 201, 201]),
     ("POST", "/api/cards", "{\"title\":\"x\"}", [401, 201, 201, 201]),
@@ -75,7 +94,22 @@ const TABLE: &[(&str, &str, &str, [u16; 4])] = &[
     ("POST", "/api/cards/{there}/work?space=main", "{\"step\":\"x\"}", [401, 404, 404, 403]),
     ("DELETE", "/api/cards/{here}/work?space=studio", "", [401, 200, 200, 200]),
     ("DELETE", "/api/cards/{there}/work?space=main", "", [401, 404, 404, 200]),
+    ("POST", "/api/cards/{here}/comments?space=studio", "{\"text\":\"x\"}", [401, 201, 201, 201]),
+    ("POST", "/api/cards/{there}/comments?space=main", "{\"text\":\"x\"}", [401, 404, 404, 201]),
+    ("POST", "/api/cards/{there}/comments?space=studio", "{\"text\":\"x\"}", [401, 404, 404, 404]),
+    ("POST", "/api/cards/{done}/archive?space=studio", "", [401, 403, 200, 200]),
+    ("POST", "/api/cards/{there}/archive?space=main", "", [401, 404, 404, 409]),
+    ("POST", "/api/cards/{there}/archive?space=studio", "", [401, 403, 404, 404]),
+    ("DELETE", "/api/cards/{done}/archive?space=studio", "", [401, 403, 200, 200]),
+    ("DELETE", "/api/cards/{there}/archive?space=main", "", [401, 404, 404, 200]),
+    ("DELETE", "/api/cards/{there}/archive?space=studio", "", [401, 403, 404, 404]),
     // Only for the owners.
+    ("DELETE", "/api/cards/{here}/comments/{said}?space=studio", "", [401, 403, 403, 200]),
+    ("DELETE", "/api/cards/{there}/comments/{said}?space=main", "", [401, 404, 404, 404]),
+    ("POST", "/api/archive?space=studio", "", [401, 403, 403, 200]),
+    ("POST", "/api/archive?space=main", "", [401, 404, 404, 200]),
+    ("PATCH", "/api/rules?space=studio", "{\"proof\":false}", [401, 403, 403, 200]),
+    ("PATCH", "/api/rules?space=main", "{\"proof\":false}", [401, 404, 404, 200]),
     ("POST", "/api/demo?space=studio", "{\"on\":false}", [401, 403, 403, 200]),
     ("GET", "/api/people", "", [401, 403, 403, 200]),
     ("POST", "/api/people", "{\"email\":\"dee@example.com\",\"role\":\"owner\"}", [401, 403, 403, 200]),
@@ -102,36 +136,36 @@ const TABLE: &[(&str, &str, &str, [u16; 4])] = &[
 async fn every_route_for_every_role() {
     let (b, _) = with_guest(Setup::default()).await;
     let key = b.app.access.new_key("printer", false, "studio").unwrap();
-    // Every route the server has is in the table, so a new one cannot be forgotten here.
+    // Every route the server has is in the table, with every method, so a new one cannot be forgotten here.
     let source = include_str!("../src/http.rs");
-    let mut routes: Vec<&str> = source[source.find("pub fn routes").unwrap()..].split(".route(").skip(1).map(|r| r.split(',').next().unwrap().trim().trim_matches('"')).collect();
-    for r in &mut routes {
-        *r = match *r {
+    let mut found = 0;
+    for r in source[source.find("pub fn routes").unwrap()..].split(".route(").skip(1) {
+        let (route, does) = r.split_once(',').unwrap();
+        let route = match route.trim().trim_matches('"') {
             "signin::START" => boardlings::signin::START,
             "signin::BACK" => boardlings::signin::BACK,
             r => r,
         };
-        let head = r.split('{').next().unwrap();
-        let tail = r.split('}').nth(1).unwrap_or("");
-        assert!(
-            TABLE.iter().any(|t| {
-                let p = t.1.split('?').next().unwrap();
-                if r.contains('{') {
-                    p.len() > head.len() && p.starts_with(head) && p.ends_with(tail)
-                } else {
-                    p == *r
-                }
-            }),
-            "{r} is not in the table"
-        );
+        let fits = |path: &str| {
+            let (a, b): (Vec<_>, Vec<_>) = (route.split('/').collect(), path.split('?').next().unwrap().split('/').collect());
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| *a == b || a.starts_with('{'))
+        };
+        for (word, method) in [("get(", "GET"), ("post(", "POST"), ("patch(", "PATCH"), ("delete(", "DELETE")] {
+            if does.contains(word) {
+                found += 1;
+                assert!(TABLE.iter().any(|t| t.0 == method && fits(t.1)), "{method} {route} is not in the table");
+            }
+        }
     }
-    assert!(routes.len() > 15);
+    assert!(found > 30, "{found}");
 
     let mut wrong = vec![];
     for (method, path, body, want) in TABLE {
         for (n, role) in ["nobody", "agent", "guest", "owner"].iter().enumerate() {
-            let card = |space: &str| b.app.spaces.get(space).unwrap().store.create(&boardlings::store::Actor::You, &json!({ "title": "A card" })).unwrap().id;
-            let path = path.replace("{here}", &card("studio")).replace("{there}", &card("main"));
+            let card = |space: &str, column: &str| b.app.spaces.get(space).unwrap().store.create(&Actor::You, &json!({ "title": "A card", "column": column })).unwrap().id;
+            let here = card("studio", "next");
+            let said = b.app.spaces.get("studio").unwrap().store.comment(&Actor::You, &here, &json!({ "text": "A comment" })).unwrap()["id"].to_string();
+            let path = path.replace("{here}", &here).replace("{said}", &said).replace("{done}", &card("studio", "done")).replace("{there}", &card("main", "next"));
             b.app.access.set_person(CY, false, false, &["main".into()], By::Terminal).unwrap();
             let who = match *role {
                 "nobody" => ("Cookie", String::new()),
@@ -243,6 +277,39 @@ async fn conversations_only_reach_a_guest_who_may_see_them() {
     for (who, want) in [(&bo, 404), (&cy, 409)] {
         assert_eq!(b.at(who, "PATCH", "/api/cards/t3-poster?space=studio", Some(json!({ "title": "x" }))).await.status, want);
     }
+    // One that came to rest, in the drawer of the stopped ones. Not even how many there are reaches who may not see them.
+    f.set(|f| f.threads.push(thread("old", "completed", json!({ "projectId": "p2", "title": "Old poster" }))));
+    let rests = async |who: &str| b.at(who, "GET", "/api/board?space=studio", None).await.json()["cards"].as_array().unwrap().iter().filter(|c| c["resting"] == true).count();
+    for _ in 0..300 {
+        if rests(&ana).await == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!((rests(&ana).await, rests(&cy).await, rests(&bo).await), (1, 1, 0));
+    for path in ["/api/board", "/api/board?space=all", "/api/archive", "/api/archive?search=poster", "/api/queue"] {
+        let r = b.at(&bo, "GET", path, None).await;
+        assert!(r.status == 200 && r.json()["cards"] == json!([]) && r.json().get("total").is_none_or(|n| n == 0) && !r.body.contains("t3-") && !r.body.contains("oster"), "{path}: {}", r.body);
+    }
+    // By its id, each way answers as for a card that never was.
+    for id in ["t3-poster", "t3-old"] {
+        for (method, more, body) in [
+            ("PATCH", "", Some(json!({ "note": "x" }))),
+            ("DELETE", "", Some(json!({}))),
+            ("GET", "/comments", None),
+            ("POST", "/comments", Some(json!({ "text": "x" }))),
+            ("GET", "/history", None),
+            ("POST", "/archive", Some(json!({}))),
+            ("DELETE", "/archive", Some(json!({}))),
+            ("DELETE", "/work", Some(json!({}))),
+        ] {
+            let (one, never) = (b.at(&bo, method, &format!("/api/cards/{id}{more}"), body.clone()).await, b.at(&bo, method, &format!("/api/cards/nobody{more}"), body.clone()).await);
+            assert_eq!((one.status, one.body), (404, never.body), "{method} {id}{more}");
+        }
+    }
+    for path in ["comments", "history"] {
+        assert_eq!(b.at(&cy, "GET", &format!("/api/cards/t3-poster/{path}"), None).await.status, 200, "{path}");
+    }
     let seq = b.at(&bo, "GET", "/api/board", None).await.json()["seq"].clone();
     let (mut sees, mut does_not) = (Live::open_as(b.port, &format!("/api/live?since={seq}"), &head(&cy)).await, Live::open_as(b.port, &format!("/api/live?since={seq}"), &head(&bo)).await);
     f.set(|f| f.threads[1]["title"] = json!("Winter poster"));
@@ -254,6 +321,84 @@ async fn conversations_only_reach_a_guest_who_may_see_them() {
     b.at(&ana, "POST", "/api/people", Some(json!({ "email": CY, "role": "guest", "spaces": ["studio"], "t3": false }))).await;
     assert!(sees.rest().await.contains("event: reload"));
     assert!(!b.at(&cy, "GET", "/api/board", None).await.body.contains("poster"));
+}
+
+/// The owners always settle it, and so does the guest that the space names. Another guest does not, by any way, and nobody but an owner
+/// says whose it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_only_the_person_settles_is_for_the_owners_and_for_who_the_space_names() {
+    let (b, _) = with_guest(Setup::default()).await;
+    let guest = |email: &str| b.app.access.set_person(email, false, false, &["studio".into()], By::Board(None)).unwrap();
+    guest(CY);
+    let (ana, bo, cy) = (cookie(&b, ANA), cookie(&b, BO), cookie(&b, CY));
+    let ask = async |who: &str, method: &str, path: &str, body: Value| {
+        let r = b.at(who, method, &format!("{path}?space=studio"), Some(body)).await;
+        (r.status, r.json())
+    };
+    let theirs = json!({ "title": "Sign the lease", "assignee": "Cy", "tags": ["needs-cy"] });
+    let new = async || format!("/api/cards/{}", ask(&ana, "POST", "/api/cards", theirs.clone()).await.1["id"].as_str().unwrap());
+    let yours = async |who: &str| {
+        let r = b.at(who, "GET", "/api/rules?space=studio", None).await.json();
+        assert_eq!(b.at(who, "GET", "/api/board?space=studio", None).await.json()["rules"], r);
+        assert_eq!(b.at(who, "GET", "/api/board?space=all", None).await.json()["rules"]["studio"], r);
+        r["yours"].clone()
+    };
+    for (who, status) in [(&bo, 403), (&cy, 403), (&ana, 200)] {
+        assert_eq!(ask(who, "PATCH", "/api/rules", json!({ "owner": "Cy", "personTag": "needs-cy" })).await.0, status);
+    }
+    assert_eq!((yours(&ana).await, yours(&bo).await, yours(&cy).await), (Value::Null, json!(false), json!(true)));
+
+    let card = new().await;
+    let before = ask(&ana, "PATCH", &card, json!({ "note": "Read it first" })).await.1;
+    assert_eq!((before["column"].as_str(), before["why"].as_str()), (Some("you"), Some("only_you")));
+    for body in [
+        json!({ "column": "done" }),
+        json!({ "column": "done", "proof": "Signed" }),
+        json!({ "column": "next" }),
+        json!({ "column": "working" }),
+        json!({ "column": "waiting" }),
+        json!({ "waitingFor": "Bia" }),
+        json!({ "tags": [] }),
+        json!({ "tags": ["other"], "column": "you" }),
+        json!({ "assignee": "Bo" }),
+        json!({ "assignee": null }),
+        json!({ "proof": "Signed" }),
+    ] {
+        let (status, r) = ask(&bo, "PATCH", &card, body.clone()).await;
+        assert_eq!((status, r["error"].as_str()), (409, Some("only_you")), "{body}");
+    }
+    assert_eq!(ask(&bo, "DELETE", &card, json!({})).await.1["error"], "only_you");
+    let now = b.at(&ana, "GET", "/api/board?space=studio", None).await.json();
+    assert_eq!(find(&now, before["id"].as_str().unwrap()), &before, "nothing of it changed");
+    // What helps the person is welcome, and leaves it theirs.
+    assert_eq!(ask(&bo, "POST", &format!("{card}/comments"), json!({ "text": "Page 3 is missing" })).await.0, 201);
+    let (status, c) = ask(&bo, "PATCH", &card, json!({ "note": "Page 3 came", "column": "you" })).await;
+    assert_eq!((status, c["why"].as_str(), c["note"].as_str()), (200, Some("only_you"), Some("Page 3 came")));
+    // A new one is not a way around it.
+    let mut done = theirs.clone();
+    done["column"] = json!("done");
+    let c = ask(&bo, "POST", "/api/cards", done.clone()).await.1;
+    assert_eq!((c["column"].as_str(), c["why"].as_str()), (Some("you"), Some("only_you")));
+    assert_eq!(ask(&cy, "POST", "/api/cards", done).await.1["column"], "done");
+
+    // The one it names, and an owner.
+    for who in [&cy, &ana] {
+        assert_eq!(ask(who, "PATCH", &card, json!({ "column": "done" })).await.1["column"], "done");
+        assert_eq!(ask(who, "PATCH", &card, json!({ "column": "you" })).await.1["why"], "only_you");
+        assert_eq!(ask(who, "DELETE", &new().await, json!({})).await.0, 200);
+    }
+    // Passed on by them, it is like any other.
+    assert_eq!(ask(&cy, "PATCH", &card, json!({ "column": "next" })).await.1["column"], "next");
+    assert_eq!(ask(&bo, "PATCH", &card, json!({ "column": "done" })).await.1["column"], "done");
+
+    // With two people of that name, nobody knows who is meant. The whole address does.
+    guest("cy@example.org");
+    let card = new().await;
+    assert_eq!((yours(&cy).await, ask(&cy, "PATCH", &card, json!({ "column": "done" })).await.1["error"].as_str()), (json!(false), Some("only_you")));
+    assert_eq!(ask(&ana, "PATCH", "/api/rules", json!({ "owner": CY })).await.0, 200);
+    assert_eq!(ask(&ana, "PATCH", &card, json!({ "assignee": CY })).await.1["why"], "only_you");
+    assert_eq!((yours(&cy).await, ask(&bo, "PATCH", &card, json!({ "column": "done" })).await.0), (json!(true), 409));
+    assert_eq!(ask(&cy, "PATCH", &card, json!({ "column": "done" })).await.0, 200);
 }
 
 #[tokio::test(flavor = "multi_thread")]

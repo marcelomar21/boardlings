@@ -133,9 +133,23 @@ impl App {
         b["demo"] = json!(s.demo.on());
         b["locked"] = json!(self.locked);
         b["t3"] = if sees.t3 { json!(self.t3.status(Some(&s.id))) } else { Value::Null };
+        b["rules"] = self.rules(s, sees, b["rules"].take());
         sees.trim(&mut b);
         self.tell_who(&mut b, sees);
         Ok(b)
+    }
+    /// The rules of a space. A guest also hears whether they are the person that the space belongs to.
+    fn rules(&self, s: &Space, sees: &Sees, mut rules: Value) -> Value {
+        if sees.guest() {
+            rules["yours"] = json!(self.settles(s, sees).unwrap_or(false));
+        }
+        rules
+    }
+    /// May this person settle what only the person settles? An owner always, and a guest when the space has their name.
+    fn settles(&self, s: &Space, sees: &Sees) -> Res<bool> {
+        let Some(guest) = sees.person.as_ref().filter(|p| !p.owner) else { return Ok(true) };
+        let Some(name) = s.store.rules()?.owner else { return Ok(false) };
+        Ok(self.access.called(&name)?.as_ref() == Some(&guest.email))
     }
     /// Who is looking, when there is more than one possible answer. An agent does not need it.
     fn tell_who(&self, b: &mut Value, sees: &Sees) {
@@ -154,7 +168,7 @@ impl App {
                 continue;
             };
             seq.insert(s.id.clone(), b["seq"].take());
-            rules.insert(s.id.clone(), b["rules"].take());
+            rules.insert(s.id.clone(), self.rules(s, sees, b["rules"].take()));
             for (from, to) in [("cards", &mut cards), ("agents", &mut agents)] {
                 for mut x in b[from].as_array_mut().map(std::mem::take).unwrap_or_default() {
                     x["space"] = json!(s.id);
@@ -259,7 +273,7 @@ impl App {
                 }
             }
             if let Some(p) = person.filter(|_| !inside) {
-                return Ok((Actor::You, Sees { t3: p.t3, space: None, person: Some(p) }));
+                return Ok((if p.owner { Actor::You } else { Actor::Guest }, Sees { t3: p.t3, space: None, person: Some(p) }));
             }
             if !inside {
                 return Err(Fail(401, "enter", if self.signin.is_some() { "Sign in first." } else { "Enter with the access key first." }.into()));
@@ -419,8 +433,10 @@ async fn comment(Extension(scope): In, Extension(who): Extension<Actor>, Extensi
     reach(s, &sees, &id)?;
     Ok((StatusCode::CREATED, Json(s.store.comment(&who, &id, &b)?)).into_response())
 }
-async fn delete_comment(Extension(scope): In, Path((id, n)): Path<(String, i64)>) -> Res<Json<Value>> {
-    scope.one()?.store.delete_comment(&id, n)?;
+async fn delete_comment(Extension(scope): In, Extension(sees): E, Path((id, n)): Path<(String, i64)>) -> Res<Json<Value>> {
+    let s = scope.one()?;
+    reach(s, &sees, &id)?;
+    s.store.delete_comment(&id, n)?;
     Ok(Json(json!({ "ok": true })))
 }
 async fn history(Extension(scope): In, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
@@ -435,11 +451,15 @@ async fn archived(Extension(scope): In, Query(q): Q) -> Res<Json<Value>> {
 async fn archive_done(Extension(scope): In, Extension(who): Extension<Actor>) -> Res<Json<Value>> {
     Ok(Json(json!({ "archived": scope.one()?.store.archive_done(&who)? })))
 }
-async fn archive(Extension(scope): In, Extension(who): Extension<Actor>, Path(id): Path<String>) -> Res<Json<Value>> {
-    Ok(Json(json!(scope.one()?.store.archive(&who, &id)?)))
+async fn archive(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
+    let s = scope.one()?;
+    reach(s, &sees, &id)?;
+    Ok(Json(json!(s.store.archive(&who, &id)?)))
 }
-async fn unarchive(Extension(scope): In, Extension(who): Extension<Actor>, Path(id): Path<String>) -> Res<Json<Value>> {
-    Ok(Json(json!(scope.one()?.store.unarchive(&who, &id)?)))
+async fn unarchive(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
+    let s = scope.one()?;
+    reach(s, &sees, &id)?;
+    Ok(Json(json!(s.store.unarchive(&who, &id)?)))
 }
 async fn queue(Extension(scope): In) -> Res<Json<Value>> {
     Ok(Json(json!({ "now": crate::util::now(), "cards": scope.one()?.store.queue()? })))
@@ -455,8 +475,9 @@ async fn take(Extension(scope): In, Extension(who): Extension<Actor>, Extension(
     }
     Ok(Json(json!({ "card": s.store.take(&who, id, &b["step"])? })))
 }
-async fn rules(Extension(scope): In) -> Res<Json<Value>> {
-    Ok(Json(scope.one()?.store.rules()?.json()))
+async fn rules(State(a): S, Extension(scope): In, Extension(sees): E) -> Res<Json<Value>> {
+    let s = scope.one()?;
+    Ok(Json(a.rules(s, &sees, s.store.rules()?.json())))
 }
 async fn change_rules(Extension(scope): In, Input(b): Input) -> Res<Json<Value>> {
     Ok(Json(scope.one()?.store.change_rules(&b)?.json()))
@@ -505,7 +526,7 @@ fn no_key() -> Fail {
     Fail(401, "no_key", "MCP needs a key, in the header Authorization: Bearer <key>. Create one with: boardlings key new <name>".into())
 }
 async fn mcp_door(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Input(m): Input) -> Res<Response> {
-    if who == Actor::You {
+    if !matches!(who, Actor::Agent(_)) {
         return Err(no_key());
     }
     Ok(match mcp::answer(&a, scope.one()?, &who, &sees, &m) {
@@ -768,7 +789,7 @@ fn trusted(a: &App, m: &Method, path: &str, h: &HeaderMap) -> Res<()> {
     }
     Ok(())
 }
-/// What only the person changes: the rules, the archive, and what others wrote.
+/// What no agent changes: the rules, the archive, and what others wrote. What a guest may do is in `guest_may`.
 fn persons(path: &str) -> bool {
     ["/api/rules", "/api/archive"].contains(&path) || path.starts_with("/api/cards/") && (path.ends_with("/archive") || path.contains("/comments/"))
 }
@@ -777,7 +798,7 @@ type Rights = (Actor, Sees, Option<Scope>);
 /// Who is asking, and may they? As the list, the keys and the spaces are at this moment.
 fn admit(a: &App, m: &Method, uri: &Uri, h: &HeaderMap) -> Res<Rights> {
     let path = uri.path();
-    let (who, sees) = a.caller(h)?;
+    let (mut who, sees) = a.caller(h)?;
     let people = path == "/api/people" || path.starts_with("/api/people/");
     // Without a sign-in there is no such list: whoever got on it now would be an owner the day there is one.
     if people && a.signin.is_none() {
@@ -791,11 +812,18 @@ fn admit(a: &App, m: &Method, uri: &Uri, h: &HeaderMap) -> Res<Rights> {
         None
     };
     let writes = ![Method::GET, Method::HEAD].contains(m);
-    if who != Actor::You && (people || path.starts_with("/api/t3") || ["/api/demo", "/api/leave"].contains(&path) || (writes && persons(path))) {
+    if matches!(who, Actor::Agent(_)) && (people || path.starts_with("/api/t3") || ["/api/demo", "/api/leave"].contains(&path) || (writes && persons(path))) {
         return Err(Fail(403, "person_only", "Only the person can do this, on the board.".into()));
     }
     if sees.guest() && (path.starts_with("/api/") && !guest_may(m, path) || path == "/t3/callback") {
         return Err(owner_only());
+    }
+    if who == Actor::Guest && writes {
+        if let Some(Ok(s)) = scope.as_ref().map(Scope::one) {
+            if a.settles(s, &sees)? {
+                who = Actor::You;
+            }
+        }
     }
     Ok((who, sees, scope))
 }

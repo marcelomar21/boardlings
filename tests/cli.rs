@@ -591,6 +591,199 @@ async fn fields_survive(version: &str) {
     assert_eq!(cards(&r, "studio").await, before[1]);
 }
 
+/// What a program answers to one same day of work, without a sign-in: every route of a card, the page, a key and MCP. What is new each time,
+/// such as an id or an hour, becomes the place where it first showed.
+async fn a_day_of_work(exe: &Path) -> Vec<String> {
+    let t = Temp::new();
+    let r = start_with(exe, &t.0, &[]);
+    assert!(program(exe, &t.0, &["space", "new", "Studio"]).output().unwrap().status.success());
+    let key = |name: &str, space: &str| format!("Bearer {}", String::from_utf8(program(exe, &t.0, &["key", "new", name, "--space", space]).output().unwrap().stdout).unwrap().trim());
+    let keys = [key("builder", "main"), key("printer", "studio")];
+    let (page, builder, printer) = ("", keys[0].as_str(), keys[1].as_str());
+    let mut told: Vec<String> = vec![];
+    let mut ids: Vec<String> = vec![];
+    let call = |name: &str, args: serde_json::Value| json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
+    // `{0}`: the first card that was made, and so on.
+    let day = [
+        (page, "POST", "/api/demo", json!({ "on": false })),
+        (page, "POST", "/api/demo?space=studio", json!({ "on": false })),
+        (page, "PATCH", "/api/rules", json!({ "owner": "Ana", "personTag": "needs-ana", "asks": ["deliver"], "proof": true })),
+        (page, "GET", "/api/rules", json!(null)),
+        (page, "POST", "/api/cards", json!({ "title": "Sign", "for": "agent", "brief": { "deliver": "A sign" }, "due": "2027-01-02" })),
+        (page, "POST", "/api/cards", json!({ "title": "Lease", "assignee": "Ana", "tags": ["needs-ana"] })),
+        (page, "POST", "/api/cards", json!({ "title": "Draft", "for": "agent" })),
+        (page, "GET", "/api/queue", json!(null)),
+        (builder, "GET", "/api/queue", json!(null)),
+        (page, "POST", "/api/queue/take", json!({ "step": "x" })),
+        (builder, "POST", "/api/queue/take", json!({ "step": "Reading" })),
+        (page, "POST", "/api/cards/{0}/work", json!({ "step": "x" })),
+        (page, "POST", "/api/cards/{0}/comments", json!({ "text": "Which size?" })),
+        (builder, "POST", "/api/cards/{0}/comments", json!({ "text": "A3" })),
+        (page, "GET", "/api/cards/{0}/comments", json!(null)),
+        (builder, "DELETE", "/api/cards/{0}/comments/1", json!({})),
+        (page, "DELETE", "/api/cards/{0}/comments/2", json!({})),
+        (page, "DELETE", "/api/cards/{0}/comments/2", json!({})),
+        (builder, "PATCH", "/api/cards/{1}", json!({ "column": "done", "proof": "x" })),
+        (page, "PATCH", "/api/cards/{1}", json!({ "column": "done" })),
+        (page, "PATCH", "/api/cards/{1}", json!({ "column": "done", "proof": "Signed" })),
+        (page, "PATCH", "/api/cards/{2}", json!({ "note": "Later", "version": 99 })),
+        (builder, "POST", "/mcp", call("card_read", json!({ "id": "{0}" }))),
+        (builder, "POST", "/mcp", call("card_done", json!({ "id": "{0}", "proof": "https://example.com/sign" }))),
+        (builder, "POST", "/mcp", json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })),
+        (page, "GET", "/api/cards/{0}/history", json!(null)),
+        (builder, "GET", "/api/cards/{1}/history", json!(null)),
+        (builder, "POST", "/api/cards/{0}/archive", json!({})),
+        (page, "POST", "/api/cards/{2}/archive", json!({})),
+        (page, "POST", "/api/cards/{0}/archive", json!({})),
+        (page, "GET", "/api/archive?search=sign", json!(null)),
+        (page, "DELETE", "/api/cards/{0}/archive", json!({})),
+        (page, "POST", "/api/archive", json!({})),
+        (builder, "POST", "/api/archive", json!({})),
+        (builder, "GET", "/api/archive", json!(null)),
+        (builder, "PATCH", "/api/rules", json!({ "proof": false })),
+        (printer, "GET", "/api/board", json!(null)),
+        (printer, "GET", "/api/cards/{0}/comments", json!(null)),
+        (printer, "GET", "/api/archive?space=main", json!(null)),
+        (page, "DELETE", "/api/cards/{1}", json!({})),
+        (page, "GET", "/api/board", json!(null)),
+        (page, "GET", "/api/board?space=all", json!(null)),
+        (builder, "GET", "/api/board", json!(null)),
+        (page, "GET", "/api/nothing", json!(null)),
+    ];
+    for (who, method, path, body) in day {
+        let fill = |text: String| ids.iter().enumerate().fold(text, |t, (n, id)| t.replace(&format!("{{{n}}}"), id));
+        let (path, body) = (fill(path.into()), fill(body.to_string()));
+        let mut head = vec![];
+        if !who.is_empty() {
+            head.push(("Authorization", who));
+        }
+        if method != "GET" {
+            head.extend([("X-Boardlings", "1"), ("Content-Type", "application/json")]);
+        }
+        let a = raw(r.1, method, &path, &head, (method != "GET").then_some(body.as_str())).await;
+        if (method, path.as_str(), a.status) == ("POST", "/api/cards", 201) {
+            ids.push(a.json()["id"].as_str().unwrap().into());
+        }
+        told.push(format!("{method} {path} {}\n{}", a.status, a.body));
+    }
+    // And what an open page heard of all that.
+    let mut l = Live::open(r.1, "/api/live?since=0", "").await;
+    told.extend(l.until("\"removed\"").await.lines().filter(|l| l.starts_with("data:")).map(String::from));
+    let all = told.join("\n--\n");
+    let hours: std::collections::BTreeSet<String> = all.split('"').filter(|w| boardlings::util::seconds_of(w).is_some() && w.len() > 10).map(String::from).collect();
+    let all = ids.iter().enumerate().fold(all, |t, (n, id)| t.replace(id.as_str(), &format!("<card {n}>")));
+    // One event may come in the same instant as another in one of the runs, so an hour is only an hour.
+    let all = hours.iter().fold(all, |t, h| t.replace(h.as_str(), "<hour>"));
+    all.lines().map(String::from).collect()
+}
+/// Whoever does not set up a sign-in gets the same answers as from the version before, to the letter.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_sign_in_the_answers_are_those_of_version_0_4_0() {
+    let Some(old) = published("0.4.0") else { return };
+    let (before, now) = (a_day_of_work(&old).await, a_day_of_work(exe()).await);
+    let other: Vec<_> = before.iter().zip(&now).filter(|(a, b)| a != b).map(|(a, b)| format!("- {a}\n+ {b}")).collect();
+    assert!(other.is_empty() && before.len() == now.len(), "{}", other.join("\n"));
+    assert!(before.len() > 80 && before.iter().any(|l| l.contains("Which size?")), "{before:#?}");
+}
+
+/// A folder of 0.4.0 comes here, people work on it with accounts, it goes back to 0.4.0, and comes here again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_of_version_0_4_0_with_people_goes_there_and_back() {
+    let Some(old) = published("0.4.0") else { return };
+    let t = Temp::new();
+    let page = [("X-Boardlings", "1"), ("Content-Type", "application/json")];
+    let ask = async |r: &Running, method: &str, path: &str, body: serde_json::Value| {
+        let a = raw(r.1, method, path, &page, Some(&body.to_string())).await;
+        assert!((200..300).contains(&a.status), "{method} {path}: {}", a.body);
+        a.json()
+    };
+    let read = async |r: &Running, path: &str| raw(r.1, "GET", path, &[], None).await.json();
+    // Everything that there is about the cards of both spaces.
+    let everything = async |r: &Running| {
+        let mut all = vec![];
+        for space in ["main", "studio"] {
+            let (b, a) = (read(r, &format!("/api/board?space={space}")).await, read(r, &format!("/api/archive?space={space}")).await);
+            for c in b["cards"].as_array().unwrap().iter().chain(a["cards"].as_array().unwrap()) {
+                let id = c["id"].as_str().unwrap();
+                all.push(json!([space, c, read(r, &format!("/api/cards/{id}/comments?space={space}")).await, read(r, &format!("/api/cards/{id}/history?space={space}")).await]));
+            }
+            all.push(json!([space, b["rules"], a["total"]]));
+        }
+        all
+    };
+    let r = start_with(&old, &t.0, &[]);
+    assert_eq!(raw(r.1, "GET", "/health", &[], None).await.json()["version"], "0.4.0");
+    assert!(run_with(&old, &t.0, &["space", "new", "Studio"]).0);
+    for space in ["main", "studio"] {
+        ask(&r, "POST", &format!("/api/demo?space={space}"), json!({ "on": false })).await;
+        ask(&r, "PATCH", &format!("/api/rules?space={space}"), json!({ "owner": "Bo", "personTag": "needs-bo", "proof": true })).await;
+        for (title, column) in [("Kept", "next"), ("Put away", "done")] {
+            let c = ask(
+                &r,
+                "POST",
+                &format!("/api/cards?space={space}"),
+                json!({ "title": format!("{title} in {space}"), "column": column, "proof": if column == "done" { json!("Seen") } else { json!(null) }, "assignee": "Bo", "tags": ["needs-bo"] }),
+            )
+            .await;
+            let path = format!("/api/cards/{}", c["id"].as_str().unwrap());
+            ask(&r, "POST", &format!("{path}/comments?space={space}"), json!({ "text": format!("About {space}") })).await;
+            if column == "done" {
+                ask(&r, "POST", &format!("{path}/archive?space={space}"), json!({})).await;
+            }
+        }
+    }
+    let before = everything(&r).await;
+    assert_eq!(before.len(), 6);
+    drop(r);
+
+    // Here without a sign-in, and there again: the same, to the letter.
+    let r = start(&t.0, &[]);
+    assert_eq!(everything(&r).await, before);
+    drop(r);
+    // Now two people work on it, each with an account.
+    assert!(run(&t.0, &["people", "owner", "ana@example.com"]).0 && run(&t.0, &["people", "add", "bo@example.com", "--space", "studio"]).0);
+    let access = boardlings::access::Access::open(Some(&t.0.join(paths::DATABASE))).unwrap();
+    let (ana, bo) = (open_session(&access, "ana@example.com"), open_session(&access, "bo@example.com"));
+    let with_accounts = || launch(program(exe(), &t.0, &["--public-url", "https://board.example", "--sign-in", "http://127.0.0.1:9/accounts", "--client-id", "board", "--no-open"]).env("BOARDLINGS_CLIENT_SECRET", "made-up"));
+    let sent = async |r: &Running, who: &str, method: &str, path: &str, body: serde_json::Value| {
+        let cookie = format!("__Host-boardlings_session={who}");
+        raw(r.1, method, path, &[&[("Host", "board.example"), ("Cookie", cookie.as_str())], &page[..]].concat(), Some(&body.to_string())).await
+    };
+    let r = with_accounts();
+    let made = sent(&r, &bo, "POST", "/api/cards?space=studio", json!({ "title": "By Bo", "column": "done", "proof": "Seen by Bo" })).await.json();
+    let path = format!("/api/cards/{}", made["id"].as_str().unwrap());
+    for (who, method, path, body) in [
+        (&bo, "POST", format!("{path}/comments?space=studio"), json!({ "text": "Bo was here" })),
+        (&ana, "POST", format!("{path}/comments?space=studio"), json!({ "text": "Ana was here" })),
+        (&bo, "POST", format!("{path}/archive?space=studio"), json!({})),
+    ] {
+        assert!((200..300).contains(&sent(&r, who, method, &path, body).await.status), "{method} {path}");
+    }
+    let seen = [sent(&r, &ana, "GET", &format!("{path}/comments?space=studio"), json!({})).await.json(), sent(&r, &bo, "GET", &format!("{path}/history?space=studio"), json!({})).await.json()];
+    drop(r);
+
+    // There, everything opens, works, and nothing is mixed. Everybody is the person: it knows no other.
+    let r = start_with(&old, &t.0, &[]);
+    let there = everything(&r).await;
+    assert_eq!(there.len(), before.len() + 1);
+    for one in before.iter().filter(|x| x[1]["id"].is_string()) {
+        assert!(there.contains(one), "{one}");
+    }
+    let said = read(&r, &format!("{path}/comments?space=studio")).await;
+    assert_eq!(said["comments"].as_array().unwrap().iter().map(|c| json!([c["text"], c["who"]["kind"]])).collect::<Vec<_>>(), [json!(["Bo was here", "you"]), json!(["Ana was here", "you"])]);
+    drop(r);
+    let locked = start_with(&old, &t.0, &["--public-url", "https://board.example"]);
+    assert_eq!(sent(&locked, &bo, "GET", "/api/board", json!({})).await.status, 401, "there, nobody enters with a session of here");
+    drop(locked);
+
+    // And here again.
+    let r = with_accounts();
+    assert_eq!([sent(&r, &ana, "GET", &format!("{path}/comments?space=studio"), json!({})).await.json(), sent(&r, &bo, "GET", &format!("{path}/history?space=studio"), json!({})).await.json()], seen);
+    drop(r);
+    let r = start(&t.0, &[]);
+    assert_eq!(everything(&r).await, there);
+}
+
 /// The published program puts every conversation in the main space. Back in the new version, nobody there sees those of the others.
 #[tokio::test(flavor = "multi_thread")]
 async fn conversations_that_the_first_version_mixed_are_apart_again() {

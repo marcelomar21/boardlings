@@ -85,9 +85,9 @@ impl Person {
 /// What a guest may ask for. Everything that is not here belongs to the owners, and that includes whatever is added later.
 pub fn guest_may(m: &Method, path: &str) -> bool {
     match path {
-        "/api/board" | "/api/live" => [Method::GET, Method::HEAD].contains(m),
-        "/api/cards" | "/api/leave" => m == Method::POST,
-        _ => path.strip_prefix("/api/cards/").is_some_and(|p| p.split_once('/').is_none_or(|(_, more)| more == "work")),
+        "/api/board" | "/api/live" | "/api/archive" | "/api/queue" | "/api/rules" => [Method::GET, Method::HEAD].contains(m),
+        "/api/cards" | "/api/queue/take" | "/api/leave" => m == Method::POST,
+        _ => path.strip_prefix("/api/cards/").is_some_and(|p| p.split_once('/').is_none_or(|(_, more)| ["work", "comments", "history", "archive"].contains(&more))),
     }
 }
 /// An address as the list keeps it. Only the ASCII letters lose their case: other rules would make two different addresses equal.
@@ -124,6 +124,18 @@ impl Access {
     }
     pub fn person(&self, email: &str) -> Res<Option<Person>> {
         read(&lock(&self.con), email)
+    }
+    /// The address of whoever has this name, which is how a space says whom it belongs to. The name is the address, or what comes before the
+    /// `@`, where `Ana Souza` is `ana.souza` too. Only an owner writes the list, so nobody becomes that person by calling themselves so.
+    /// `None`: nobody has it, or more than one do, and then it is not known who is meant.
+    pub fn called(&self, name: &str) -> Res<Option<String>> {
+        let words = |s: &str| util::plain(s).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>();
+        let (name, wanted) = (name.trim(), words(name));
+        let c = lock(&self.con);
+        let all: Vec<String> = c.prepare("SELECT email FROM people")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        let mut found = all.into_iter().filter(|e| e.eq_ignore_ascii_case(name) || (!wanted.is_empty() && e.split('@').next().is_some_and(|e| words(e) == wanted)));
+        let first = found.next();
+        Ok(first.filter(|_| found.next().is_none()))
     }
     /// Puts somebody on the list, or changes what they open.
     pub fn set_person(&self, email: &str, owner: bool, t3: bool, spaces: &[String], by: By) -> Res<Person> {
@@ -294,7 +306,24 @@ mod tests {
     }
     #[test]
     fn a_guest_gets_only_what_is_on_the_short_list() {
-        for (m, path) in [("GET", "/api/board"), ("GET", "/api/live"), ("POST", "/api/cards"), ("PATCH", "/api/cards/a"), ("DELETE", "/api/cards/a"), ("DELETE", "/api/cards/a/work"), ("POST", "/api/leave")] {
+        for (m, path) in [
+            ("GET", "/api/board"),
+            ("GET", "/api/live"),
+            ("POST", "/api/cards"),
+            ("PATCH", "/api/cards/a"),
+            ("DELETE", "/api/cards/a"),
+            ("DELETE", "/api/cards/a/work"),
+            ("GET", "/api/cards/a/comments"),
+            ("POST", "/api/cards/a/comments"),
+            ("GET", "/api/cards/a/history"),
+            ("POST", "/api/cards/a/archive"),
+            ("DELETE", "/api/cards/a/archive"),
+            ("GET", "/api/archive"),
+            ("GET", "/api/rules"),
+            ("GET", "/api/queue"),
+            ("POST", "/api/queue/take"),
+            ("POST", "/api/leave"),
+        ] {
             assert!(guest_may(&m.parse().unwrap(), path), "{m} {path}");
         }
         for (m, path) in [
@@ -309,6 +338,9 @@ mod tests {
             ("POST", "/api/t3/find"),
             ("GET", "/api/cards/a/something-new"),
             ("POST", "/api/cards/a/work/more"),
+            ("DELETE", "/api/cards/a/comments/1"),
+            ("POST", "/api/archive"),
+            ("PATCH", "/api/rules"),
             ("GET", "/api/something-new"),
             ("GET", "/api/"),
         ] {
@@ -326,6 +358,27 @@ mod tests {
         a.set_person("bo@example.com", true, false, &[], By::Board(None)).unwrap();
         assert!(a.remove_person("Ana@Example.com", By::Board(None)).unwrap() && a.remove_person("bo@example.com", By::Terminal).unwrap());
         assert!(!a.remove_person("bo@example.com", By::Terminal).unwrap() && a.people().unwrap().is_empty());
+    }
+    #[test]
+    fn a_name_is_of_one_person_or_of_nobody() {
+        let a = Access::open(None).unwrap();
+        for who in ["ana.souza@example.com", "bo@example.com", "bo@example.org", "jos\u{e9}@example.com"] {
+            a.set_person(who, false, false, &["main".into()], By::Terminal).unwrap();
+        }
+        for (name, want) in [
+            ("Ana Souza", Some("ana.souza@example.com")),
+            (" ana-souza ", Some("ana.souza@example.com")),
+            ("Jose", Some("jos\u{e9}@example.com")),
+            ("Bo@example.org", Some("bo@example.org")),
+            ("Bo", None),
+            ("Ana", None),
+            ("Souza Ana", None),
+            ("bo@example.net", None),
+            ("", None),
+            (" . ", None),
+        ] {
+            assert_eq!(a.called(name).unwrap().as_deref(), want, "{name:?}");
+        }
     }
     #[test]
     fn the_step_that_writes_looks_at_who_asks() {

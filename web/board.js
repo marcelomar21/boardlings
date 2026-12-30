@@ -48,6 +48,8 @@ export const current = () => (many() ? S.space : S.spaces[0]?.id ?? null);
 export const here = (x) => !many() || S.space === null || x.space === S.space;
 /** Opens only some spaces, and does not know that there are others. */
 export const guest = () => S.me?.role === "guest";
+/** Some cards wait for the person of the space. A guest is somebody else, unless the space has their name. */
+export const settles = (card) => card.why !== "only_you" || !guest() || !!S.rules[card.space]?.yours;
 /** What the space asks of a card for an agent, in the language of the page unless somebody wrote it. */
 const ASKS = { context: ["askContext", "askContextLike"], deliver: ["askDeliver", "askDeliverLike"], check: ["askCheck", "askCheckLike"] };
 export const KNOWN = Object.keys(ASKS);
@@ -104,7 +106,7 @@ export function waitOf(card) {
 /** Why the card is where it is, when a rule of the space put it there. */
 export function whyLines(card) {
   const lines = [];
-  if (card.why === "only_you") lines.push(h("p", { class: "reason", data: { reason: "only-you" } }, icon("person"), h("span", { text: t("onlyYou") })));
+  if (card.why === "only_you") lines.push(h("p", { class: "reason", data: { reason: "only-you" } }, icon("person"), h("span", { text: settles(card) ? t("onlyYou") : t("onlyThem", { name: S.rules[card.space].owner }) })));
   if (card.missing) lines.push(h("p", { class: "reason", data: { reason: "draft" } }, icon("draft"), h("span", { text: t("draftNeeds", { what: missingNames(card) }) })));
   const wait = waitOf(card);
   if (wait) lines.push(h("p", { class: "reason", data: { reason: wait.unknown ? "unknown" : "waiting" } }, icon("waiting"), h("span", { text: wait.text })));
@@ -143,7 +145,7 @@ function fillCard(node, card) {
   if (link) foot.push(link);
   const proof = externalLink(linkIn(card.proof), { class: "chip", "aria-label": `${t("openProof")}: ${card.title}, ${t("newTab")}` }, icon("done"), h("span", { text: t("fieldProof") }));
   if (proof) foot.push(proof);
-  const finish = !card.readOnly && h("button", {
+  const finish = !card.readOnly && settles(card) && h("button", {
     type: "button", class: card.column === "done" ? "chip act" : "stamp", data: { part: "done" }, "aria-label": `${t(card.column === "done" ? "reopen" : "complete")}: ${card.title}`, title: t(card.column === "done" ? "reopen" : "complete"),
     on: { click: () => act.toggleDone(card.id) },
   }, icon(card.column === "done" ? "retry" : "done"));
@@ -180,10 +182,10 @@ function cardNode(card) {
     const stamp = r.el.dataset.blOutcome;
     if (card.column === "done") { if (stamp !== "done") mark(r.el, "done"); } else if (stamp === "done") clearMark(r.el);
   }
-  const sig = JSON.stringify([card, many() && S.space === null && spaceName(card.space), machineOf(card), dueOf(card), card.missing && missingNames(card), waitOf(card)]);
+  const sig = JSON.stringify([card, many() && S.space === null && spaceName(card.space), machineOf(card), dueOf(card), card.missing && missingNames(card), waitOf(card), settles(card) || S.rules[card.space].owner]);
   if (sig !== r.sig) { r.sig = sig; fillCard(r.body, card); }
   r.el.dataset.column = card.column;
-  r.el.classList.toggle("movable", !card.readOnly);
+  r.el.classList.toggle("movable", !card.readOnly && settles(card));
   r.el.classList.toggle("lost", !!card.lostSince);
   const stamp = r.el.querySelector("time");
   stamp.textContent = ago(stamp.dateTime, now());
@@ -322,7 +324,7 @@ function renderTop() {
   byId("people").hidden = !S.signIn || guest();
   byId("me").hidden = !S.me;
   byId("me").textContent = S.me ? S.me.email : "";
-  byId("t3-open").hidden = guest();
+  byId("t3-open").hidden = byId("settings").hidden = guest();
   byId("new").hidden = guest() && !S.spaces.length;
   once("line", S.line, () => {
     const [key, sign] = LINE[S.line] || LINE.error, el = byId("live");
