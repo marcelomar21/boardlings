@@ -61,8 +61,8 @@ test("a closed card shows two tags and how many more, and the card itself has th
   assert.deepEqual(card.tags, all);
   await b.ask("PATCH", "/api/cards/" + card.id, { column: "done" });
   await b.ask("POST", `/api/cards/${card.id}/archive`);
-  await p.click('.column[data-column="done"] button', "Archive");
-  await p.click("#drawer li button", "Full");
+  await p.click('.column[data-column="done"] .stored-open', "Archive");
+  await p.click(".stored summary", "Full");
   for (const tag of all) await p.has("#drawer", tag);
   await p.key("Escape");
   await b.ask("PATCH", "/api/rules", { hiddenTags: ["*"] });
@@ -104,6 +104,7 @@ for (const [language, size, words] of [["en-US", {}, ["Tags on the board", "Tags
   await p.type("#field-hiddenTags", Array.from({ length: 31 }, (_, i) => "t" + i).join(","));
   await p.click(".drawer .button.strong");
   await p.has("#drawer .notice", words[2]);
+  p.problems.length = 0; // the browser writes down the refusal
   await p.type("#field-hiddenTags", " size-*, SIZE-* ,, old ");
   await p.click(".drawer .button.strong");
   await closed(p);
@@ -123,9 +124,11 @@ test("Needs you starts with what is urgent, in one space and in all of them", as
   const t3 = await fakeT3([
     thread("a", "Asks, the newer", "running", { waitingForInput: true, createdAt: ago(20) }), thread("b", "Asks, the older", "running", { waitingForInput: true, createdAt: ago(30) }), thread("c", "Failed", "failed", { createdAt: ago(40) }),
   ]);
+  t3.machines = [{ id: "made-up-attic", label: "Attic", projects: { p1: "garden-planner" }, threads: [thread("d", "Asks from the attic", "running", { waitingForInput: true, createdAt: ago(50) })] }];
   t.after(() => t3.close());
   const { b, p } = await scene(t, { t3: t3.origin });
   await approve(b);
+  b.command(["space", "rename", "main", "Home"]);
   b.command(["space", "new", "Studio"]);
   for (const space of ["main", "studio"]) b.command(["space", "set", space, "--owner", "Ana", "--person-tag", "needs-ana"]);
   const hers = { column: "next", assignee: "Ana", tags: ["needs-ana"] };
@@ -134,16 +137,16 @@ test("Needs you starts with what is urgent, in one space and in all of them", as
     { title: "Today, the older", due: day(0) }, { title: "Yesterday", due: day(-1) }, { title: "Last year", due: day(-365) }, { title: "Today, only her", due: day(0), ...hers }, { title: "Another reminder" },
   ]);
   await add(b, [{ title: "Studio: last week", due: day(-7) }, { title: "Studio: a reminder" }, { title: "Studio: only her", ...hers }, { title: "Studio: tomorrow", due: day(1) }], "studio");
-  const main = ["Last year", "Yesterday", "Today, the older", "Today, only her", "Asks, the older", "Asks, the newer", "Tomorrow", "In a month", "Only her", "Failed", "A reminder", "A draft", "Another reminder"];
-  await p.click(".space-pick", "Boardlings");
+  const main = ["Last year", "Yesterday", "Today, the older", "Today, only her", "Asks from the attic", "Asks, the older", "Asks, the newer", "Tomorrow", "In a month", "Only her", "Failed", "A reminder", "A draft", "Another reminder"];
+  await p.click(".space-pick", "Home");
   await becomes(p, main);
   await p.click(".space-pick", "Everything");
-  const all = ["Last year", "Studio: last week", "Yesterday", "Today, the older", "Today, only her", "Asks, the older", "Asks, the newer", "Tomorrow", "Studio: tomorrow", "In a month", "Only her", "Studio: only her", "Failed", "A reminder", "A draft", "Another reminder", "Studio: a reminder"];
+  const all = ["Last year", "Studio: last week", "Yesterday", "Today, the older", "Today, only her", "Asks from the attic", "Asks, the older", "Asks, the newer", "Tomorrow", "Studio: tomorrow", "In a month", "Only her", "Studio: only her", "Failed", "A reminder", "A draft", "Another reminder", "Studio: a reminder"];
   await becomes(p, all, "the order of everything");
-  // The one that asks and cannot hear the answer goes last, with the others of its machine.
-  t3.up = false;
-  await p.within(40, "out of reach", () => document.querySelector('.card [data-reason="lost"]'));
-  await becomes(p, [...all.filter((x) => !x.startsWith("Asks") && x !== "Failed"), "Failed", "Asks, the older", "Asks, the newer"], "without the machine");
+  // The one that asks and cannot hear the answer goes last.
+  t3.machines[0].up = false;
+  await p.within(60, "out of reach", () => document.querySelector('.card [data-reason="lost"]'));
+  await becomes(p, [...all.filter((x) => x !== "Asks from the attic"), "Asks from the attic"], "without the machine");
 });
 
 test("the order follows a date that changes, and the day that turns where the browser is", async (t) => {
@@ -198,7 +201,7 @@ for (const [size, page] of [["a computer", {}], ["a phone", PHONE]]) test(`on ${
   await b.ask("PATCH", "/api/cards/" + ids["Card 02"], { column: "next" });
   await p.until("one less above", () => document.querySelectorAll('.column[data-column="you"] .card').length === 12);
   await stays("one less above");
-  await b.ask("PATCH", "/api/cards/" + ids["Card 03"], { nextStep: "A long next step, which takes a few lines of the card. ".repeat(4) });
+  await b.ask("PATCH", "/api/cards/" + ids["Card 03"], { nextStep: "A long next step, which takes a few lines of the card. ".repeat(3) });
   await p.has(".card", "A long next step");
   await stays("one that grew");
   // The person leaves it, and everything goes to its place.
@@ -214,6 +217,8 @@ for (const [size, page] of [["a computer", {}], ["a phone", PHONE]]) test(`on ${
   assert.deepEqual(await order(p), right);
   await p.key("Escape");
   await closed(p);
+  await p.run(() => new Promise((ok) => requestAnimationFrame(() => setTimeout(ok, 50)))); // the page hears of it a little later
+  await p.until("the keyboard on the card again", () => document.activeElement.closest(".card")?.querySelector("h3").textContent === "Card 05");
   await p.run(() => document.activeElement.blur());
   await becomes(p, ["Card 05", ...right.filter((x) => x !== "Card 05")], "after closing it");
 

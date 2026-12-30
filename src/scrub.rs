@@ -180,7 +180,7 @@ fn forms() -> &'static [Form] {
             form(
                 "password",
                 &["value"],
-                &format!(r#"(?i)(?:^|[\s{{,-]|\\n)(?:name|key)[ \t]*:[ \t]*["']?(?:[\w:.-]*(?:{SECRET}|authorization|cookie)[\w:.-]*|{in_tag})["']?[ \t]*(?:#[^\n]*)?(?:,|\n|\\n)\s*value[ \t]*:[ \t]*({gone}|{quoted}|(?:[^\n\\]|\\[^nr])+)"#),
+                &format!(r#"(?i)(?:^|[\s{{,-]|\\n)(?:name|key)[ \t]*:[ \t]*["']?(?:[\w:.-]*(?:{SECRET}|authorization|cookie)[\w:.-]*|{in_tag})["']?[ \t]*(?:#[^\n]*)?(?:,|\n|\\n)\s*value[ \t]*:[ \t]*([{M}][^\s\\,;&"'}}\])]*|{quoted}|(?:[^\n\\]|\\[^nr])+)"#),
                 said,
             ),
             form("password", &["<![cdata["], &format!(r"(?i)<(?:[\w:.-]*(?:{SECRET}|authorization)[\w:.-]*|{in_tag})(?:\s[^<>]*)?>\s*<!\[CDATA\[([\s\S]*?)(?:\]\]>|$)"), said),
