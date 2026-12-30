@@ -55,7 +55,7 @@ test("the reader tells one language from the other", () => {
 test("pt-BR: what a person or an agent wrote is never translated, even in the words of the board", async (t) => {
   const say = languages.pt, english = (text) => languages.en.example.indexOf(text), pt = (text) => say.example[english(text)];
   const t3 = await fakeT3([thread("a", "Untitled", "running"), thread("b", "", "running")]);
-  const b = await board({ t3: t3.origin }), p = await browser.page({ language: "pt-BR" });
+  const b = await board({ t3: t3.origin }), p = await browser.page({ language: "pt-BR", still: true }); // a card on its way is not where the click goes
   t.after(async () => { await p.close(); await b.close(); await t3.close(); });
   const text = (part, id) => p.run((part, id) => document.querySelector(`.card[data-id="main/${id}"] ${part}`)?.textContent, part, id), title = (id) => text("h3", id);
   await p.go(b.url);
@@ -65,7 +65,7 @@ test("pt-BR: what a person or an agent wrote is never translated, even in the wo
   await b.ask("PATCH", "/api/cards/demo-6", { column: "waiting", note: "Follow the system setting by default." });
   await p.until("the changes", () => document.querySelector('[data-column="waiting"] .card[data-id="main/demo-6"]'));
   assert.deepEqual([await title("demo-7"), await title("demo-8"), await title("demo-6"), await title("demo-9")], ["Remove the old login screen", "Write the release notes for version 2.4", pt("Export invoices as CSV"), pt("Remove the old login screen")]);
-  const note = async (id) => { await p.click(`.card[data-id="main/${id}"] .card-open`); const written = await p.run(() => document.getElementById("field-note").value); await p.key("Escape"); return written; };
+  const note = async (id) => { await p.click(`.card[data-id="main/${id}"] .card-open`); const written = await p.until("the note", () => document.getElementById("drawer").open && document.getElementById("field-note")?.value); await p.key("Escape"); return written; };
   assert.deepEqual([await note("demo-7"), await note("demo-6"), await note("demo-2")], ["Waiting for the full test run.", "Follow the system setting by default.", pt("Follow the system setting by default.")]);
 
   await b.ask("POST", "/api/demo", { on: false });
