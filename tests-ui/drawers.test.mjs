@@ -30,7 +30,10 @@ for (const [size, page] of [["a computer", {}], ["a phone", PHONE]]) test(`what 
     ...[1, 2, 3].map((n) => thread("rest-" + n, "Stopped " + n, "completed", { updatedAt: ago(n) })), ...[1, 2].map((n) => thread("settled-" + n, "Settled " + n, "completed", settled(60 * n))),
   ]);
   await b.ask("PATCH", "/api/rules", { proof: true });
-  for (let n = 1; n <= 12; n++) await b.ask("POST", "/api/cards", { title: "Mine " + n, column: "done", proof: "Seen " + n });
+  for (let n = 1; n <= 12; n++) {
+    await b.ask("POST", "/api/cards", { title: "Mine " + n, column: "done", proof: "Seen " + n });
+    await new Promise((ok) => setTimeout(ok, 3)); // two of the same millisecond have no order
+  }
   await open(b, p);
   await look("done");
   await p.has("#column-done .more", "See all (14)");
