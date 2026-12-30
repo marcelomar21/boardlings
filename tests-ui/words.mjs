@@ -1,6 +1,6 @@
 // Finds the texts written inside the files of the page, so that a test can tell which ones a person would read.
 
-/** The strings of a JavaScript file, each with the code just before it. A template gives its fixed parts. */
+/** The strings of a JavaScript file, each with the code just before it and just after. A template gives its fixed parts. */
 export function strings(source) {
   const found = [], stack = []; // stack: how deep in braces each open template is
   let at = 0, code = "", depth = 0;
@@ -15,12 +15,12 @@ export function strings(source) {
     }
     throw new Error("A string without an end: " + out.slice(0, 60));
   };
-  const template = () => { const before = code, [out, whole] = text("`"); found.push({ text: out, before, template: true }); code += whole ? "``" : "`${"; if (!whole) stack.push(depth++); };
+  const template = () => { const before = code, [out, whole] = text("`"); found.push({ text: out, before, after: source.slice(at, at + 160), template: true }); code += whole ? "``" : "`${"; if (!whole) stack.push(depth++); };
   while (at < source.length) {
     const c = source[at], two = source.slice(at, at + 2);
     if (two === "//") { at = source.indexOf("\n", at); if (at < 0) break; }
     else if (two === "/*") at = source.indexOf("*/", at) + 2;
-    else if (c === '"' || c === "'") { at++; const before = code, [out] = text(c); found.push({ text: out, before }); code += JSON.stringify(out.slice(0, 40)); }
+    else if (c === '"' || c === "'") { at++; const before = code, [out] = text(c); found.push({ text: out, before, after: source.slice(at, at + 160) }); code += JSON.stringify(out.slice(0, 40)); }
     else if (c === "`") { at++; template(); }
     else if (c === "/" && /(^|[=(,:;!&|?{}[\n]|=>|return)\s*$/.test(code)) { // a pattern, not a division
       let list = false;

@@ -120,6 +120,10 @@ fn missing_and_strange_fields_do_no_harm() {
     assert_eq!((ids.len(), ids[0], ids[2], ids[3]), (4, "t3-bare", "t3-orphan", "t3-fork"));
     assert!(ids[1].len() == 35 && ids[1][3..].bytes().all(|b| b.is_ascii_hexdigit()));
     assert_eq!((cards[0].title.as_str(), cards[0].agent.as_ref().unwrap().name.as_str()), ("Untitled", "Agent"));
+    // Only a conversation without a title gets ours. One called like that has a title.
+    let named = t3::to_cards(&[json!({ "threadId": "named", "status": "running", "title": "Untitled" })], &HashMap::new(), util::now_s());
+    let of = |c: &boardlings::store::Card| json!(c)["untitled"].clone();
+    assert_eq!((named[0].title.as_str(), of(&named[0]), of(&cards[0])), ("Untitled", Value::Null, json!(true)));
 }
 
 #[tokio::test(flavor = "multi_thread")]

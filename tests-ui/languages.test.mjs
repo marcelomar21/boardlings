@@ -52,6 +52,37 @@ test("the reader tells one language from the other", () => {
   assert.ok(!pt("Marcar como feito: Make search ignore accents") && !pt("Not connected") && !en("Something new"));
 });
 
+test("pt-BR: what a person or an agent wrote is never translated, even in the words of the board", async (t) => {
+  const say = languages.pt, english = (text) => languages.en.example.indexOf(text), pt = (text) => say.example[english(text)];
+  const t3 = await fakeT3([thread("a", "Untitled", "running"), thread("b", "", "running")]);
+  const b = await board({ t3: t3.origin }), p = await browser.page({ language: "pt-BR" });
+  t.after(async () => { await p.close(); await b.close(); await t3.close(); });
+  const text = (part, id) => p.run((part, id) => document.querySelector(`.card[data-id="main/${id}"] ${part}`)?.textContent, part, id), title = (id) => text("h3", id);
+  await p.go(b.url);
+  await p.has(".card h3", pt("Export invoices as CSV"));
+  await b.ask("PATCH", "/api/cards/demo-7", { title: "Remove the old login screen", note: "Waiting for the full test run." });
+  await b.ask("PATCH", "/api/cards/demo-8", { title: "Write the release notes for version 2.4" });
+  await b.ask("PATCH", "/api/cards/demo-6", { column: "waiting", note: "Follow the system setting by default." });
+  await p.until("the changes", () => document.querySelector('[data-column="waiting"] .card[data-id="main/demo-6"]'));
+  assert.deepEqual([await title("demo-7"), await title("demo-8"), await title("demo-6"), await title("demo-9")], ["Remove the old login screen", "Write the release notes for version 2.4", pt("Export invoices as CSV"), pt("Remove the old login screen")]);
+  const note = async (id) => { await p.click(`.card[data-id="main/${id}"] .card-open`); const written = await p.run(() => document.getElementById("field-note").value); await p.key("Escape"); return written; };
+  assert.deepEqual([await note("demo-7"), await note("demo-6"), await note("demo-2")], ["Waiting for the full test run.", "Follow the system setting by default.", pt("Follow the system setting by default.")]);
+
+  await b.ask("POST", "/api/demo", { on: false });
+  const work = b.agent("builder"), card = await work("POST", "/api/cards", { title: "Export invoices as CSV", note: "It compares dates in two time zones." });
+  await work("POST", `/api/cards/${card.id}/work`, { step: "Reading the invoice format" });
+  await p.has(".agent-step", "Reading the invoice format");
+  assert.equal(await title(card.id), "Export invoices as CSV");
+  await b.ask("PATCH", "/api/cards/" + card.id, { column: "done" });
+  await p.has(".agent-step", say.stepFinished.replace("{title}", "Export invoices as CSV"));
+
+  let url;
+  for (let i = 0; i < 100 && !url; i++) url = await b.ask("POST", "/api/t3/connect").then((x) => x.url, () => sleep(50));
+  await fetch(/href="([^"]+)"/.exec(await fetch(url).then((x) => x.text()))[1].replace(/&amp;/g, "&"));
+  await p.until("the conversations", () => document.querySelector('.card[data-id="main/t3-b"]'));
+  assert.deepEqual([await title("t3-a"), await title("t3-b")], ["Untitled", say.untitled]);
+});
+
 for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "pt-BR"], ["fr-FR", "en", "en"]]) {
   const say = languages[lang], reads = reader(lang);
   const check = async (p, where) => {

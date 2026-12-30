@@ -255,7 +255,7 @@ const pt = {
     "Atualizar a biblioteca de imagens", "Esperando a rodada completa de testes.",
     "Exportar as notas fiscais em CSV", "Reduzir as imagens da página inicial", "Escrever as notas da versão 2.4", "Remover a tela de login antiga", "Mostrar a data de entrega na página do pedido",
     "A curta ou a que mostra um exemplo?", "Reproduzindo a falha", "Lendo o índice da busca", "Comparando os dois fusos horários", "Esperando os testes",
-    "Listando as cores em uso", "Rodando o teste 200 vezes", "Desenhando a paleta escura", "Lendo o formato da nota fiscal", "Testes aprovados, atualizando o arquivo de versões",
+    "Listando as cores em uso", "Rodando o teste 200 vezes", "Desenhando a paleta escura", "Lendo o formato da nota fiscal", "Os testes passaram, atualizando o arquivo de versões",
     "\"ß\" deve encontrar \"ss\"?", "Usando a versão curta", "Medindo a página", "Acrescentando a última regra", "Convertendo 14 imagens",
     "A exportação parou: disco cheio", "Lendo o que foi mesclado", "Tentando de novo com um lote menor", "Escrevendo o resumo",
   ],

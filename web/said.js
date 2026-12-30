@@ -1,4 +1,5 @@
-// What the server writes by itself, in the language of the page. What a person or an agent wrote stays as it came.
+// What the server writes by itself, in the language of the page. What a person or an agent wrote stays as it came: the server says
+// which is which, and a text is never judged by its words.
 import { t, example } from "./strings.js";
 
 export function localAgent(agent) {
@@ -6,14 +7,12 @@ export function localAgent(agent) {
   let step = agent.step;
   if (id.startsWith("demo-")) step = example(step);
   if (id.startsWith("t3-")) step = ""; // only repeats the state, which the page says by itself
-  if (said) step = said.code === "finished" ? t("stepFinished", { title: example(said.title) }) : t("stepSilent");
+  if (said) step = said.code === "finished" ? t("stepFinished", { title: said.example ? example(said.title) : said.title }) : t("stepSilent");
   return { ...agent, name: kind === "" ? t("agent") : agent.name, step }; // T3 Code did not say who it is
 }
 export function localCard(card) {
-  let { title, note } = card;
-  if (card.source === "demo") [title, note] = [example(title), example(note)];
-  if (card.source === "t3" && title === "Untitled") title = t("untitled"); // T3 Code gave it no title
-  return { ...card, title, note };
+  const { untitled, example: ours = [] } = card, words = (field) => (ours.includes(field) ? example(card[field]) : card[field]);
+  return { ...card, title: untitled ? t("untitled") : words("title"), note: words("note") };
 }
 /** The notice that comes with the state of the T3 Code connection. */
 export const t3Notice = (t3) => (t3.code ? t("t3_" + t3.code) : t3.message);

@@ -35,13 +35,14 @@ Each space has its own cards, agents, events and example. The first one is `main
 { id, source: "you" | "agent" | "t3" | "demo", title, note, column: "you" | "next" | "working" | "waiting" | "done",
   project: string | null, link: url | null, pulls: [{ url, state: "open" | "merged" | "closed" | null }],
   agent: { id, name, kind, model, state, step } | null, reason: "input" | "failed" | "background" | null,
-  readOnly: bool, createdAt, updatedAt, doneAt: iso | null, version }
+  readOnly: bool, createdAt, updatedAt, doneAt: iso | null, version, example?: ["title", "note"], untitled?: true }
 ```
-Cards with `source: "t3"` are mirrors: `readOnly` is true and any write returns 409. A conversation without a title gets `Untitled`.
+Cards with `source: "t3"` are mirrors: `readOnly` is true and any write returns 409. A conversation without a title gets `Untitled` and `untitled: true`.
+`example` names the fields that still have the words of the example, which the page translates. Writing a field takes it off the list.
 
 ### Agent
 `{ id, name, kind, model, state: "working" | "waiting" | "idle" | "away", step, card: id | null, seenAt, said? }`.
-One per live conversation. `said` comes when the step is a sentence of the board and not of the agent: `{ code: "finished", title }` or `{ code: "silent" }`. `kind` is the provider instance (for example `codex`), empty when T3 Code did not say it. The page picks the character from `id`.
+One per live conversation. `said` comes when the step is a sentence of the board and not of the agent: `{ code: "finished", title, example?: true }`, where `example` means a title of the example, or `{ code: "silent" }`. `kind` is the provider instance (for example `codex`), empty when T3 Code did not say it. The page picks the character from `id`.
 
 ### Event
 `{ seq, at, type, card?: Card, before?: { column }, agent?: Agent, t3?: T3, id? }`

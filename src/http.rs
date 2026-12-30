@@ -1,7 +1,7 @@
 //! The doors: page, API, live events, T3 Code sign-in and MCP. Every request passes `guard` first.
 use crate::access::{Access, Row, MAIN, SESSION_DAYS};
 use crate::mcp;
-use crate::said;
+use crate::said::Notice;
 use crate::spaces::{no_space, Space, Spaces};
 use crate::store::{Actor, Fail, News, Res, Source};
 use crate::t3::T3;
@@ -311,14 +311,13 @@ async fn t3_disconnect(State(a): S) -> Res<Json<Value>> {
 async fn t3_callback(State(a): S, Query(q): Q) -> Response {
     // On its own task: closing the tab must not leave a token behind that nobody kept or gave back.
     let done = tokio::spawn(async move { a.t3.callback(&q).await }).await;
-    let (status, title, key, text) = match done {
-        Ok(Ok(())) => (StatusCode::OK, "Connected", "t3On", said::DONE.to_string()),
-        Ok(Err(m)) => (StatusCode::BAD_REQUEST, "Not connected", "t3Off", m),
-        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "Not connected", "t3Off", said::FAILED.into()),
+    let (status, title, key, notice) = match done {
+        Ok(Ok(())) => (StatusCode::OK, "Connected", "t3On", Notice::Done),
+        Ok(Err(n)) => (StatusCode::BAD_REQUEST, "Not connected", "t3Off", n),
+        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "Not connected", "t3Off", Notice::Failed),
     };
     // `back.js` puts it in the language of the browser.
-    let code = said::code(&text).unwrap_or("failed");
-    let text = text.replace('&', "&amp;").replace('<', "&lt;");
+    let (code, text) = (notice.code(), notice.sentence().replace('&', "&amp;").replace('<', "&lt;"));
     let page = format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{title} · Boardlings</title><link rel=\"stylesheet\" href=\"/base.css\"><link rel=\"stylesheet\" href=\"/enter.css\"><script type=\"module\" src=\"/back.js\" blocking=\"render\"></script><main><h1 data-t=\"{key}\">{title}</h1><p data-t=\"t3_{code}\">{text}</p></main></html>");
     (status, [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], page).into_response()
 }
