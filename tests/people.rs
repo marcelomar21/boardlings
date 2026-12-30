@@ -1013,6 +1013,8 @@ async fn nobody_passes_for_somebody_else_by_a_name() {
     access.new_door("shop", "studio", Default::default()).unwrap();
     access.set_person("rui.melo@example.com", true, false, &[], By::Terminal).unwrap();
     let rui = enter("rui.melo@example.com", "Rui Melo");
+    invite("tomo@example.com");
+    enter("tomo@example.com", "Tomo");
     let id = b.at(&ana, "POST", "/api/cards?space=studio", Some(json!({ "title": "Sign the lease", "column": "done", "proof": "Signed" }))).await.json()["id"].as_str().unwrap().to_string();
     let start = b.at(&bo, "GET", "/api/board", None).await.json()["seq"].clone();
     let path = |more: &str| format!("/api/cards/{id}{more}?space=studio");
@@ -1035,6 +1037,8 @@ async fn nobody_passes_for_somebody_else_by_a_name() {
         ("ANA  SOUZA", "ANA SOUZA"),
         ("ana-souza", "ana-souza"),
         ("\u{410}n\u{430} S\u{43e}uz\u{430}", "\u{410}n\u{430} S\u{43e}uz\u{430}"),
+        // This one has a single alphabet, so only how it looks gives it away.
+        ("\u{422}\u{43e}\u{43c}\u{43e}", "\u{422}\u{43e}\u{43c}\u{43e}"),
         ("Ana\u{200b} Souza\u{2060}", "Ana Souza"),
         ("\u{1d00}\u{274}\u{1d00} Souza", "\u{1d00}\u{274}\u{1d00} Souza"),
         ("Ana Souza (ana)", "Ana Souza ana"),

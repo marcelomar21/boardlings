@@ -147,9 +147,18 @@ mod tests {
         ] {
             assert_eq!(look(name), look("Ana Souza"), "{name:?}");
         }
-        for (a, b) in
-            [("Bia", "\u{412}\u{406}\u{410}"), ("Tom", "\u{422}\u{43e}\u{43c}"), ("Tomo", "\u{442}\u{43e}\u{43c}\u{43e}"), ("Juniper", "\u{408}uni\u{440}er"), ("Alice", "AIice"), ("Milo", "Mi1o"), ("Carmo", "Carrno"), ("Wanda", "VVanda"), ("Søren", "Soren"), ("Weiß", "Weiss")]
-        {
+        for (a, b) in [
+            ("Bia", "\u{412}\u{406}\u{410}"),
+            ("Tom", "\u{422}\u{43e}\u{43c}"),
+            ("Tomo", "\u{442}\u{43e}\u{43c}\u{43e}"),
+            ("Juniper", "\u{408}uni\u{440}er"),
+            ("Alice", "AIice"),
+            ("Milo", "Mi1o"),
+            ("Carmo", "Carrno"),
+            ("Wanda", "VVanda"),
+            ("Søren", "Soren"),
+            ("Weiß", "Weiss"),
+        ] {
             assert_eq!(look(a), look(b), "{a} {b:?}");
         }
         for (a, b) in [("Ana Souza", "Ana Sousa"), ("Bo", "Bob"), ("\u{674e}\u{5a1c}", "\u{674e}\u{654f}")] {
