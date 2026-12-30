@@ -86,14 +86,27 @@ impl Answer {
     }
 }
 /// Why there is no answer. Nothing about the request is kept, so nothing about it can end up in a log.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// In order: the last one is the biggest news.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Silence {
     Down,
-    /// Another user of this computer answers there, or nobody proved to be ours in time. Nothing was sent.
+    /// Nobody proved to be ours in time: a slow program of ours, or somebody else's. Nothing was sent.
+    Unproven,
+    /// Another user of this computer answers there. Nothing was sent.
     Stranger,
 }
-/// Says whether the program at the far end of a connection (our side, their side) runs as our own user. `None`: this system does not tell.
-pub type Owner = fn(SocketAddr, SocketAddr) -> Pin<Box<dyn Future<Output = Option<bool>> + Send>>;
+/// Who runs the program at the far end of a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Who {
+    Ours,
+    Stranger,
+    /// The system did not say in time.
+    Unproven,
+    /// This system does not tell. The only one, besides `Ours`, that is let through.
+    Untold,
+}
+/// Says who is at the far end of a connection (our side, their side).
+pub type Owner = fn(SocketAddr, SocketAddr) -> Pin<Box<dyn Future<Output = Who> + Send>>;
 
 struct Wire {
     send: SendRequest<Full<Bytes>>,
@@ -130,8 +143,10 @@ impl Line {
         for a in self.to.addresses() {
             let Ok(s) = TcpStream::connect(a).await else { continue };
             let (Ok(ours), Ok(theirs)) = (s.local_addr(), s.peer_addr()) else { continue };
-            if (self.owner)(ours, theirs).await == Some(false) {
-                return Err(Silence::Stranger);
+            match (self.owner)(ours, theirs).await {
+                Who::Ours | Who::Untold => {}
+                Who::Unproven => return Err(Silence::Unproven),
+                Who::Stranger => return Err(Silence::Stranger),
             }
             let (send, conn) = http1::handshake(TokioIo::new(s)).await.map_err(|_| Silence::Down)?;
             let task = tokio::spawn(async move { drop(conn.await) });
@@ -171,48 +186,52 @@ impl Line {
     }
 }
 
-pub fn owner(ours: SocketAddr, theirs: SocketAddr) -> Pin<Box<dyn Future<Output = Option<bool>> + Send>> {
+pub fn owner(ours: SocketAddr, theirs: SocketAddr) -> Pin<Box<dyn Future<Output = Who> + Send>> {
     Box::pin(same_user(ours, theirs))
 }
 /// How long whoever answers has to pick our connection up. Until then the system cannot say whose it is.
 const PICK_UP: Duration = Duration::from_secs(1);
-async fn same_user(ours: SocketAddr, theirs: SocketAddr) -> Option<bool> {
+async fn same_user(ours: SocketAddr, theirs: SocketAddr) -> Who {
     let began = tokio::time::Instant::now();
     loop {
         let said = look(ours, theirs).await;
-        // Not proven in time counts as someone else: only a system that cannot tell at all is let through.
-        if said != Some(false) || began.elapsed() >= PICK_UP {
+        if matches!(said, Who::Ours | Who::Untold) || began.elapsed() >= PICK_UP {
             return said;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 #[cfg(target_os = "linux")]
-async fn look(ours: SocketAddr, theirs: SocketAddr) -> Option<bool> {
+async fn look(ours: SocketAddr, theirs: SocketAddr) -> Who {
     let mut table = match tokio::fs::read_to_string("/proc/net/tcp").await {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(_) => return Some(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Who::Untold,
+        Err(_) => return Who::Unproven,
     };
     table += &tokio::fs::read_to_string("/proc/net/tcp6").await.unwrap_or_default();
-    Some(from_proc(&table, ours, theirs))
+    from_proc(&table, ours, theirs)
 }
-/// `lsof` ships with macOS. It shows a normal user only their own programs.
+/// `lsof` ships with macOS. It shows a normal user only their own programs, so here a stranger is never more than unproven.
 #[cfg(target_os = "macos")]
-async fn look(ours: SocketAddr, theirs: SocketAddr) -> Option<bool> {
+async fn look(ours: SocketAddr, theirs: SocketAddr) -> Who {
     let mut c = tokio::process::Command::new("/usr/sbin/lsof");
     c.args(["-nP", &format!("-iTCP:{}", theirs.port()), "-FpunT"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
     let out = tokio::time::timeout(Duration::from_secs(2), c.output()).await;
-    Some(out.is_ok_and(|o| o.is_ok_and(|o| from_lsof(&String::from_utf8_lossy(&o.stdout), std::process::id(), ours, theirs))))
+    let ours = out.is_ok_and(|o| o.is_ok_and(|o| from_lsof(&String::from_utf8_lossy(&o.stdout), std::process::id(), ours, theirs)));
+    if ours {
+        Who::Ours
+    } else {
+        Who::Unproven
+    }
 }
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-async fn look(_: SocketAddr, _: SocketAddr) -> Option<bool> {
-    None
+async fn look(_: SocketAddr, _: SocketAddr) -> Who {
+    Who::Untold
 }
-/// Is the far end of this very connection held by our own user? Who listens at the port says nothing: a listener may have
+/// Who holds the far end of this very connection? Who listens at the port says nothing: a listener may have
 /// arrived after somebody else took the connection.
 #[cfg(any(target_os = "linux", test))]
-fn from_proc(table: &str, ours: SocketAddr, theirs: SocketAddr) -> bool {
+fn from_proc(table: &str, ours: SocketAddr, theirs: SocketAddr) -> Who {
     // Each group of 8 hex digits is one 32-bit word, printed in the byte order of the machine.
     let address = |s: &str| -> Option<SocketAddr> {
         let (ip, port) = s.split_once(':')?;
@@ -232,7 +251,11 @@ fn from_proc(table: &str, ours: SocketAddr, theirs: SocketAddr) -> bool {
             (this && *f.get(9)? != "0").then(|| f[7])
         })
     };
-    owner(ours, theirs).is_some_and(|me| owner(theirs, ours) == Some(me))
+    match (owner(ours, theirs), owner(theirs, ours)) {
+        (Some(me), Some(them)) if me == them => Who::Ours,
+        (Some(_), Some(_)) => Who::Stranger,
+        _ => Who::Unproven,
+    }
 }
 /// Reads `lsof -FpunT`: one field per line, `p` and `u` for a program, then `n` and `TST=` for each of its connections.
 #[cfg(any(target_os = "macos", test))]
@@ -312,17 +335,21 @@ mod tests {
         let me = |uid| row(ours, t3, "01", uid, 7);
         let says = |rows: &[String]| from_proc(&(head.to_string() + &rows.concat()), at(ours), at(t3));
         let listens = |uid| row(t3, "0.0.0.0:0", "0A", uid, 8);
-        assert!(says(&[me(1000), row(t3, ours, "01", 1000, 9)]));
-        assert!(says(&[me(1000), row("[::ffff:127.0.0.1]:3773", "[::ffff:127.0.0.1]:50000", "01", 1000, 9)]));
-        assert!(!says(&[me(1000), row(t3, ours, "01", 1001, 9)]), "another user");
+        assert_eq!(says(&[me(1000), row(t3, ours, "01", 1000, 9)]), Who::Ours);
+        assert_eq!(says(&[me(1000), row("[::ffff:127.0.0.1]:3773", "[::ffff:127.0.0.1]:50000", "01", 1000, 9)]), Who::Ours);
+        assert_eq!(says(&[me(1000), row(t3, ours, "01", 1001, 9)]), Who::Stranger);
         // The race: a stranger took the connection, and only then our own T3 Code began to listen.
-        assert!(!says(&[me(1000), listens(1000), row(t3, ours, "01", 1001, 9)]));
-        assert!(!says(&[me(1000), listens(1000)]), "a listener alone proves nothing");
+        assert_eq!(says(&[me(1000), listens(1000), row(t3, ours, "01", 1001, 9)]), Who::Stranger);
+        assert_eq!(says(&[me(1000), listens(1000)]), Who::Unproven, "a listener alone proves nothing");
         // Not accepted yet: user 0 is not the administrator, not even when we are.
-        assert!(!says(&[me(1000), row(t3, ours, "01", 0, 0)]) && !says(&[me(0), row(t3, ours, "01", 0, 0)]));
-        assert!(says(&[me(0), row(t3, ours, "01", 0, 9)]));
-        assert!(!says(&[me(1000), row(t3, ours, "08", 1000, 9)]) && !says(&[me(1000), row(t3, "127.0.0.1:50001", "01", 1000, 9)]));
-        assert!(!says(&[]) && !says(&[row(t3, ours, "01", 1000, 9)]), "a table without us proves nothing");
+        for uid in [1000, 0] {
+            assert_eq!(says(&[me(uid), row(t3, ours, "01", 0, 0)]), Who::Unproven);
+        }
+        assert_eq!(says(&[me(0), row(t3, ours, "01", 0, 9)]), Who::Ours);
+        // Closing, another connection, and a table without us prove nothing.
+        for rows in [vec![me(1000), row(t3, ours, "08", 1000, 9)], vec![me(1000), row(t3, "127.0.0.1:50001", "01", 1000, 9)], vec![], vec![row(t3, ours, "01", 1000, 9)]] {
+            assert_eq!(says(&rows), Who::Unproven, "{rows:?}");
+        }
     }
     #[test]
     fn macos_says_who_answers() {

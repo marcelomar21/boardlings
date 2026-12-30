@@ -5,7 +5,14 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Form, Json, Router};
-use boardlings::{access::Access, client::Origin, demo::Demo, http, net, paths, store::Store, t3, util};
+use boardlings::{
+    access::Access,
+    client::{Origin, Who},
+    demo::Demo,
+    http, net, paths,
+    store::Store,
+    t3, util,
+};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
@@ -82,9 +89,18 @@ fn unchunk(mut b: &str) -> String {
 
 /// The ports that answer as another user of this computer: a test cannot become one.
 pub static STRANGERS: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
-fn owner(_: SocketAddr, theirs: SocketAddr) -> Pin<Box<dyn Future<Output = Option<bool>> + Send>> {
-    let ours = !STRANGERS.lock().unwrap().contains(&theirs.port());
-    Box::pin(async move { Some(ours) })
+/// The ports whose owner cannot be told in time, as with a T3 Code that is slow to take the connection.
+pub static SLOW: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
+fn owner(_: SocketAddr, theirs: SocketAddr) -> Pin<Box<dyn Future<Output = Who> + Send>> {
+    let on = |l: &Mutex<BTreeSet<u16>>| l.lock().unwrap().contains(&theirs.port());
+    let who = if on(&STRANGERS) {
+        Who::Stranger
+    } else if on(&SLOW) {
+        Who::Unproven
+    } else {
+        Who::Ours
+    };
+    Box::pin(async move { who })
 }
 
 pub struct Board {

@@ -21,10 +21,10 @@ The token lives in `t3-token.json`, in the data folder, readable only by you. It
 
 ## Who is on the other side
 
-Any program can take the port of T3 Code while it is closed, and the token would go to that program. So, before it sends anything, Boardlings checks that the program holding the other end of that very connection runs as **your own user**, and it keeps the connection open while it reads. Who listens at the port is not enough: T3 Code may have opened after somebody else took the connection. If it is another user, or nothing is proven in about a second, nothing is sent and the state becomes `lost`.
+Any program can take the port of T3 Code while it is closed, and the token would go to that program. So, before it sends anything, Boardlings checks that the program holding the other end of that very connection runs as **your own user**, and it keeps the connection open while it reads. Who listens at the port is not enough: T3 Code may have opened after somebody else took the connection. If it is another user, or nothing is proven in about a second, nothing is sent. A connected board becomes `lost`, and its message says which of the two it was.
 
-- **Linux**: it reads the owner of the connection in `/proc/net/tcp` and `/proc/net/tcp6`.
-- **macOS**: it asks `lsof`, which comes with the system.
+- **Linux**: it reads the owner of the connection in `/proc/net/tcp` and `/proc/net/tcp6`. On a system without `/proc/net/tcp`, such as some containers, there is no check, and Boardlings goes on. If you share such a computer, disconnect T3 Code when you do not use it.
+- **macOS**: it asks `lsof`, which comes with the system. It only shows your own programs, so another user looks the same as a T3 Code too busy to take the connection, and the message says it could be either.
 - **Windows**: there is no check, and Boardlings goes on. On a Windows computer that you share, disconnect T3 Code when you do not use it.
 
 A T3 Code that runs as another user, even the administrator, is refused as well. The check does not tell your own programs apart: one of them could read the token file anyway.
@@ -51,7 +51,7 @@ Agents with a Boardlings key do not see these cards, unless the key was made wit
 | State | Meaning |
 |---|---|
 | `not_found` | Nobody answered. Boardlings looks again every 30 seconds |
-| `lost` | T3 Code stopped answering twice in a row, or another user of this computer answers in its place. The cards stay and the characters stop. Retries go from 6 seconds up to a minute apart, and **Look again** tries at once |
+| `lost` | T3 Code stopped answering twice in a row, it was not proven in time that it runs as your user, or another user of this computer answers in its place. The cards stay and the characters stop. Retries go from 6 seconds up to a minute apart, and **Look again** tries at once |
 | `expired` | T3 Code ended the access. Boardlings asks it to revoke the token, in case it was still good, then deletes the token and the cards; connect again |
 
 A T3 Code with many conversations takes longer to read, so it is read less often: reading never takes more than a tenth of the time. At most 2,000 conversations are read, newest first.

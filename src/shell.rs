@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 const BEGIN: &[u8] = b"# >>> boardlings >>>";
 const END: &[u8] = b"# <<< boardlings <<<";
+/// What `install.sh` writes between the marks: one of these lines, and nothing else.
+const LINES: [&[u8]; 2] = [br#"export PATH="$PATH:$HOME/.local/bin""#, br#"set -gx PATH $PATH "$HOME/.local/bin""#];
 
 /// The files `install.sh` may have written to.
 pub fn files(home: &Path, zdotdir: Option<PathBuf>, config: Option<PathBuf>) -> Vec<PathBuf> {
@@ -17,7 +19,8 @@ pub fn files(home: &Path, zdotdir: Option<PathBuf>, config: Option<PathBuf>) -> 
 #[derive(Debug, PartialEq)]
 enum Found {
     Nothing,
-    /// Without its two marks, in order, the block was edited by hand: cutting could eat the rest of the file.
+    /// Without its two marks, in order, and only our line between them, the block was edited by hand: cutting could eat
+    /// what somebody wrote.
     Edited,
     /// What stays, and whether the installer had created the file.
     Block(Vec<u8>, bool),
@@ -31,7 +34,7 @@ fn cut(text: &[u8]) -> Found {
     let begins: Vec<usize> = (0..lines.len()).filter(|i| lines[*i].starts_with(BEGIN)).collect();
     let ends: Vec<usize> = (0..lines.len()).filter(|i| bare(lines[*i]) == END).collect();
     let (&[from], &[to]) = (&begins[..], &ends[..]) else { return Found::Edited };
-    if to < from {
+    if to != from + 2 || !LINES.contains(&bare(lines[from + 1]).as_slice()) {
         return Found::Edited;
     }
     let note = bare(&lines[from][BEGIN.len()..]);
@@ -116,15 +119,17 @@ mod tests {
     #[test]
     fn gives_the_text_back_as_it_was() {
         let script = include_str!("../install.sh");
-        for mark in [BEGIN, END] {
-            assert!(script.contains(&format!("'{}'", std::str::from_utf8(mark).unwrap())), "install.sh writes these marks");
+        for text in [BEGIN, END, LINES[0], LINES[1]] {
+            assert!(script.contains(&format!("'{}'", std::str::from_utf8(text).unwrap())), "install.sh writes these");
         }
         for (before, note, after) in [("a\n\n\n", "", ""), ("a\n", "", "later\n"), ("a\n", "", "later"), ("", " new file", ""), ("", " new file", "later\n"), ("a\n", " no final newline", "later\n"), ("é\r\n", "", "")] {
             assert_eq!(left(&format!("{before}{}{after}", block(note))), Some((format!("{before}{after}"), note == " new file")), "{before:?} {note:?} {after:?}");
         }
         assert_eq!(left(&format!("a\n{}", block(" no final newline"))), Some(("a".into(), false)));
         assert_eq!(cut(b"nothing of ours\n"), Found::Nothing);
-        for edited in ["a\n# >>> boardlings >>>\nmine\n".to_string(), block("") + &block(""), "# <<< boardlings <<<\nmine\n# >>> boardlings >>>\nmine\n".into(), format!("echo '{}'\n", "# >>> boardlings >>>")] {
+        assert_eq!(left(&block("").replace("export PATH=\"$PATH:$HOME/.local/bin\"", "set -gx PATH $PATH \"$HOME/.local/bin\"")), Some((String::new(), false)));
+        let (added, changed) = (block("").replace("# <<<", "alias mine=1\n# <<<"), block("").replace(".local/bin", "mine"));
+        for edited in [added, changed, "a\n# >>> boardlings >>>\nmine\n".to_string(), block("") + &block(""), "# <<< boardlings <<<\nmine\n# >>> boardlings >>>\nmine\n".into(), format!("echo '{}'\n", "# >>> boardlings >>>")] {
             assert_eq!(cut(edited.as_bytes()), Found::Edited, "{edited:?}");
         }
     }

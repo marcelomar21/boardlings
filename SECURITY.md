@@ -15,5 +15,5 @@ Only the newest version gets fixes.
 
 - **From your own programs**: whatever runs as your user can read the files of the board.
 - **From another service at the same address**, when the board asks for a key: browsers send a cookie to every port of an address, so that service can receive your session. Give the board a name of its own, or sign out when you finish. A session lasts seven days.
-- **From being kept busy**: whoever reaches the port can open connections again and again until there is no place left for you. Silent ones are dropped after five seconds.
+- **From being kept busy**: whoever reaches the port can open connections again and again until there is no place left for you. One that sends no whole request within five seconds, at the start or after an answer, is dropped.
 - **From other accounts of the same computer**, unless you ask for it: `127.0.0.1` is shared by everyone signed in, so they can open the board. On a computer that several people use, start it with `boardlings --require-key`.
