@@ -1,6 +1,6 @@
 # Architecture
 
-One program, one process, one SQLite file for each space. No account, no cloud, no telemetry, no update check: Boardlings sends nothing out. An agent with a key does read the board, and may send on what it reads. [api.md](api.md) is the contract with the page.
+One program, one process, one SQLite file for each space. No account, no cloud, no telemetry, no update check: Boardlings sends nothing out: the only place it talks to is the T3 Code you connect. An agent with a key does read the board, and may send on what it reads. [api.md](api.md) is the contract with the page.
 
 ```
 T3 Code ──(OAuth + MCP, read only)──▶ t3.rs ─┐
@@ -14,14 +14,14 @@ Each space has a `store.rs` of its own. `spaces.rs` keeps them, and the guard in
 | File | What it owns |
 |---|---|
 | `store.rs` | Cards, agents and events. Every change passes here, inside a transaction, and is announced only once stored |
-| `t3.rs` | Finding T3 Code, the sign-in, the reading loop, turning conversations into cards. See [t3-code.md](t3-code.md) |
+| `t3.rs` | Finding T3 Code, the sign-in, the reading loop, the linked machines, each on a task of its own, turning conversations into cards. See [t3-code.md](t3-code.md) |
 | `http.rs` | Routes, the guard every request passes, protective headers, the live line, the embedded page |
 | `rules.rs` | What a space asks of a card for an agent, whether finishing takes proof, and which cards only the person settles. Works out the column that is shown |
 | `mcp.rs` | The eleven tools for agents |
 | `spaces.rs` | The open spaces, making and deleting one, catching up with what the command line did |
 | `access.rs` | Agent keys, the access key and sessions, stored as SHA-256 digests; the list of spaces and which T3 Code project goes where |
 | `said.rs` | The notices about the T3 Code connection, each with the code the page translates |
-| `client.rs` | HTTP to loopback only: no TLS, DNS, proxy or redirects |
+| `client.rs` | HTTP to the one address of T3 Code: plain on loopback, TLS anywhere else, with the certificates the system trusts. No proxy, no redirects |
 | `net.rs` | Accepting connections, with limits on headers, connections and stalled readers |
 | `demo.rs` | The made-up team shown on a new board |
 | `paths.rs` | The data folder, the lock, private file writes |
@@ -42,7 +42,7 @@ What an agent may not do with such a card is decided in one place, `Rules::open_
 
 The queue is a question to the same table, not a second list. Taking a card is `work_start` in the same transaction that looked for it, and SQLite lets one writer in at a time, so two agents never get the same one. An agent that goes silent for 20 minutes is taken off the card, which returns to the queue.
 
-These fields are in a column of their own, `more`, that version 0.2.0 does not touch. It opens the board and leaves out what it does not know: there, a draft and a card for the person look like any other card in `next`. Back in the new version, the fields are where they were, except the ones that went with a column the card left there: its proof, whom it waited for, and that the person had passed it on.
+These fields are in a column of their own, `more`, that version 0.3.0 and the ones before it do not touch. It opens the board and leaves out what it does not know: there, a draft and a card for the person look like any other card in `next`. Back in the new version, the fields are where they were, except the ones that went with a column the card left there: its proof, whom it waited for, and that the person had passed it on.
 
 On the page, what is being written in **New card** stays in the browser until it is added or started over. It is forgotten on **Sign out**.
 
@@ -52,7 +52,7 @@ Comments and the history are two tables beside the cards. `save`, where every ch
 
 A card in the archive is the same row with a date in `archived`, and everything that reads the board leaves it out. The number of comments and the date are kept out of the version of the card, so neither gets in the way of somebody who is editing it.
 
-Deleting a card deletes its comments and history, and a card that is not done any more leaves the archive. So is the end of what goes with a column, such as the proof, and of the comments that the stored events quote. These are triggers in the file and not code, because version 0.2.0 knows none of it and may be the one that changes the card. In that version the comments, the history and the proof do not show, and the cards of the archive are back in **Done**. Nothing is lost: back in the new version, a card that it left alone is in the archive again. Version 0.2.0 has no notion of proof either, so there it is not asked for. It also counts the cards of the archive in its limit of 2,000: with that many in all, it opens and changes cards but adds none until some are deleted.
+Deleting a card deletes its comments and history, and a card that is not done any more leaves the archive. So is the end of what goes with a column, such as the proof, and of the comments that the stored events quote. These are triggers in the file and not code, because version 0.3.0 knows none of it, nor do the ones before it, and one of them may be what changes the card. In those versions the comments, the history and the proof do not show, and the cards of the archive are back in **Done**. Nothing is lost: back in the new version, a card that it left alone is in the archive again. They have no notion of proof either, so there it is not asked for. They also count the cards of the archive in their limit of 2,000: with that many in all, such a version opens and changes cards but adds none until some are deleted.
 
 Everything that was written, by a person or an agent, reaches the page as text and is put there with `textContent`.
 
@@ -71,6 +71,12 @@ What keeps them apart:
 `boardlings space` changes the list in `board.db`. A running board follows the list on each request, and looks at it every second for its open lines. When a space is deleted its keys go in the same step, then its lines close, then its files are deleted. Its id is kept, without the name, and is never used again: a new space with the same name gets `studio-2`, so nothing that still knows the old one reaches the new one. The event numbers of a new space start from the clock, so a number from one space is never taken for one of another.
 
 A conversation that starts to belong to another space leaves the old one without a trace. Its card goes, and with it every event of T3 Code kept there, since old events quote titles. An open page hears only `reset`. If a space cannot be opened, its conversations wait for it and are not shown elsewhere. Version 0.1.0 puts every conversation in the main space, so when a board with more than one space starts, the cards that version wrote are taken out until T3 Code says where each one goes.
+
+### Projects of several machines
+
+Ids of T3 Code repeat between machines, so a project is known by its machine and its id. The machine on this computer, the *home*, keeps bare ids, exactly as version 0.2.0 wrote them and still reads them. For any other machine the key is the id of the machine, a separator and the id of the project, in the same table. Version 0.2.0 never asks for such a key, and when it deletes a space those rules go with the others. The card of a conversation elsewhere has an id made from that key, `t3-m.…`, which no conversation at home can have.
+
+Only a T3 Code on loopback can be the home. If the T3 Code on loopback turns out to be another machine, every key is written again in one step, so each rule stays with its machine. A bare rule from before the home was known also holds, once, for whatever machine shows that project: one project too many in a space is a smaller mistake than a conversation in the main space, where more keys look.
 
 ## Who may ask
 

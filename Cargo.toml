@@ -1,6 +1,6 @@
 [package]
 name = "boardlings"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.89"
 license = "MIT"
@@ -25,9 +25,13 @@ base64 = "0.22"
 getrandom = "0.2"
 time = { version = "0.3", features = ["formatting", "parsing"] }
 include_dir = "0.7"
+# For a T3 Code at an https address. It trusts what the system trusts, so there is no list of certificates to keep up to date here.
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
+rustls-native-certs = "0.8.5"
 
 [dev-dependencies]
 axum = { version = "0.8", default-features = false, features = ["form"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"] }
 
 [profile.release]
 opt-level = "s"

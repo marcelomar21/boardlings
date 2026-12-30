@@ -79,7 +79,7 @@ export function archive(first, act, { explain }) {
   /** All that is done, at once. It can be undone only one by one, so it asks. */
   function rest() {
     const n = ready();
-    if (foot.querySelector(".question") && n) return;
+    if (foot.firstChild && n) return; // the button, or its question: neither depends on how many there are
     foot.replaceChildren(...(n ? [button("archiveAll", () => {
       const no = button("notNow", () => { foot.replaceChildren(); rest(); foot.firstChild?.focus(); });
       foot.replaceChildren(h("p", { class: "question", role: "alert", text: t("archiveAllAsk", { n: ready() }) }), button("archiveAll", async () => {

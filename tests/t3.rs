@@ -1,9 +1,10 @@
 //! The T3 Code connection, against a made-up T3 Code.
 mod common;
-use boardlings::{paths, t3, util};
+use boardlings::{paths, store, t3, util};
 use common::*;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::time::Duration;
 
 fn token_file(b: &Board) -> std::path::PathBuf {
     b.dir.0.join(paths::TOKEN)
@@ -68,7 +69,7 @@ async fn conversations_become_cards_and_follow_along() {
     }
     // Nothing changed, so nothing is announced.
     let seq = b.state().await["seq"].clone();
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(b.state().await["seq"], seq);
     // It ends: the card is done and the character leaves.
     let mut live = Live::open(b.port, &format!("/api/live?since={seq}"), "").await;
@@ -79,7 +80,10 @@ async fn conversations_become_cards_and_follow_along() {
     f.set(|f| drop(f.threads.remove(0)));
     live.until("\"removed\"").await;
     let calls = f.on.lock().unwrap().calls.clone();
-    assert!(calls.iter().all(|c| c == "t3_thread_list" || c == "t3_project_list"));
+    let mut calls: Vec<&str> = calls.iter().map(String::as_str).collect();
+    calls.sort();
+    calls.dedup();
+    assert_eq!(calls, ["t3_environment_links", "t3_project_list", "t3_thread_list"], "these three tools, and no other");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -126,6 +130,104 @@ fn missing_and_strange_fields_do_no_harm() {
     assert_eq!((named[0].title.as_str(), of(&named[0]), of(&cards[0])), ("Untitled", Value::Null, json!(true)));
 }
 
+#[test]
+fn the_name_of_an_agent_never_has_the_nickname_of_the_account() {
+    for (instance, name) in [
+        ("claudeAgent", "Claude"),
+        ("claudeAgent_corner_desk", "Claude"),
+        ("claude-corner-desk", "Claude"),
+        ("codex", "Codex"),
+        ("codex_corner_desk", "Codex"),
+        ("cursor_corner_desk", "Cursor"),
+        ("opencode_corner_desk", "OpenCode"),
+        ("openCode_corner_desk", "OpenCode"),
+        ("workshop_corner_desk", "Workshop"),
+        ("someNewAgent_corner_desk", "Some New"),
+        ("claudeAgent:corner_desk", "Claude"),
+        ("claudeAgent.corner", "Claude"),
+        ("claudeAgent corner desk", "Claude"),
+        ("claudeAgent＿corner", "Claude"),
+        ("workshop/corner", "Workshop"),
+        ("_", "Agent"),
+        ("GPTAgent_corner_desk", "GPT"),
+        ("GPTHelper_corner_desk", "GPT Helper"),
+        ("openAI_corner_desk", "Open AI"),
+        ("x_corner_desk", "X"),
+        ("Agent", "Agent"),
+        ("_corner_desk", "Agent"),
+        ("aVeryLongKindOfAgentThatNobodyKnowsYet_corner_desk", "A Very Long Kind Of Age…"),
+    ] {
+        let cards = t3::to_cards(&[json!({ "threadId": "a", "status": "running", "providerInstanceId": instance, "model": "claude-opus-5-6" })], &HashMap::new(), util::now_s());
+        let agent = cards[0].agent.as_ref().unwrap();
+        // What was there before stays as it came: other programs may read it.
+        assert_eq!((agent.name.as_str(), agent.kind.as_str(), agent.model.as_deref()), (name, instance, Some("claude-opus-5-6")));
+    }
+}
+
+/// Version 0.2.0 stored the nickname as the name. T3 Code may be closed when the new version opens, so nothing comes to correct it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_of_the_version_before_loses_the_nicknames_before_t3_code_answers() {
+    let f = t3_code().await;
+    let b = waiting(&f).await;
+    assert_eq!(b.get(&f.approve(&sign_in(&b).await)).await.status, 200);
+    let thread = |id: &str, kind: Value| thread(id, "running", json!({ "providerInstanceId": kind }));
+    let rows = [thread("a", json!("claudeAgent_corner_desk")), thread("b", json!("workshop_corner_desk")), thread("c", json!("codex")), thread("d", Value::Null)];
+    let file = b.dir.0.join(paths::DATABASE);
+    let before = store::Store::open(Some(&file)).unwrap();
+    before.mirror(store::Source::T3, t3::to_cards(&rows, &HashMap::new(), util::now_s())).unwrap();
+    // A card of the person that says the same words is theirs.
+    before.create(&store::Actor::You, &json!({ "title": "claudeAgent_corner_desk" })).unwrap();
+    drop(before);
+    let sql = rusqlite::Connection::open(&file).unwrap();
+    sql.execute_batch(
+        "UPDATE cards SET data=json_set(data,'$.agent.name',data->>'$.agent.kind') WHERE source='t3' AND data->>'$.agent.kind' LIKE '%desk';
+         UPDATE agents SET data=json_set(data,'$.name',data->>'$.kind') WHERE source='t3' AND data->>'$.kind' LIKE '%desk';
+         UPDATE events SET body=json_set(body,'$.card.agent.name',body->>'$.card.agent.kind') WHERE body->>'$.card.agent.kind' LIKE '%desk';
+         UPDATE events SET body=json_set(body,'$.agent.name',body->>'$.agent.kind') WHERE body->>'$.agent.kind' LIKE '%desk';
+         INSERT INTO events(source,body) VALUES('t3','not json');",
+    )
+    .unwrap();
+    let stored = || {
+        let mut all: Vec<(String, String)> = vec![];
+        for q in ["SELECT 'card '||id, data FROM cards ORDER BY id", "SELECT 'agent '||id, data FROM agents ORDER BY id", "SELECT 'event '||seq, body FROM events ORDER BY seq"] {
+            let mut q = sql.prepare(q).unwrap();
+            all.extend(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap));
+        }
+        all
+    };
+    let old = stored();
+    let named = |rows: &[(String, String)]| rows.iter().filter(|r| r.1.contains(r#""name":"claudeAgent_corner_desk""#) || r.1.contains(r#""name":"workshop_corner_desk""#)).count();
+    assert_eq!(named(&old), 8, "two cards, two agents and the events of each");
+
+    drop(store::Store::open(Some(&file)).unwrap());
+    let new = stored();
+    assert_eq!(named(&new), 0);
+    // Nothing else changed, so the version before still opens it and loses nothing.
+    let same = |s: &str| {
+        let Ok(mut v) = serde_json::from_str::<Value>(s) else { return s.to_string() };
+        for at in ["/name", "/agent/name", "/card/agent/name"] {
+            v.pointer_mut(at).map(Value::take);
+        }
+        v.to_string()
+    };
+    assert_eq!(new.len(), old.len() + 1, "an open page is told to read the board again");
+    assert!(new.last().unwrap().1.contains("\"type\":\"reset\""));
+    assert!(old.iter().zip(new.iter()).all(|(o, n)| o.0 == n.0 && same(&o.1) == same(&n.1)));
+    drop(store::Store::open(Some(&file)).unwrap());
+    assert_eq!(stored(), new, "once is enough");
+    sql.execute("DELETE FROM events WHERE body='not json'", []).unwrap();
+
+    f.set(|f| f.down = true);
+    let b = board_in(b.dir.clone(), Setup { t3: Some(f.port), background: true, ..Default::default() }).await;
+    let s = b.state().await;
+    for (id, name, kind) in [("t3-a", "Claude", "claudeAgent_corner_desk"), ("t3-b", "Workshop", "workshop_corner_desk"), ("t3-c", "Codex", "codex"), ("t3-d", "Agent", "")] {
+        let agent = &find(&s, id)["agent"];
+        assert_eq!((agent["name"].as_str(), agent["kind"].as_str()), (Some(name), Some(kind)));
+        assert_eq!(s["agents"].as_array().unwrap().iter().find(|a| a["id"] == id).unwrap()["name"], name);
+    }
+    assert!(s["t3"]["state"] != "connected" && s["cards"].as_array().unwrap().len() == 5, "{}", s["t3"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_token_stays_in_its_file() {
     let f = t3_code().await;
@@ -161,12 +263,12 @@ async fn asks_for_read_only_and_gives_back_anything_more() {
         assert!(!token_file(&b).exists());
         let s = b.state().await;
         assert_eq!((s["t3"]["state"].as_str(), f.on.lock().unwrap().tokens.len()), (Some("found"), 0));
-        assert!(s["t3"]["message"].as_str().unwrap().contains("Read only") && s["t3"]["code"] == "not_read_only");
+        assert!(s["t3"]["message"].as_str().unwrap().contains("Right before you approve") && s["t3"]["code"] == "not_read_only");
     }
     assert_eq!(f.on.lock().unwrap().revoked.len(), 4);
     f.set(|f| f.refuse_revoke = true);
     let b = waiting(&f).await;
-    assert!(b.get(&f.approve(&sign_in(&b).await)).await.body.contains("Revoke it in T3 Code"));
+    assert!(b.get(&f.approve(&sign_in(&b).await)).await.body.contains("revoke it in T3 Code"));
     assert_eq!(b.state().await["t3"]["code"], "not_read_only_left");
     let reg = f.on.lock().unwrap().registered[0].clone();
     assert_eq!((reg["scope"].as_str(), reg["token_endpoint_auth_method"].as_str()), (Some(t3::SCOPE), Some("none")));
@@ -226,11 +328,12 @@ async fn the_return_works_without_our_cookie_when_the_board_is_locked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn only_talks_to_a_t3_code_on_this_computer() {
+async fn http_only_goes_to_a_t3_code_on_this_computer() {
     let f = t3_code().await;
     let b = board(Setup::default()).await;
-    for o in ["https://example.com", "http://example.com:3773", "http://127.0.0.1@example.com:3773", "http://192.168.0.9:3773", "nonsense"] {
-        assert_eq!(b.send("POST", "/api/t3/find", json!({ "origin": o })).await.status, 422, "{o}");
+    for (o, why) in [("http://example.com:3773", "plain_http"), ("http://192.0.2.9:3773/mcp", "plain_http"), ("http://127.0.0.1@example.com:3773", "bad_origin"), ("https://127.0.0.1@example.com", "bad_origin"), ("nonsense", "bad_origin")] {
+        let r = b.send("POST", "/api/t3/find", json!({ "origin": o })).await;
+        assert_eq!((r.status, r.json()["error"].as_str()), (422, Some(why)), "{o}");
     }
     assert_eq!(b.send("POST", "/api/t3/find", json!({ "origin": 5 })).await.status, 422);
     assert_eq!(b.send("POST", "/api/t3/connect", json!({})).await.status, 503);
@@ -314,8 +417,8 @@ async fn what_is_left_to_revoke_stays_until_the_person_acts() {
     let looks = async || {
         let (t, from) = (std::time::Instant::now(), f.on.lock().unwrap().asked);
         while f.on.lock().unwrap().asked < from + 8 {
-            assert!(t.elapsed() < std::time::Duration::from_secs(10), "it stopped looking");
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            assert!(t.elapsed() < Duration::from_secs(10), "it stopped looking");
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
     let told = |s: &Value| s["t3"]["message"].as_str().is_some_and(|m| m.contains("Revoke Boardlings there"));
@@ -334,6 +437,22 @@ async fn what_is_left_to_revoke_stays_until_the_person_acts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_look_that_was_on_its_way_does_not_bring_the_old_address_back() {
+    let (old, new) = (t3_code().await, t3_code().await);
+    let b = board(Setup { t3: Some(old.port), look_again: Some(20), background: true, ..Default::default() }).await;
+    b.until("found", |b| b["t3"]["origin"] == old.origin.as_str()).await;
+    // From now on there is always a look at the old address under way.
+    old.set(|f| f.slow_doors = Duration::from_millis(200));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let r = b.send("POST", "/api/t3/find", json!({ "origin": new.origin })).await.json();
+    assert_eq!(r["origin"], new.origin.as_str());
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(b.state().await["t3"]["origin"], new.origin.as_str());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn connecting_ends_the_example_and_survives_a_restart() {
     let f = t3_code().await;
     f.set(|f| f.threads = vec![thread("a", "running", json!({}))]);
@@ -346,8 +465,8 @@ async fn connecting_ends_the_example_and_survives_a_restart() {
     }
     assert_eq!(b.state().await["demo"], true);
     b.get(&f.approve(&sign_in(&b).await)).await;
-    let s = b.until("connected", |b| b["t3"]["state"] == "connected" && b["demo"] == false).await;
-    assert_eq!((s["demo"].as_bool(), s["cards"].as_array().unwrap().len()), (Some(false), 1));
+    // The answer reads the cards before the state, so it may say connected a moment before it has them.
+    b.until("connected", |b| b["t3"]["state"] == "connected" && b["demo"] == false && b["cards"].as_array().unwrap().len() == 1).await;
     let dir = b.dir.clone();
     // Two programs never share a folder: the first one ends, and only then the second one opens.
     tokio::task::spawn_blocking(move || drop(life)).await.unwrap();
@@ -368,7 +487,7 @@ async fn the_token_never_goes_to_another_user() {
     let s = b.until("lost", |b| b["t3"]["state"] == "lost").await;
     assert!(s["t3"]["message"].as_str().unwrap().contains("Another user"), "{}", s["t3"]);
     let asked = f.on.lock().unwrap().asked;
-    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(f.on.lock().unwrap().asked, asked, "nothing was sent");
     // The token is still there for when T3 Code is back.
     assert!(token_file(&b).exists());
@@ -407,7 +526,7 @@ async fn a_slow_t3_code_is_not_called_another_user() {
     let said = |s: &Value| s["message"].as_str().unwrap_or("").contains("could not confirm in time");
     assert!(said(&s["t3"]), "{}", s["t3"]);
     let asked = f.on.lock().unwrap().asked;
-    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!((f.on.lock().unwrap().asked, token_file(&b).exists()), (asked, true), "nothing was sent, and the token waits");
     SLOW.lock().unwrap().remove(&f.port);
     b.until("back", |b| b["t3"]["state"] == "connected").await;
@@ -518,10 +637,41 @@ async fn looking_again_hurries_the_next_try() {
     f.set(|f| f.down = true);
     b.until("lost", |b| b["t3"]["state"] == "lost").await;
     // By now the wait between two tries is almost five seconds long.
-    tokio::time::sleep(std::time::Duration::from_millis(4000)).await;
+    tokio::time::sleep(Duration::from_millis(4000)).await;
     f.set(|f| f.down = false);
     let t = std::time::Instant::now();
     assert_eq!(b.send("POST", "/api/t3/find", json!({})).await.status, 200);
     b.until("back", |b| b["t3"]["state"] == "connected").await;
-    assert!(t.elapsed() < std::time::Duration::from_millis(2500), "{:?}", t.elapsed());
+    assert!(t.elapsed() < Duration::from_millis(2500), "{:?}", t.elapsed());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_check_does_not_slow_the_board_down() {
+    let f = t3_code().await;
+    LATE.lock().unwrap().insert(f.port, Duration::from_millis(900));
+    let b = connected(&f).await;
+    let t = std::time::Instant::now();
+    f.set(|f| f.threads = vec![thread("a", "running", json!({}))]);
+    b.until("the news", |b| !find(b, "t3-a").is_null()).await;
+    // Ten times the check would be nine seconds of silence.
+    assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_connection_does_not_wait_for_the_old_one() {
+    let f = t3_code().await;
+    f.far("m-far", "Far", Far { threads: vec![thread("b", "running", json!({}))], ..Default::default() });
+    // What waits for its turn is not waited for either.
+    let b = connected_with(&f, Setup { machines: Some(20_000), ..Default::default() }).await;
+    b.until("the far one", |b| b["cards"].as_array().unwrap().len() == 1).await;
+    f.set(|f| (f.slow, f.threads) = (Duration::from_secs(9), vec![thread("a", "running", json!({}))]));
+    while f.on.lock().unwrap().waiting == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    b.send("POST", "/api/t3/disconnect", json!({})).await;
+    f.set(|f| f.slow = Duration::ZERO);
+    let t = std::time::Instant::now();
+    connect(&b, &f).await;
+    b.until("both", |b| b["cards"].as_array().unwrap().len() == 2).await;
+    assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
 }
