@@ -507,6 +507,70 @@ fn a_card_that_an_earlier_version_moved_is_still_refused() {
     assert_eq!(refused(s.edit(&me, &theirs, &json!({ "tags": [], "version": version + 1 }))), "only_you");
 }
 
+/// The person passed a card on because of one tag and one name. When the space changes either, that was about something else.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_passed_on_does_not_outlive_the_tag_and_the_name_it_was_about() {
+    let d = anas().await;
+    let (before, two) = (json!({ "owner": "Ana", "personTag": "needs-ana" }), json!({ "tags": ["needs-ana", "only-me"] }));
+    // How the space changes, and what the person then writes on the card, in a single request.
+    let ways = [
+        (vec![json!({ "personTag": "only-me" })], json!({ "tags": ["only-me"] })),
+        (vec![json!({ "personTag": "only-me" })], two),
+        (vec![json!({ "owner": "Bia" })], json!({ "assignee": "Bia" })),
+        (vec![json!({ "owner": "Bia", "personTag": "only-me" })], json!({ "assignee": "Bia", "tags": ["only-me"] })),
+        (vec![json!({ "personTag": null }), before.clone()], json!({ "note": "Back as it was" })),
+        (vec![json!({ "owner": "Bia" }), before.clone()], json!({ "note": "Back as it was" })),
+    ];
+    for (rules, edit) in ways {
+        for way in [Way::Key, Way::Mcp] {
+            let at = format!("{way:?}, {rules:?}, {edit}");
+            let c = d.card_that(Is::PassedOn).await;
+            assert_eq!(place(&c), ("next", ""), "{at}");
+            for r in &rules {
+                assert_eq!(d.b.send("PATCH", "/api/rules", r.clone()).await.status, 200);
+            }
+            assert_eq!(place(&d.change(Way::Page, &c, edit.clone()).await), ("you", "only_you"), "{at}");
+            for what in [Try::Start, Try::Done, Try::Patch(json!({ "tags": [] }))] {
+                assert_eq!(d.tries(way, &c, &what).await, "only_you", "{at}, {what:?}");
+            }
+            assert_eq!(d.tries(way, &c, &Try::Take).await, "not_ready", "{at}");
+            // Said again, about what is there now, it holds again.
+            assert_eq!(place(&d.change(Way::Page, &c, json!({ "column": "next" })).await), ("next", ""), "{at}");
+            assert_eq!(d.tries(way, &c, &Try::Start).await, "", "{at}");
+            d.b.send("DELETE", &format!("/api/cards/{}", id(&c)), json!({})).await;
+            d.b.send("PATCH", "/api/rules", before.clone()).await;
+        }
+    }
+    // The same name and tag in other letters, and the other rules, change nothing. Neither does one more tag.
+    let c = d.card_that(Is::PassedOn).await;
+    for r in [json!({ "owner": "ANA", "personTag": "Needs-Ana" }), json!({ "proof": true }), json!({ "asks": ["deliver", "check"] }), json!({ "asks": ["deliver"] })] {
+        d.b.send("PATCH", "/api/rules", r).await;
+    }
+    assert_eq!(place(&d.change(Way::Key, &c, json!({ "tags": ["needs-ana", "paper"] })).await), ("next", ""));
+    assert_eq!(d.tries(Way::Key, &c, &Try::Start).await, "");
+}
+
+/// The same for the command, which writes to the file, and for a file where the word stayed on a card without the tag.
+#[test]
+fn a_word_left_on_a_card_without_the_tag_frees_nothing() {
+    let t = Temp::new();
+    let file = t.0.join("board.db");
+    let me = Actor::Agent("builder".into());
+    let s = Store::open(Some(&file)).unwrap();
+    s.change_rules(&json!({ "owner": "Ana", "personTag": "only-me" })).unwrap();
+    let new = |more: Value| {
+        let mut c = json!({ "title": "Sign", "for": "agent", "brief": { "deliver": "x" }, "tags": ["paper"], "assignee": "Ana" });
+        c.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap());
+        s.create(&Actor::You, &c).unwrap().id
+    };
+    for (card, edit) in [(new(json!({})), json!({ "tags": ["only-me"] })), (new(json!({ "tags": ["only-me"], "assignee": "Rui" })), json!({ "assignee": "Ana" }))] {
+        let n = rusqlite::Connection::open(&file).unwrap().execute("UPDATE cards SET more=json_set(more,'$.said',json('true')) WHERE id=?1", [&card]).unwrap();
+        assert_eq!(n, 1);
+        s.edit(&Actor::You, &card, &edit).unwrap();
+        assert_eq!(s.work(&me, &card, &json!("Reading")).err().map(|f| f.1), Some("only_you"), "{edit}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn changing_the_rules_tells_every_open_page() {
     let d = desk().await;
@@ -894,7 +958,10 @@ async fn an_agent_neither_proves_nor_puts_away_what_is_not_its_own_to_finish() {
                 assert_eq!(place(find(&d.b.state().await, id(&c))), place(&c), "{at}");
                 // The person finishes it. The agent does not change how, nor opens it again, nor puts it away or deletes it.
                 let done = d.change(Way::Page, &c, proof.clone()).await;
-                for what in [p(json!({ "proof": "Something else" })), p(json!({ "proof": null })), Try::Start, p(json!({ "column": "working" }))] {
+                let mut other = vec![Try::Start, p(json!({ "proof": "Something else" })), p(json!({ "proof": null })), p(json!({ "waitingFor": "Rui" }))];
+                other.extend(["working", "you", "next"].map(|column| p(json!({ "column": column }))));
+                other.push(p(json!({ "column": "next", "brief": { "deliver": "x" } })));
+                for what in other {
                     let got = d.tries(way, &c, &what).await;
                     assert!(got == code || matches!(what, Try::Start) && got == "done", "{at}, {what:?}: {got}");
                 }
@@ -902,7 +969,7 @@ async fn an_agent_neither_proves_nor_puts_away_what_is_not_its_own_to_finish() {
                     assert_eq!(d.b.with_key(&d.key, method, &path, json!({})).await.status, 403, "{at}, {method} {path}");
                 }
                 let now = find(&d.b.state().await, id(&c)).clone();
-                assert_eq!((place(&now), &now["proof"]), (("done", ""), &done["proof"]), "{at}");
+                assert_eq!((place(&now), &now["proof"], &now["doneAt"]), (("done", ""), &done["proof"], &done["doneAt"]), "{at}");
                 // In the archive it is as closed to an agent as any other.
                 assert_eq!(d.b.send("POST", &format!("{path}/archive"), json!({})).await.status, 200);
                 for what in [Try::Start, p(json!({ "tags": [] })), p(json!({ "column": "next" }))] {

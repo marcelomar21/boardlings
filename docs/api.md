@@ -64,12 +64,13 @@ A card with `why: "only_you"`, or that would have it if it were not started, wai
 |---|---|---|
 | starts it, says the next step, finishes it, or changes its `proof` | 409 `only_you` | 409 `draft`, with what is missing |
 | changes `tags`, `assignee`, `column` or `waitingFor` so that it stops being one | 409 `only_you` | 409 `draft` |
+| takes it out of `done`, also to `you` | 409 `only_you` | 409 `draft` |
 | deletes it, even one it made | 409 `only_you` | 409 `draft` |
 | takes it from the queue | 409 `not_ready` | 409 `not_ready` |
 | adds one already `working` or `done` | kept in `you` | kept in `you`, as a draft |
 | comments, writes in the note, answers in `brief`, sends it to `you`, stops working | yes | yes; with every answer it goes to `next` |
 
-On any card, an agent cannot take `for` away (409 `for_stays`), nor turn into `for: "agent"` a card that the person added without it or that is for the person (409 `for_person`). The person can always do all of this, and moving the card to `next` by hand passes it on to the agents until its tag or `assignee` changes.
+On any card, an agent cannot take `for` away (409 `for_stays`), nor turn into `for: "agent"` a card that the person added without it or that is for the person (409 `for_person`). The person can always do all of this, and moving the card to `next` by hand passes it on to the agents until its tag or `assignee` changes, or the `owner` or the `personTag` of the space.
 
 `missing` and `why` are worked out when the card is read, and so is the column of such a card: a draft in `next`, and one that only the person settles, answer with `column: "you"`. They cannot be written, and neither can `comments` and `archived`.
 

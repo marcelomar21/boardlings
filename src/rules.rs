@@ -92,6 +92,11 @@ impl Rules {
         let (Some(owner), Some(tag), Some(who)) = (&self.owner, &self.person_tag, &c.more.assignee) else { return false };
         same(owner, who) && c.more.tags.iter().any(|t| same(t, tag))
     }
+    /// The person and the tag are still the same ones. A card was passed on to the agents about these two.
+    pub fn same_person(&self, old: &Rules) -> bool {
+        let equal = |a: &Option<String>, b: &Option<String>| a.as_deref().map(str::to_lowercase) == b.as_deref().map(str::to_lowercase);
+        equal(&self.owner, &old.owner) && equal(&self.person_tag, &old.person_tag)
+    }
     /// The same, unless the person passed it on to the agents.
     fn held(&self, c: &Card) -> bool {
         self.only_you(c) && !c.more.said
@@ -142,13 +147,14 @@ impl Rules {
         }
         let (from, to) = (self.shown(old).column, self.shown(new).column);
         let as_proven = new.more.proof == old.more.proof;
-        let back = |c: Column| c == from || c == Column::You;
+        // To the person it can always go, except from `done`: that would undo what the person finished, with its proof.
+        let back = |c: Column| c == from || c == Column::You && from != Column::Done;
         let still_theirs = as_proven && self.held(new) && back(to) && sent.is_none_or(back);
         if self.held(old) && !still_theirs {
             return self.open_to_agents(old);
         }
         // Once it says everything it goes to `next` by itself.
-        let only_answered = as_proven && is == was && (back(to) || to == Column::Next);
+        let only_answered = as_proven && is == was && (back(to) || to == Column::Next && from != Column::Done);
         if !self.missing(old).is_empty() && !only_answered {
             return self.open_to_agents(old);
         }
