@@ -38,6 +38,10 @@ O comando baixa um programa só, confere a soma SHA-256, instala na sua pasta de
 
 Suas conversas tomam o lugar do exemplo em poucos segundos. Se o T3 Code pedir um código, crie um nele, em **Settings, Sharing & access**.
 
+Se você ligou outras máquinas no T3 Code, os agentes delas também aparecem, cada cartão com o nome da sua máquina. Uma máquina que para de responder mantém os cartões, marcados com a hora do último contato.
+
+T3 Code em outro computador? No painel, cole o endereço `https://` que ele mostra em **Settings, Sharing & access**. `http://` só vale no computador do painel.
+
 Para desligar, escolha **Desconectar** no painel ou rode `boardlings disconnect`. Isso apaga o acesso e os cartões que vieram do T3 Code. Você também pode revogar no T3 Code, na mesma página de configurações.
 
 ## Usar sem o T3 Code
@@ -68,7 +72,7 @@ Com dois ou mais, eles aparecem no topo do painel, com quantos cartões estão c
 
 - O painel só escuta em `127.0.0.1`: outros computadores não chegam a ele. Outras contas deste mesmo computador chegam: se ele é compartilhado, pare o painel e abra com `boardlings --require-key`.
 - Do T3 Code ele lê título, estado, datas, projeto, modelo e links de pull request de cada conversa. **Ele nunca lê suas mensagens.** Veja [docs/t3-code.md](docs/t3-code.md) (em inglês).
-- Ele pede ao T3 Code só acesso de leitura e recusa qualquer coisa além disso.
+- Ele usa três ferramentas do T3 Code, para listar conversas, projetos e máquinas ligadas. Pede só acesso de leitura e recusa qualquer coisa além disso.
 - A chave de acesso fica em um arquivo que só você pode ler.
 - **O Boardlings não envia nada para fora**: sem telemetria e sem busca de atualização. Um agente a quem você der uma chave pode ler o painel, e o que ele lê vai para onde esse agente mandar.
 
@@ -113,7 +117,7 @@ T3 Code: not connected
 ```
 
 - **`Board: not running`** (o painel não está aberto): digite `boardlings` e deixe esse terminal aberto.
-- **"O T3 Code não foi encontrado"**, no painel: abra o T3 Code neste mesmo computador e escolha **Procurar de novo**. Se ele usa outro endereço, digite ali.
+- **"O T3 Code não foi encontrado"**, no painel: abra o T3 Code neste mesmo computador e escolha **Procurar de novo**. Se ele roda em outro lugar, cole o endereço ali.
 - **O T3 Code pede um código**: crie um no T3 Code, em **Settings, Sharing & access**, e digite na página do T3 Code. O Boardlings nunca pede esse código.
 - **O terminal não encontra `boardlings`**: logo depois de instalar, abra um terminal novo. Se ainda falhar, rode `~/.local/bin/boardlings`, ou `& "$env:LOCALAPPDATA\Boardlings\bin\boardlings.exe"` no PowerShell.
 
