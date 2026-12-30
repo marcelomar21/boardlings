@@ -1,4 +1,4 @@
-use boardlings::{access::Access, access::MAIN, client, client::Origin, http, net, paths, shell, spaces, spaces::Spaces, store::Fail, t3, util};
+use boardlings::{access::Access, access::MAIN, backup, client, client::Origin, err, http, net, out, paths, shell, signin, spaces, spaces::Spaces, store::Fail, t3, util};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -21,12 +21,24 @@ Works with T3 Code. Not affiliated with or endorsed by T3 Code.
   boardlings space list         list the spaces and their ids
   boardlings space rename <id> <name>
   boardlings space delete <id>  delete a space, its cards and its keys; asks first
+  boardlings people owner <email>            add an owner, who opens everything; for boards with --sign-in
+  boardlings people add <email> --space <id> add a guest, who opens only this space; more than one: --space <id>,<id>
+                                             --with-t3 also shows them the T3 Code cards
+  boardlings people list                     list the people
+  boardlings people remove <email>           take somebody off the list and end their sessions
+  boardlings backup <folder>    copy every space to a new folder inside this one; the board may be running
+  boardlings restore <copy>     bring a copy back, where there is no board yet
   boardlings uninstall          delete the program; --purge also deletes your data
 
 Options for boardlings and boardlings demo:
   --host <address>   also listen on this address; the board then asks for an access key
   --public-url <url> the https:// address of a proxy in front of the board; the board then asks for an access key
   --require-key      ask for an access key on this computer too; for computers that several people use
+  --sign-in <url>    let the people on the list enter with their account at this OpenID Connect provider, instead of
+                     the access key; needs --public-url, --client-id and the client secret
+  --client-id <id>   what the provider calls this board
+  --client-secret-file <file>  the file with the secret the provider gave you; or set BOARDLINGS_CLIENT_SECRET
+  --spare-key        with --sign-in, keep the access key too: whoever has it enters as an owner
   --port <number>    use this port (4747, or the next free one)
   --no-open          do not open the browser
   --new-access-key   replace the access key
@@ -54,6 +66,10 @@ struct Options {
     purge: bool,
     with_t3: bool,
     space: Option<String>,
+    sign_in: Option<String>,
+    client: Option<String>,
+    secret_file: Option<PathBuf>,
+    spare_key: bool,
     words: Vec<String>,
 }
 fn read(args: impl Iterator<Item = String>) -> Out<Options> {
@@ -75,6 +91,10 @@ fn read(args: impl Iterator<Item = String>) -> Out<Options> {
             "--purge" => o.purge = true,
             "--with-t3" => o.with_t3 = true,
             "--space" => o.space = Some(value("the id of a space")?),
+            "--sign-in" => o.sign_in = Some(value("the address of a provider")?),
+            "--client-id" => o.client = Some(value("an id")?),
+            "--client-secret-file" => o.secret_file = Some(value("a file")?.into()),
+            "--spare-key" => o.spare_key = true,
             "--help" | "-h" => o.words = vec!["help".into()],
             "--version" | "-V" => o.words = vec!["version".into()],
             n if n.starts_with('-') => return Err(format!("Unknown option: {n}. See boardlings --help.")),
@@ -104,9 +124,10 @@ async fn main() -> ExitCode {
 async fn run(o: Options) -> Out<()> {
     let words: Vec<&str> = o.words.iter().map(String::as_str).collect();
     let serves = matches!(words.as_slice(), [] | ["demo"]);
-    if !serves && (o.host.is_some() || o.public.is_some() || o.port.is_some() || o.no_open || o.require_key || o.new_key)
+    let signs = o.sign_in.is_some() || o.client.is_some() || o.secret_file.is_some() || o.spare_key;
+    if !serves && (o.host.is_some() || o.public.is_some() || o.port.is_some() || o.no_open || o.require_key || o.new_key || signs)
         || (o.purge && words != ["uninstall"])
-        || ((o.with_t3 || o.space.is_some()) && !matches!(words.as_slice(), ["key", "new", _]))
+        || ((o.with_t3 || o.space.is_some()) && !matches!(words.as_slice(), ["key", "new", _] | ["people", "add", _]))
     {
         return Err("This option does not go with this command. See boardlings --help.".into());
     }
@@ -159,6 +180,50 @@ async fn run(o: Options) -> Out<()> {
             Ok(())
         }
         ["space", "delete", id] => delete_space(id).await,
+        ["people", "owner", email] => {
+            let p = access()?.set_person(email, true, false, &[], false).map_err(say)?;
+            out!("{} is an owner now, and opens everything.", p.email);
+            Ok(())
+        }
+        ["people", "add", email] => {
+            let ids: Vec<String> = o.space.as_deref().ok_or("Say what this person opens, with --space <id>. See boardlings space list.")?.split(',').map(|s| s.trim().into()).collect();
+            let access = access()?;
+            // On the board, somebody else has to take over first. Here, it only takes a warning.
+            let p = access.set_person(email, false, o.with_t3, &ids, false).map_err(say)?;
+            out!("{} is a guest now, and opens only: {}.{}", p.email, p.spaces.join(", "), if p.t3 { " They see the T3 Code cards there." } else { "" });
+            no_owner(&access)
+        }
+        ["people", "list"] => {
+            for p in access()?.people().map_err(say)? {
+                out!("{}  {}{}{}", p.email, p.role(), if p.owner { String::new() } else { format!("  {}", p.spaces.join(",")) }, if p.t3 && !p.owner { "  sees T3 Code" } else { "" });
+            }
+            Ok(())
+        }
+        ["people", "remove", email] => {
+            let access = access()?;
+            if !access.remove_person(email, false).map_err(say)? {
+                return Err(format!("{email} is not on the list."));
+            }
+            out!("{email} is off the list, and signed out of every device.");
+            no_owner(&access)
+        }
+        ["backup", folder] => {
+            let c = backup::backup(&paths::data_dir()?, folder.as_ref())?;
+            tell(&c);
+            out!("Checked, and saved in {}", c.folder.display());
+            out!("The copy has no sessions, no T3 Code token and no client secret.");
+            Ok(())
+        }
+        ["restore", copy] => {
+            let d = folder()?;
+            let _lock = paths::lock(&d).map_err(io("Could not lock the data folder"))?.ok_or("Boardlings is running. Stop it first, then restore.")?;
+            let c = backup::restore(copy.as_ref(), &d)?;
+            tell(&c);
+            out!("Checked, and brought back to {}", c.folder.display());
+            out!("The keys and the people are those of the day of the copy. Look at them with: boardlings key list, boardlings people list");
+            out!("Everybody signs in again. To see the T3 Code cards, connect it again on the board.");
+            Ok(())
+        }
         ["uninstall"] => uninstall(o.purge).await,
         ["help"] => {
             println!("{HELP}");
@@ -180,6 +245,18 @@ fn access() -> Out<Access> {
     Access::open(Some(&folder()?.join(paths::DATABASE))).map_err(|e| format!("Could not open the database: {e}"))
 }
 
+fn tell(c: &backup::Copied) {
+    for (s, cards) in &c.spaces {
+        out!("{}: {cards} {}", s.title(), if *cards == 1 { "card" } else { "cards" });
+    }
+}
+/// Somebody with this command can always fix it, so it is only said.
+fn no_owner(access: &Access) -> Out<()> {
+    if !access.people().map_err(say)?.iter().any(|p| p.owner) {
+        err!("No owner is on the list now. Add one with: boardlings people owner <email>");
+    }
+    Ok(())
+}
 async fn delete_space(id: &str) -> Out<()> {
     let (d, access) = (folder()?, access()?);
     let s = access.spaces().map_err(say)?.into_iter().find(|s| s.id == id).ok_or("There is no space with this id. See boardlings space list.")?;
@@ -227,6 +304,10 @@ fn status() -> Out<()> {
         }
         let names: Vec<String> = access.keys().map_err(say)?.into_iter().map(|k| if k.t3 { format!("{} (sees T3 Code)", k.name) } else { k.name }).collect();
         println!("Agent keys: {}", if names.is_empty() { "none".into() } else { names.join(", ") });
+        let people = access.people().map_err(say)?;
+        if !people.is_empty() {
+            out!("People: {}", people.iter().map(|p| format!("{} ({})", p.email, p.role())).collect::<Vec<_>>().join(", "));
+        }
     }
     println!("Data: {}", d.display());
     Ok(())
@@ -333,15 +414,36 @@ fn unmet(o: &Options, r: &paths::Running) -> Vec<String> {
     if o.require_key && !r.locked {
         all.push("--require-key".into());
     }
+    if let Some(p) = o.sign_in.as_ref().filter(|_| o.sign_in != r.sign_in) {
+        all.push(format!("--sign-in {p}"));
+    }
+    if o.spare_key && !r.spare_key {
+        all.push("--spare-key".into());
+    }
     if o.new_key {
         all.push("--new-access-key".into());
     }
     all
 }
+/// What `--sign-in` and its friends ask for. All of it, or nothing.
+fn sign_in(o: &Options, example: bool) -> Out<Option<signin::SignIn>> {
+    let Some(issuer) = &o.sign_in else {
+        let alone = [("--client-id", o.client.is_some()), ("--client-secret-file", o.secret_file.is_some()), ("--spare-key", o.spare_key)];
+        return alone.iter().find(|x| x.1).map_or(Ok(None), |x| Err(format!("{} only makes sense with --sign-in.", x.0)));
+    };
+    if example {
+        return Err("The example has no list of people, so nobody could sign in.".into());
+    }
+    let public = o.public.clone().ok_or("--sign-in needs --public-url: accounts only work through https.")?;
+    let client = o.client.clone().ok_or("--sign-in needs --client-id, the id your provider gave to this board.")?;
+    let config = signin::Config { issuer: issuer.clone(), client, secret: signin::secret(o.secret_file.as_ref())?, public, owner: client::owner };
+    signin::SignIn::new(config).map(Some).ok_or("--sign-in needs the address of a provider, such as https://accounts.example.com. Only on this computer may it start with http://.".into())
+}
 async fn serve(o: Options, example: bool) -> Out<()> {
     if example && o.new_key {
         return Err("The example keeps no access key, so there is none to replace.".into());
     }
+    let signs = sign_in(&o, example)?;
     let folder = if example { None } else { Some(folder()?) };
     let _lock = match &folder {
         Some(d) => match paths::lock(d).map_err(io("Could not lock the data folder"))? {
@@ -413,15 +515,23 @@ async fn serve(o: Options, example: bool) -> Out<()> {
         )
         .map_err(db)?,
     );
-    let key = if o.new_key || (locked && !access.has_access_key().map_err(db)?) { Some(access.new_access_key().map_err(db)?) } else { None };
-    let app = Arc::new(http::App::new(spaces, access, t3, http::Hosts { port, extra: extra.clone(), public: o.public.clone() }, locked));
+    // With a sign-in the key opens nothing, unless it was asked for as a spare.
+    let keyed = locked && (signs.is_none() || o.spare_key);
+    let owners = access.people().map_err(db)?.iter().filter(|p| p.owner).count();
+    let key = if o.new_key || (keyed && !access.has_access_key().map_err(db)?) { Some(access.new_access_key().map_err(db)?) } else { None };
+    let app = http::App::new(spaces, access, t3, http::Hosts { port, extra: extra.clone(), public: o.public.clone() }, locked);
+    let signed = signs.is_some();
+    let app = Arc::new(match signs {
+        Some(s) => app.with_sign_in(s, o.spare_key),
+        None => app,
+    });
     let routes = http::routes(app.clone());
     let servers: Vec<_> = listeners.into_iter().map(|l| tokio::spawn(net::serve(l, routes.clone(), net::STALLED))).collect();
     http::background(&app);
 
     let url = format!("http://127.0.0.1:{port}");
     if let Some(d) = &folder {
-        paths::write_running(d, &paths::Running { url: url.clone(), port, host: o.host.clone(), public: o.public.clone(), locked }).map_err(io("Could not write to the data folder"))?;
+        paths::write_running(d, &paths::Running { url: url.clone(), port, host: o.host.clone(), public: o.public.clone(), locked, sign_in: o.sign_in.clone(), spare_key: o.spare_key }).map_err(io("Could not write to the data folder"))?;
     }
     println!("Boardlings is running at {url}");
     if let Some(p) = &o.public {
@@ -437,13 +547,21 @@ async fn serve(o: Options, example: bool) -> Out<()> {
     }
     match key {
         Some(k) => println!("Access key (shown only now): {k}"),
-        None if locked => println!("It asks for the access key you already have. Lost it? Start with --new-access-key."),
+        None if keyed => println!("It asks for the access key you already have. Lost it? Start with --new-access-key."),
         None => {}
     }
     if o.new_key {
         println!("The old key and the sessions opened with it no longer work.");
-        if !locked {
+        if !keyed && signed {
+            out!("This board does not take a key now, only accounts. It does with --spare-key.");
+        } else if !locked {
             println!("This board does not ask for a key now. It does with --require-key, --host or --public-url.");
+        }
+    }
+    if let (Some(at), Some(p)) = (&o.sign_in, &o.public) {
+        out!("People enter with their account at {at}. The way back to register there: https://{p}{}", signin::BACK);
+        if owners == 0 {
+            out!("Nobody can enter as an owner yet. Add yourself with: boardlings people owner <email>");
         }
     }
     if extra.is_some() {
@@ -482,7 +600,7 @@ fn open_browser(url: &str) {
     } else {
         Command::new("xdg-open")
     };
-    let _ = c.arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let _ = c.arg(url).env_remove(signin::SECRET).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
 }
 
 /// `--purge` promises to delete everything we write, so the list has to know every file.
