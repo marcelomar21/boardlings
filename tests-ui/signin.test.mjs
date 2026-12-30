@@ -167,6 +167,7 @@ test("a card says \"you\" to whoever made it, and a name to the others", async (
     await ana.rest(); // a click on a card that is still on its way opens another one, or none
     await ana.click(".card-open", "Order the frames");
     await ana.until("the card", () => document.querySelector("#field-title")?.value === "Order the frames");
+    await ana.has(".talk li", "In oak?"); // they come a little later, and push down what is under them
     await ana.click(".fold > summary", "About this card");
     await ana.has("#drawer .facts", "Updated by");
     assert.deepEqual([(await facts(ana))["Created by"], (await facts(ana))["Updated by"]], ["You", `${name} (bo) · Guest`]);
@@ -175,6 +176,18 @@ test("a card says \"you\" to whoever made it, and a name to the others", async (
     assert.deepEqual(await ana.run(() => [...document.querySelectorAll(".fold:not(.talk) .said strong")].map((x) => x.textContent)), [`${name} (bo) · Guest`, "You"]);
     await ana.key("Escape");
   }
+  // A name without a space, with a pile of accents, stays in its line of the list, also on a phone.
+  provider.names[BO] = "B" + "\u030d".repeat(20) + "W".repeat(50);
+  const again = await open();
+  await enterAs(again, BO); await again.close();
+  const phone = await open({ language: "pt-BR", width: 390, height: 844, touch: true });
+  await enterAs(phone, ANA);
+  await phone.click("#people");
+  await phone.has(".person", "Nos cartões: B\u030d\u030dWWW");
+  assert.ok(await fits(phone));
+  assert.deepEqual(await phone.run(() => [...document.querySelectorAll(".person > *")].filter((x) => x.scrollWidth > x.clientWidth).map((x) => x.textContent)), []);
+  clean(phone);
+  await phone.close();
   delete provider.names[BO];
   clean(ana); clean(bo);
   await ana.close(); await bo.close();

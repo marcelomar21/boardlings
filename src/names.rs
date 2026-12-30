@@ -1,18 +1,28 @@
 //! When two names look the same. A person chooses their own name at the account provider, so it proves nothing: this is where the board
-//! notices one that reads as somebody else's, as a word of the board, or that cannot be compared. What it does about it is in `people.rs`.
-use std::collections::HashSet;
-use std::sync::OnceLock;
+//! notices one that reads as somebody else's, as a word of the board, or that it cannot compare. What it does about it is in `people.rs`.
+//!
+//! The tables of what looks like what are never complete. So they only decide between names of the Latin alphabet, and everything else is
+//! `foreign`: a name that is not made of plain letters does not have to be found in any table to be noticed.
+use crate::util::lock;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 use unicode_script::{Script, UnicodeScript};
-use unicode_security::{skeleton, MixedScript};
+use unicode_security::{skeleton, GeneralSecurityProfile};
 
-/// What the page says where a name goes, and what somebody could pass for. In both languages of the page, and a test reads them there.
-/// A name with any of these words is one of them, as `Ana, owner` is.
-const WORDS: [&str; 37] = [
+/// What the page says where a name goes, and what somebody could pass for, as the whole name. In both languages of the page, and a test
+/// reads them there. A longer name with one of these words is a name like any other, as `Dona Maria` is.
+const WORDS: [&str; 54] = [
     "you",
     "você",
-    "voce",
     "vocês",
+    "vc",
+    "me",
+    "myself",
+    "i",
+    "eu",
+    "mim",
     "owner",
     "owners",
     "dono",
@@ -22,18 +32,28 @@ const WORDS: [&str; 37] = [
     "guests",
     "convidado",
     "convidada",
+    "convidados",
     "someone",
     "somebody",
     "anyone",
+    "nobody",
     "alguém",
+    "ninguém",
+    "anonymous",
+    "anônimo",
+    "unknown",
+    "desconhecido",
     "admin",
     "administrator",
     "administrador",
     "administradora",
     "moderator",
     "moderador",
+    "moderadora",
     "agent",
+    "agents",
     "agente",
+    "agentes",
     "bot",
     "door",
     "porta",
@@ -46,16 +66,23 @@ const WORDS: [&str; 37] = [
     "oficial",
     "support",
     "suporte",
+    "no longer here",
+    "não está mais aqui",
 ];
-/// And these only when they are the whole name.
-const PHRASES: [&str; 14] = ["me", "myself", "i", "eu", "mim", "vc", "nobody", "ninguém", "anonymous", "anônimo", "unknown", "desconhecido", "no longer here", "não está mais aqui"];
+/// And with one of these before it, as in `The board`.
+const ARTICLES: [&str; 9] = ["the", "a", "an", "o", "os", "as", "um", "uma", "your"];
+/// How the page calls a door, before its name.
+pub const DOOR: [&str; 2] = ["Door ", "Porta "];
 /// The board writes these around a name and next to it, and nobody writes them inside one.
 const OURS: &str = "()[]{}<>·";
+/// The signs that names have.
+const SIGNS: &str = " .-'’\u{2bb}\u{2bc}";
 
 fn bare(s: impl Iterator<Item = char>) -> String {
     s.nfkd().filter(|c| !is_combining_mark(*c)).collect()
 }
-/// The Latin letters that this one looks like, or itself. Some small letters, as the Cyrillic ones of `\u{43c}` and `\u{442}`, are the capital made small.
+/// The Latin letters that this one looks like, or itself. Some small letters, as the Cyrillic ones of `\u{43c}` and `\u{442}`, are in the
+/// table only as a capital.
 fn latin(c: char) -> String {
     let of = |c: String| bare(skeleton(&c));
     let (small, large) = (of(c.into()), of(c.to_uppercase().collect()));
@@ -65,55 +92,139 @@ fn latin(c: char) -> String {
         small
     }
 }
-/// What a name looks like: two that a person would read as the same have the same one. Without capitals, accents, spaces, signs and what
-/// nobody sees, and with the letters of other alphabets, and the digits, as the Latin letter that they look like.
-pub fn look(name: &str) -> String {
-    // Twice: some letters look like a Latin one only as a capital, and others only as a small one.
-    let mut s = bare(name.chars());
-    for _ in 0..2 {
+/// How one character reads. What has no letter in it reads as nothing.
+fn read(c: char) -> String {
+    // The table is asked before the letter is made plain, since that turns some into others, and again after it. And what a round finds may be
+    // a capital, or a letter that itself looks like another.
+    let mut s = c.to_string();
+    for _ in 0..3 {
         s = s.chars().map(latin).collect::<String>().to_lowercase();
     }
-    let s: String = s
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .map(|c| {
-            if matches!(c, 'i' | '1') {
-                'l'
-            } else if c == '0' {
-                'o'
-            } else {
-                c
+    let mut to = String::new();
+    for c in s.chars().filter(|c| c.is_alphanumeric()) {
+        match c {
+            'i' | '1' => to.push('l'),
+            '0' => to.push('o'),
+            'w' => to.push_str("vv"),
+            'ß' => to.push_str("ss"),
+            // Letters of living alphabets that the table compares with nothing. A person reads them as the nearest one.
+            'ŋ' => to.push('n'),
+            'þ' => to.push('p'),
+            'ə' | 'ǝ' => to.push('e'),
+            'ĸ' => to.push('k'),
+            c => to.push(c),
+        }
+    }
+    to
+}
+fn reads(c: char) -> Cow<'static, str> {
+    static ASCII: OnceLock<Vec<String>> = OnceLock::new();
+    match ASCII.get_or_init(|| (0..128u8).map(|c| read(c.into())).collect()).get(c as usize) {
+        Some(s) => s.as_str().into(),
+        None => read(c).into(),
+    }
+}
+/// Letters that are not of the Latin alphabet, or that no name is written with: small capitals, letters in circles, those of mathematics.
+/// What is left all reads as a plain letter, so `Look::all` can compare it.
+fn strange(c: char) -> bool {
+    let fine = || match c.script() {
+        Script::Latin => matches!(&*reads(c), s if !s.is_empty() && s.is_ascii()),
+        Script::Inherited => is_combining_mark(c),
+        _ => c.is_ascii_digit(),
+    };
+    // The two of `Mª` and `Nº` are not for names of files and programs, which is what that list is about, and people do write them.
+    !SIGNS.contains(c) && !"ªº".contains(c) && !(c.identifier_allowed() && fine())
+}
+/// What a name looks like.
+#[derive(Debug, PartialEq)]
+pub struct Look {
+    /// Two names that a person would read as the same have the same one. Without capitals, accents, spaces, signs and what nobody sees, and
+    /// with the letters of other alphabets, and the digits, as the Latin letter that they look like.
+    pub all: String,
+    /// Where each word begins in `all`, and its end.
+    cuts: Vec<usize>,
+    /// First and last name, or more.
+    pub full: bool,
+    /// The whole name is what the board itself calls somebody.
+    pub reserved: bool,
+    /// It has letters that are not of the Latin alphabet, or that names are not written with.
+    pub foreign: bool,
+}
+impl Look {
+    fn new(name: &str) -> Self {
+        static OF_THE_BOARD: OnceLock<[HashSet<String>; 2]> = OnceLock::new();
+        let plain = |s: &str| s.chars().map(reads).collect::<String>();
+        let [words, articles] = OF_THE_BOARD.get_or_init(|| [WORDS.iter().map(|w| plain(w)).collect(), ARTICLES.iter().map(|w| plain(w)).collect()]);
+        let (mut all, mut cuts, mut before) = (String::new(), vec![0], ' ');
+        for c in name.chars().filter(|c| !is_combining_mark(*c)) {
+            // `BoLima` and `Bo2` are two words too.
+            let new = !before.is_alphanumeric() || before.is_lowercase() && c.is_uppercase() || before.is_numeric() != c.is_numeric();
+            if new && cuts.last() != Some(&all.len()) {
+                cuts.push(all.len());
             }
-        })
-        .collect();
-    s.replace("vv", "w").replace('ß', "ss")
+            all.push_str(&reads(c));
+            before = c;
+        }
+        if cuts.last() != Some(&all.len()) {
+            cuts.push(all.len());
+        }
+        let rest = cuts.get(1).map_or("", |n| &all[*n..]);
+        Self {
+            reserved: words.contains(&all) || words.contains(rest) && articles.contains(&all[..cuts[1]]),
+            full: name.split([' ', '.']).filter(|w| w.contains(char::is_alphanumeric)).count() > 1,
+            foreign: name.nfc().any(strange),
+            all,
+            cuts,
+        }
+    }
+    /// Every run of whole words in it, up to `most` letters long, and how many words that is: `Bo Lima` in `Bo Lima Jr`.
+    pub fn inside(&self, most: usize) -> impl Iterator<Item = (&str, usize)> {
+        let cuts = &self.cuts;
+        (0..cuts.len()).flat_map(move |a| (a + 1..cuts.len()).map(move |b| (cuts[a], cuts[b], b - a)).take_while(move |(a, b, _)| b - a <= most)).map(|(a, b, n)| (&self.all[a..b], n))
+    }
 }
-fn words(name: &str) -> impl Iterator<Item = &str> {
-    name.split(|c: char| !c.is_alphanumeric() && !is_combining_mark(c)).filter(|w| !w.is_empty())
-}
-/// Two alphabets in one word, or a rare Latin letter that looks like none of the common ones: there is no telling what it reads as.
-pub fn unclear(name: &str) -> bool {
-    words(name).any(|w| !w.is_single_script()) || bare(name.chars()).chars().any(|c| c.script() == Script::Latin && !(c.is_ascii() || matches!(look(&c.to_string()).as_str(), l if !l.is_empty() && l.is_ascii())))
-}
-/// A word that the board itself uses for somebody.
-pub fn reserved(name: &str) -> bool {
-    static ALL: OnceLock<(HashSet<String>, HashSet<String>)> = OnceLock::new();
-    let (one, whole) = ALL.get_or_init(|| (WORDS.iter().map(|w| look(w)).collect(), PHRASES.iter().map(|w| look(w)).collect()));
-    let all = look(name);
-    one.contains(&all) || whole.contains(&all) || words(name).any(|w| one.contains(&look(w)))
-}
-/// Somebody else's whole name, first and last, with something before or after it: `Ana Souza from the studio` for `Ana Souza`.
-pub fn within(name: &str, whole: &str) -> bool {
-    let (name, whole): (Vec<_>, Vec<_>) = (words(name).map(look).collect(), words(whole).map(look).collect());
-    whole.len() > 1 && name.windows(whole.len()).any(|w| w == whole)
+/// The looks of names that were seen before. Working one out takes long, and the same names come back every time that something changes.
+#[derive(Default)]
+pub struct Looks(pub(crate) Mutex<HashMap<String, Arc<Look>>>);
+impl Looks {
+    pub fn of(&self, name: &str) -> Arc<Look> {
+        if let Some(look) = lock(&self.0).get(name) {
+            return look.clone();
+        }
+        // Nobody waits for this one meanwhile.
+        let look = Arc::new(Look::new(name));
+        lock(&self.0).insert(name.into(), look.clone());
+        look
+    }
+    /// Forgets the names that nobody has any more, when they are most of it.
+    pub fn only(&self, names: &HashSet<&str>) {
+        let mut all = lock(&self.0);
+        if all.len() > 2 * names.len() + 100 {
+            all.retain(|name, _| names.contains(name.as_str()));
+        }
+    }
 }
 /// A name with nothing that the board writes itself: letters, digits, spaces and the few signs that names have. So what comes in brackets
-/// after a name, and what comes after a dot, is always from the board.
+/// after a name, and what comes after a dot, is always from the board. Of the accents over a letter only the first ones stay: a pile of
+/// them reaches into the lines around it.
 pub fn own(name: &str) -> String {
-    let sign = |c: char| " .'’-".contains(c);
+    let sign = |c: char| SIGNS.contains(c);
     let ours = |s: &str| skeleton(s).any(|c| OURS.contains(c));
     let fine = |c: char| sign(c) || std::iter::once(c).nfkd().all(|d| d.is_alphanumeric() || is_combining_mark(d) || sign(d)) && !ours(c.encode_utf8(&mut [0; 4]));
-    let s: String = name.chars().map(|c| if fine(c) { c } else { ' ' }).collect();
+    let mut pile = 0;
+    let s: String = name
+        .nfc()
+        .map(|c| if fine(c) { c } else { ' ' })
+        .filter(|c| {
+            if !is_combining_mark(*c) {
+                pile = std::iter::once(*c).nfd().filter(|d| is_combining_mark(*d)).count();
+                return true;
+            }
+            pile += 1;
+            // Two are what the Latin alphabet and the Arabic one need. Others have vowels that count as accents.
+            pile <= if c.script() == Script::Inherited { 2 } else { 4 }
+        })
+        .collect();
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if s.chars().any(char::is_alphanumeric) {
         s
@@ -125,6 +236,12 @@ pub fn own(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn look(name: &str) -> String {
+        Look::new(name).all
+    }
+    fn reserved(name: &str) -> bool {
+        Look::new(name).reserved
+    }
     #[test]
     fn names_that_look_the_same() {
         for name in [
@@ -158,52 +275,110 @@ mod tests {
             ("Wanda", "VVanda"),
             ("Søren", "Soren"),
             ("Weiß", "Weiss"),
+            // The table knows these only before they are made plain.
+            ("Bo Lima", "B\u{2c9f} Lima"),
+            ("Nico Reis", "\u{39d}\u{399}\u{3f9}\u{39f} Reis"),
+            ("Lu Prado", "L\u{57d} Prado"),
+            ("Cy Nunes", "\u{3f9}\u{3b3} Nunes"),
+            ("Monica Souza", "\u{39c}\u{39f}\u{39d}\u{399}\u{3f9}\u{391} Souza"),
+            // And these it does not know.
+            ("Ana Souza", "A\u{14b}a Souza"),
+            ("Pedro", "\u{de}edro"),
+            ("Beto", "B\u{259}to"),
+            ("Kate", "\u{138}ate"),
         ] {
             assert_eq!(look(a), look(b), "{a} {b:?}");
         }
+        // This capital is not in the table at all, as others are not. The one who writes it is noticed for the alphabet: see `foreign`.
+        assert!(look("\u{2c82}o Lima") != look("Bo Lima") && Look::new("\u{2c82}o Lima").foreign);
         for (a, b) in [("Ana Souza", "Ana Sousa"), ("Bo", "Bob"), ("\u{674e}\u{5a1c}", "\u{674e}\u{654f}")] {
             assert_ne!(look(a), look(b));
         }
         assert_eq!(look(" . - "), "");
-        assert!(within("Ana Souza 2", "Ana Souza") && within("The real \u{410}na S\u{43e}uza", "Ana Souza") && within("Ana Souza ana.souza", "Ana Souza"));
-        assert!(!within("Mariana Souza", "Ana Souza") && !within("Ana Lima", "Ana") && !within("Ana", "Ana Souza"));
     }
     #[test]
-    fn names_that_nobody_can_compare() {
-        for name in ["\u{1d00}\u{274}\u{1d00} Souza", "An\u{430} Souza", "\u{41f}aul"] {
-            assert!(unclear(name), "{name:?}");
+    fn whole_names_inside_a_longer_one() {
+        let within = |name: &str, whole: &str| Look::new(name).inside(99).any(|(run, _)| run == look(whole));
+        for name in ["Bo Lima Jr", "Bo Lima bo.lima", "BoLima Jr", "Bo LimaJr", "Bo Lima2", "The real B\u{43e} Lima", "B\u{2c9f} Lima \u{674e}", "Bo Lima"] {
+            assert!(within(name, "Bo Lima"), "{name:?}");
         }
+        for name in ["Bob Lima", "Bo Limar", "Lima Bo", "Bo de Lima", "Jumbo Lima"] {
+            assert!(!within(name, "Bo Lima"), "{name:?}");
+        }
+        assert!(Look::new("Bo Lima").inside(3).all(|(run, words)| run.len() <= 3 && words == 1));
+        for (name, full) in [("Bo Lima", true), ("bo.lima", true), ("Bo", false), ("Bo .", false), ("McBo", false), ("Ana-Lu", false)] {
+            assert_eq!(Look::new(name).full, full, "{name:?}");
+        }
+    }
+    #[test]
+    fn names_that_are_not_of_plain_letters() {
         for name in [
-            "Ana Souza",
-            "José da Conceição",
-            "Łucja",
-            "Søren O’Neil-Ågren",
+            "\u{1d00}\u{274}\u{1d00} Souza",
+            "An\u{430} Souza",
+            "\u{41f}aul",
             "\u{418}\u{432}\u{430}\u{43d} \u{41f}\u{435}\u{442}\u{440}\u{43e}\u{432}",
             "\u{674e}\u{5a1c} Li",
             "\u{5d3}\u{5e0}\u{5d4}",
             "\u{938}\u{941}\u{928}\u{940}\u{932}",
+            // In circles, in squares, wide, of mathematics, Roman numerals, an Egyptian one and a digit of another alphabet.
+            "\u{24b7}\u{24de} Lima",
+            "\u{1f131}\u{1f13e} Lima",
+            "\u{ff22}\u{ff4f} Lima",
+            "\u{1d401}\u{1d428} Lima",
+            "Bo \u{2164}",
+            "\u{13080} Lima",
+            "Bo \u{662}",
+            // A line through the letter, and a circle around it.
+            "Bo\u{336} Lima",
+            "Bo\u{20dd} Lima",
+        ] {
+            assert!(Look::new(name).foreign, "{name:?}");
+        }
+        for name in [
+            "Ana Souza",
+            "José da Conceição",
+            "Jose\u{301} da Conceic\u{327}a\u{303}o",
+            "Łucja",
+            "Søren O’Neil-Ågren",
+            "Þór Ægisson",
+            "Əli Əliyev",
+            "Kwaŋ",
+            "Mª Souza",
+            "Nº 2",
+            "Đỗ Thị Hường",
+            "Gülşen Işık",
+            "Žofie Dvořáková",
+            "Ka\u{2bb}iulani",
+            "Weiß",
+            "Œuvrard",
+            "Dona Maria",
             "Bo 2",
         ] {
-            assert!(!unclear(name), "{name:?}");
+            assert!(!Look::new(name).foreign, "{name:?}");
+        }
+        // Nothing gets by that could not be compared: whatever is not foreign reads as plain letters, or is a sign or an accent.
+        for c in (0..=0x10ffff).filter_map(char::from_u32).filter(|c| !strange(*c)) {
+            let s = reads(c);
+            assert!(s.is_ascii() && (!s.is_empty() || SIGNS.contains(c) || is_combining_mark(c)), "{c:?} {s:?}");
         }
     }
     #[test]
     fn the_words_of_the_board_are_nobodys_name() {
-        for name in ["You", "Você", "VOCE", "Y o u", "\u{3a5}ou", "V\u{43e}c\u{ea}", "Eu", "Alguém", "Algu\u{435}m", "O painel", "The board", "Ana Souza owner", "Ana Souza - Dona", "0wner", "Door shop", "Porta shop", "an agent"] {
+        for name in ["You", "Você", "VOCE", "Y o u", "\u{3a5}ou", "V\u{43e}c\u{ea}", "Eu", "Alguém", "Algu\u{435}m", "O painel", "The board", "THE B0ARD", "TheBoard", "0wner", "O dono", "A Dona", "an agent", "Door", "Porta"] {
             assert!(reserved(name), "{name:?}");
         }
-        for name in ["Ana Souza", "Youssef", "Eunice", "Donato", "Agenor", "Portela", "Ivo"] {
+        for name in ["Ana Souza", "Youssef", "Eunice", "Donato", "Agenor", "Portela", "Ivo", "Dona Maria", "Bruno Porta", "Marcos Bot", "Bia Agente", "Ana Dono", "The Ana", "Ana"] {
             assert!(!reserved(name), "{name:?}");
         }
         // Whatever the page says in the place of a name, in every language that it has.
         let page = include_str!("../web/strings.js");
-        for key in ["byYou", "bySomeone", "byBoard", "byDoor", "roleOwner", "roleGuest", "roleLeft"] {
-            let all: Vec<&str> = page.split(&format!(" {key}: \"")).skip(1).map(|s| s.split('"').next().unwrap()).collect();
+        let said = |key: &str| -> Vec<&str> { page.split(&format!(" {key}: \"")).skip(1).map(|s| s.split('"').next().unwrap()).collect() };
+        for key in ["byYou", "bySomeone", "byBoard", "door", "roleOwner", "roleGuest", "roleLeft"] {
+            let all = said(key);
             assert_eq!(all.len(), 2, "{key}");
-            for said in all {
-                assert!(reserved(&said.replace("{name}", "shop")), "{key}: {said}");
-            }
+            assert!(all.iter().all(|s| reserved(s)), "{key}: {all:?}");
         }
+        assert_eq!(said("byDoor"), DOOR.map(|d| format!("{d}{{name}}")));
     }
     #[test]
     fn nobody_writes_what_the_board_writes() {
@@ -219,8 +394,23 @@ mod tests {
             ("\u{938}\u{941}\u{928}\u{940}\u{932}", "\u{938}\u{941}\u{928}\u{940}\u{932}"),
             ("(\u{1f33b})", ""),
             (" - . ", ""),
+            // A pile of accents, on a plain letter and on one that has two already. Two of them stay.
+            ("Bo\u{30d}\u{30d}\u{30d}\u{30d}\u{30d} Lima", "Bo\u{30d}\u{30d} Lima"),
+            ("Th\u{1ebf}\u{30d}\u{316} Anh", "Th\u{1ebf} Anh"),
+            ("\u{5e9}\u{5c1}\u{5bc}\u{5b8}\u{5dc}", "\u{5e9}\u{5c1}\u{5bc}\u{5b8}\u{5dc}"),
         ] {
-            assert_eq!(own(name), want, "{name:?}");
+            assert_eq!(own(name).nfd().collect::<String>(), want.nfd().collect::<String>(), "{name:?}");
         }
+    }
+    #[test]
+    fn a_name_is_read_only_once() {
+        let looks = Looks::default();
+        let first = looks.of("Bo Lima");
+        assert!(Arc::ptr_eq(&first, &looks.of("Bo Lima")));
+        for n in 0..300 {
+            looks.of(&format!("Bo {n}"));
+        }
+        looks.only(&["Bo Lima"].into());
+        assert!(lock(&looks.0).len() == 1 && Arc::ptr_eq(&first, &looks.of("Bo Lima")));
     }
 }

@@ -95,6 +95,7 @@ pub struct Access {
     pub(crate) people_seen: Mutex<String>,
     /// See `known` in `people.rs`.
     pub(crate) everybody: Mutex<Option<Book>>,
+    pub(crate) looks: crate::names::Looks,
 }
 impl Access {
     pub fn open(path: Option<&Path>) -> rusqlite::Result<Self> {
@@ -122,7 +123,7 @@ impl Access {
         add_column(&c, "keys", "t3", "INTEGER NOT NULL DEFAULT 0")?;
         // Keys from before this column open the main space.
         add_column(&c, "keys", "space", "TEXT NOT NULL DEFAULT 'main'")?;
-        Ok(Self { con: Mutex::new(c), people: watch::channel(0).0, people_seen: Default::default(), everybody: Default::default() })
+        Ok(Self { con: Mutex::new(c), people: watch::channel(0).0, people_seen: Default::default(), everybody: Default::default(), looks: Default::default() })
     }
     // ---- agent keys ----
     /// `t3`: the agent also sees the cards that come from T3 Code. `space`: the only one it opens, for good.

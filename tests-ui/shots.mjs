@@ -36,7 +36,7 @@ const shared = await board({ demo: false });
 shared.command(["space", "rename", "main", "Home"]);
 shared.command(["space", "new", "Studio"]);
 for (const [space, title, column] of [["main", "Pick a color for the hallway", "you"], ["main", "Buy soil for the balcony", "next"], ["studio", "Approve the autumn poster", "you"], ["studio", "Choose the paper", "you"], ["studio", "Write the release notes", "next"]]) await shared.ask("POST", "/api/cards?space=" + space, { title, column });
-const accounts = await fakeProvider(["ana@example.com", "bo@example.com", "dee@example.com", "eve@example.com"]);
+const accounts = await fakeProvider(["ana@example.com", "bo@example.com", "cy@example.com", "dee@example.com", "eve@example.com"]);
 const fill = async (b) => {
   b.command(["space", "rename", "main", "Home"]);
   b.command(["space", "new", "Studio"]);
@@ -106,7 +106,7 @@ if ("signin-unlink-panel signin-other-account signin-people-panel".includes(only
 }
 // A card of hers, which he changed.
 const BY = "Encomendar as molduras";
-if (["signin-by-panel", "signin-by-talk-panel", "signin-by-archive-panel", "signin-by-door-panel", "signin-by-name-panel"].some((name) => name.includes(only))) {
+if (["signin-by-panel", "signin-by-talk-panel", "signin-by-archive-panel", "signin-by-door-panel", "signin-by-name-panel", "signin-by-list-panel"].some((name) => name.includes(only))) {
   accounts.names["ana@example.com"] = "Ana Souza";
   accounts.names["bo@example.com"] = "Bo Lima";
   const write = (method, path, body) => fetch(path, { method, headers: { "X-Boardlings": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json());
@@ -134,6 +134,14 @@ if (["signin-by-panel", "signin-by-talk-panel", "signin-by-archive-panel", "sign
   await p.go(signed.url);
   await enterAs(p, "bo@example.com");
   await p.close();
+  // And the list of people, with a name in another alphabet and one that is long, has no space and has a pile of accents.
+  for (const [email, name] of [["cy@example.com", "\u041c\u0430\u0440\u0438\u043d\u0430 \u0412\u043e\u043b\u043a\u043e\u0432\u0430"], ["eve@example.com", "E" + "\u030d".repeat(20) + "vangelina".repeat(6)]]) {
+    accounts.names[email] = name;
+    const p = await browser.page({ anyCertificate: true });
+    await p.go(signed.url);
+    await enterAs(p, email);
+    await p.close();
+  }
 }
 const wrong = [];
 async function shoot(name, b, how, steps = []) {
@@ -223,6 +231,7 @@ try {
     await shoot(`signin-by-archive-panel-${look}`, signed, door, [as("bo@example.com"), cards, tab("done"), (p) => p.click("#column-done .stored-open"), (p) => p.click(".stored summary", "Lixar o batente"), (p) => p.click(".stored .fold > summary", "Histórico"), (p) => p.has(".stored .said li", "Criou")]);
     await shoot(`signin-by-door-panel-${look}`, signed, door, [as("bo@example.com"), (p) => p.click(".card-open", "O pagamento demorou"), (p) => p.click(".fold > summary", "Sobre este cartão"), (p) => p.has("#drawer .facts", "Criado por"), (p) => p.run(() => document.querySelector("#drawer .facts").scrollIntoView())]);
     await shoot(`signin-by-name-panel-${look}`, signed, door, [as("eve@example.com"), (p) => p.click(".space-pick", "Studio"), (p) => p.click(".card-open", BY), (p) => p.has(".talk li", "carvalho"), (p) => p.run(() => document.querySelector(".talk").scrollIntoView())]);
+    await shoot(`signin-by-list-panel-${look}`, signed, door, [as("ana@example.com"), people]);
     await shoot(`signin-by-talk-panel-${look}`, signed, door, [as("bo@example.com"), (p) => p.click(".card-open", BY), (p) => p.has(".talk li", "carvalho"), (p) => p.click(".fold > summary", "Histórico"), (p) => p.has(".said li", "Criou"), (p) => p.run(() => document.querySelector(".talk").scrollIntoView())]);
     await shoot(`signin-other-account-${look}`, signed, door, [(p) => p.click("#account-go"), (p) => p.click("a", "eve@"), (p) => p.until("the refusal", () => document.querySelector(".after"))]);
     await shoot(`machines-working-${look}`, group, page, [cards, tab("working")]);

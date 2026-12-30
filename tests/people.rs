@@ -1037,7 +1037,7 @@ async fn nobody_passes_for_somebody_else_by_a_name() {
         ("ANA  SOUZA", "ANA SOUZA"),
         ("ana-souza", "ana-souza"),
         ("\u{410}n\u{430} S\u{43e}uz\u{430}", "\u{410}n\u{430} S\u{43e}uz\u{430}"),
-        // This one has a single alphabet, so only how it looks gives it away.
+        // This one has a single alphabet, which is not the Latin one.
         ("\u{422}\u{43e}\u{43c}\u{43e}", "\u{422}\u{43e}\u{43c}\u{43e}"),
         ("Ana\u{200b} Souza\u{2060}", "Ana Souza"),
         ("\u{1d00}\u{274}\u{1d00} Souza", "\u{1d00}\u{274}\u{1d00} Souza"),
@@ -1046,6 +1046,10 @@ async fn nobody_passes_for_somebody_else_by_a_name() {
         ("Ana Souza 2", "Ana Souza 2"),
         ("Rui Melo", "Rui Melo"),
         ("Bo Lima", "Bo Lima"),
+        // Of another guest, and these letters are not all in the table of what looks like what.
+        ("\u{2c82}\u{2c9f} Lima", "\u{2c82}\u{2c9f} Lima"),
+        ("Bo Lima Jr", "Bo Lima Jr"),
+        ("Bo Lima (bo.lima)", "Bo Lima bo.lima"),
         ("You", "You"),
         ("Você", "Você"),
         ("V\u{43e}c\u{ea}", "V\u{43e}c\u{ea}"),
