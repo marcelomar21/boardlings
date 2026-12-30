@@ -578,8 +578,9 @@ mod tests {
     fn a_name_stays_of_whoever_had_it_first() {
         // Two guests with one name both say whose it is. So the one who was copied does too.
         assert_eq!(known(&[(BO, "Bo", false), (EVE, "Bo", false)], &[]), ["Bo (bo.lima)", "Bo (eve)"]);
-        // Each one: the address, the name, and those they had, with when. None: they have not come in yet.
-        let known = |all: &[(&str, &str, &[(&str, i64)])]| -> Vec<String> {
+        /// The address, the name, and those they had, with when. None: they have not come in yet.
+        type Had<'a> = (&'a str, &'a str, &'a [(&'a str, i64)]);
+        let known = |all: &[Had]| -> Vec<String> {
             let had = |all: &[(&str, i64)]| all.iter().map(|(name, n)| (name.to_string(), *n)).collect();
             let rows = all.iter().map(|(email, name, names)| Row { id: email.to_string(), email: Some(email.to_string()), name: name.to_string(), mark: None, owner: Some(false), had: had(names) }).collect();
             let known = List { rows, taken: vec![] }.known(&names::Looks::default());
