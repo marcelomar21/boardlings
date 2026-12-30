@@ -13,21 +13,23 @@ after(() => browser.close());
 // Names, addresses and what an agent or a person wrote: the same in every language.
 const NAMES = ["Boardlings", "T3 Code", "Maple", "Comet", "Biscuit", "Orbit", "Juniper", "storefront", "corner-shop", "field-guide", "model-x", "workshop", "builder", "t3 auth pairing create --scope orchestration:read",
   "Which color for the button?", "Qual a cor do botão?", "Rebuild the index", "Reading the logs", "nobody has this"];
-const DATES = { en: /^[A-Z][a-z]{2} \d{1,2}, \d{4}, \d{1,2}:\d{2} [AP]M$/, pt: /^\d{1,2} de [a-z]{3}\.? de \d{4}, \d{2}:\d{2}$/ };
+// Browsers do not agree on "5m ago" and "5 min. ago".
+const DATES = {
+  en: /^([A-Z][a-z]{2} \d{1,2}, \d{4}, \d{1,2}:\d{2}\s[AP]M|now|yesterday|\d+ ?(m|min|h|hr|d|days?)\.? ago)$/,
+  pt: /^(\d{1,2} de [a-z]{3}\.? de \d{4}, \d{2}:\d{2}|agora|ontem|anteontem|há \d+ ?(min|h|d|dias?)\.?)$/,
+};
 
 /** Tells whether a text is made only of our sentences in that language, names, numbers and dates. */
 function reader(lang) {
   const quote = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flat = (x) => (typeof x === "string" ? [x] : Object.values(x).flatMap(flat));
   const sentences = flat(languages[lang]).map((text) => new RegExp("^" + text.split(/\{\w+\}/).map(quote).join("(.+)") + "$"));
-  const relative = new Intl.RelativeTimeFormat(lang === "pt" ? "pt-BR" : "en", { numeric: "auto", style: "narrow" }), bare = (text) => text.replace(/\./g, "");
-  const ages = new Set(["second", "minute", "hour", "day"].flatMap((unit) => Array.from({ length: 61 }, (_, n) => bare(relative.format(-n, unit)))));
   const known = new Map();
   const reads = (text) => {
     if (!known.has(text)) { known.set(text, false); known.set(text, made(text)); }
     return known.get(text);
   };
   const made = (text) => {
-    if (NAMES.includes(text) || /^#?\d+$/.test(text) || /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(text) || ages.has(bare(text)) || DATES[lang].test(text)) return true;
+    if (NAMES.includes(text) || /^#?\d+$/.test(text) || /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(text) || DATES[lang].test(text)) return true;
     for (const sentence of sentences) { const m = sentence.exec(text); if (m && m.slice(1).every(reads)) return true; }
     for (const between of [" · ", ": ", ", ", " "]) for (let at = text.indexOf(between); at > 0; at = text.indexOf(between, at + 1)) if (reads(text.slice(0, at)) && reads(text.slice(at + between.length))) return true;
     return false;
