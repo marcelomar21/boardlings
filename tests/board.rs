@@ -5,6 +5,24 @@ use boardlings::util;
 use common::*;
 use serde_json::{json, Value};
 
+/// A page reads the board as soon as it hears that the example ended. If the board still called it on, that page would say so until the next change.
+#[test]
+fn once_its_cards_are_gone_the_example_is_off() {
+    let store = std::sync::Arc::new(Store::open(None).unwrap());
+    let demo = boardlings::demo::Demo::new(store.clone(), true, false).unwrap();
+    for turn in 0..300 {
+        demo.set(true).unwrap();
+        std::thread::scope(|s| {
+            let page = s.spawn(|| {
+                while !store.view(true).unwrap()["cards"].as_array().unwrap().is_empty() {}
+                demo.on()
+            });
+            demo.set(false).unwrap();
+            assert!(!page.join().unwrap(), "in turn {turn}");
+        });
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_card_from_birth_to_done() {
     let b = board(Setup::default()).await;

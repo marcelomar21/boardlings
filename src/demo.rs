@@ -136,12 +136,13 @@ impl Demo {
         let _turn = crate::util::lock(&self.turn);
         if on != self.on() {
             self.store.set("demo", if on { "on" } else { "off" })?;
-            if on {
-                start(&self.store)?
-            } else {
-                self.store.purge(Source::Demo)?
-            }
+            // Before the news goes out: a page reads the board as soon as it hears, and would keep what it read.
             self.on.store(on, std::sync::atomic::Ordering::Relaxed);
+            let done = if on { start(&self.store) } else { self.store.purge(Source::Demo) };
+            if done.is_err() {
+                self.on.store(!on, std::sync::atomic::Ordering::Relaxed);
+            }
+            done?;
         }
         Ok(())
     }
