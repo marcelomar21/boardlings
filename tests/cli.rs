@@ -866,9 +866,9 @@ fn a_restore_that_was_cut_short_starts_over() {
         for p in pieces {
             std::fs::write(new.0.join(p), "half of it").unwrap();
         }
-        // Nothing else starts a board over it, not even a look.
+        // Nothing else starts a board over it, not even a look. The board itself comes last: if it did start, it would not end.
         let was = names(&new.0);
-        for command in [&["--no-open"][..], &["status"], &["people", "list"], &["space", "new", "Garden"], &["backup", safe.0.to_str().unwrap()]] {
+        for command in [&["status"][..], &["people", "list"], &["space", "new", "Garden"], &["backup", safe.0.to_str().unwrap()], &["--no-open"]] {
             let (ok, said) = run(&new.0, command);
             assert!(!ok && said.contains("cut short"), "{command:?} {said}");
         }
