@@ -545,6 +545,8 @@ mod tests {
             ("529.982.\n247-25 or 529.982.247.25", "[removed: cpf] or [removed: cpf]"),
             ("12abc34501de35 or 12.abc.345/01de-35", "[removed: cnpj] or [removed: cnpj]"),
             ("4111.1111.1111.1111 or 4111  1111  1111  1111", "[removed: card] or [removed: card]"),
+            ("4111–1111–1111–1111 or 111.222.333—44", "[removed: card] or [removed: cpf]"),
+            ("nothing was \u{e002}taken out", "nothing was taken out"),
             ("11 98765–4321 or 987654321.", "[removed: phone] or [removed: phone]."),
         ] {
             is(text, clean);

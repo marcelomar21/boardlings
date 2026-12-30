@@ -113,6 +113,8 @@ test("somebody finishes the card while the person writes the proof: it says so a
   await p.has(".card .step", "It is right");
   assert.equal(await link(), "https://example.com/wall");
   await b.ask("POST", `/api/cards/${id}/archive`);
+  await p.until("the notice of an empty board, which moves the columns", () => !document.getElementById("bar").hidden);
+  await p.rest();
   await p.click(".stored-open");
   await p.click(".stored summary", "Paint the wall");
   await p.has(".stored-body .facts", "It is right: https://example.com/wall.");

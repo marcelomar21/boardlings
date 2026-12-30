@@ -335,13 +335,16 @@ function renderBar() {
   else if (S.t3.state === "lost") kind = "lost";
   else if (demo() && current()) kind = off ? "demo" : "demo-other";
   else if (S.loaded && !shown && S.t3.state !== "connected") kind = off ? "empty" : null;
+  const had = bar.contains(document.activeElement);
   bar.hidden = !kind;
   once("bar", [kind, current(), lost?.id, kind === "left" && JSON.stringify(left)].join(), () => {
-    const had = bar.contains(document.activeElement);
     bar.dataset.kind = kind || "";
+    // One button for each door: a button that stays keeps its listener, and would say that the first door was read.
+    const seen = left && button("leftSeen", () => act.sawLeft(left.space, left.door));
+    if (seen) seen.dataset.part = ["leftSeen", left.space, left.door].join(" ");
     const parts = {
       broken: () => [h("p", { text: t("spaceBroken", { name: spaceName(lost.id) }) }), button("retry", act.reload)],
-      left: () => [h("p", { text: t({ full: "leftFull", many: "leftMany", busy: "leftBusy" }[left.why] || "leftLimit", { n: left.count, name: left.door, most: left.perHour, when: when(left.since) }) }), button("leftSeen", () => act.sawLeft(left.space, left.door))],
+      left: () => [h("p", { text: t({ full: "leftFull", many: "leftMany", busy: "leftBusy" }[left.why] || "leftLimit", { n: left.count, name: left.door, most: left.perHour, when: when(left.since) }) }), seen],
       stale: () => [h("p", { text: t("staleBar") }), button("retry", act.reload)],
       expired: () => [h("p", { text: t("expiredBar") }), button("t3ConnectAgain", act.t3, true)],
       lost: () => [h("p", { text: t("lostBar") }), button("details", act.t3)],
@@ -350,6 +353,7 @@ function renderBar() {
       empty: () => [h("p", {}, h("strong", { text: t("emptyTitle") }), " ", h("span", { text: t("emptyText") })), button("connectT3", act.t3, true), current() && button("demoOn", () => act.demo(true))].filter(Boolean),
     }[kind];
     redraw(bar, ...(parts ? parts() : []));
+    if (had && !bar.contains(document.activeElement)) (bar.querySelector("button") || byId("board")).focus({ preventScroll: true });
   });
 }
 function renderFilter() {

@@ -88,6 +88,22 @@ test("what a door left out is told until the person has read it", async (t) => {
   assert.equal(await p.run(() => document.activeElement.id), "board");
 });
 
+test("two doors left something out: each notice has its own button, and the focus goes from one to the other", async (t) => {
+  const { b, p } = await scene(t, {});
+  for (const door of ["shop", "site"]) {
+    const password = b.command(["door", "new", door, "--per-hour", "1"]);
+    assert.deepEqual([await knock(b, password, { title: "One" }), await knock(b, password, { title: "Two" })], [202, 429]);
+  }
+  const notice = () => p.until("a notice", () => /from the door (shop|site) was left out/.exec(document.getElementById("bar").textContent)?.[1]);
+  const first = await notice();
+  await p.click("#bar button", "Got it");
+  await p.until("the other notice", (first) => { const x = document.getElementById("bar").textContent; return x.includes("from the door ") && !x.includes("the door " + first); }, first);
+  assert.equal(await p.run(() => document.getElementById("bar").contains(document.activeElement)), true);
+  await p.click("#bar button", "Got it");
+  await p.until("both go", () => document.getElementById("bar").hidden);
+  assert.deepEqual((await b.ask("GET", "/api/board")).leftOut, []);
+});
+
 test("a door with too many cards says so, and what an agent finished does not repeat its text", async (t) => {
   const { b, p } = await scene(t, {});
   await b.ask("PATCH", "/api/rules", { asks: [] });
