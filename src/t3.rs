@@ -928,7 +928,9 @@ impl T3 {
                 // `boardlings disconnect` in a terminal deletes the file under a running board.
                 if i.saved.is_some() && !self.config.token.as_ref().is_some_and(|p| p.exists()) {
                     self.drop_token(&mut i);
+                    // It may have emptied the spaces already, and then nothing here would tell the open pages.
                     let _ = self.purge();
+                    let _ = self.spaces.each(|s| s.store.leave_out(|_| true, true));
                     self.set(&mut i, Link::Found, HashMap::new(), None);
                 }
                 let origin = i.saved.as_ref().and_then(|s| Origin::parse(&s.origin));

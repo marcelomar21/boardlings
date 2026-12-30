@@ -180,6 +180,7 @@ fn says_who_it_is_and_refuses_nonsense() {
         &["t3", "leave-out", "--only-live", "maybe"],
         &["t3", "leave-out", "--machine", "m-attic"],
         &["t3", "leave-out", "--project", "two\nlines"],
+        &["t3", "leave-out", "--project", "The name of a project"],
         &["key", "list", "--title", "x"],
     ] {
         assert!(!run(&d.0, bad).0, "{bad:?}");
