@@ -101,3 +101,22 @@ export function reconcile(parent, nodes) {
   for (const node of nodes) { if (node === at) at = at.nextSibling; else parent.insertBefore(node, at); }
   while (at) { const next = at.nextSibling; at.remove(); at = next; }
 }
+/** What makes an element still the same one after a redraw. A link to another address, or a button for another thing, is not. */
+const same = (a, b) => a.nodeName === b.nodeName && (a.nodeType !== 1 || ["class", "href", "data-part", "data-space"].every((name) => a.getAttribute(name) === b.getAttribute(name)));
+/** Makes `parent` show `nodes`, changing in place what is still there. A button replaced between press and release loses the click.
+ *  What stays keeps its first listeners, so they must not depend on what was drawn. */
+export function redraw(parent, ...nodes) {
+  let at = parent.firstChild;
+  for (const node of nodes) {
+    let old = at;
+    while (old && !same(old, node)) old = old.nextSibling;
+    if (!old) { parent.insertBefore(node, at); continue; }
+    while (at !== old) { const next = at.nextSibling; at.remove(); at = next; }
+    at = old.nextSibling;
+    if (old.nodeType !== 1) { if (old.data !== node.data) old.data = node.data; continue; }
+    for (const { name } of [...old.attributes]) if (!node.hasAttribute(name)) old.removeAttribute(name);
+    for (const { name, value } of node.attributes) if (old.getAttribute(name) !== value) old.setAttribute(name, value);
+    redraw(old, ...node.childNodes);
+  }
+  while (at) { const next = at.nextSibling; at.remove(); at = next; }
+}

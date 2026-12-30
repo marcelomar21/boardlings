@@ -79,14 +79,19 @@ jobs:
           mkdir "$RUNNER_TEMP/old"
           tar -xzf "$RUNNER_TEMP/old.tar.gz" -C "$RUNNER_TEMP/old"
           echo "BOARDLINGS_OLD=$RUNNER_TEMP/old/boardlings" >>"$GITHUB_ENV"
-      - name: The version before this one, for the same
+      - name: The later ones, for the same
         if: runner.os == 'Linux'
         run: |
-          curl -fsSL --proto '=https' -o "$RUNNER_TEMP/previous.tar.gz" https://github.com/marcelomar21/boardlings/releases/download/v0.2.0/boardlings-linux-x64.tar.gz
-          echo "ce120e44225670b5c8706897f347cc02866bd01833ff1e156f954c86b073a345  $RUNNER_TEMP/previous.tar.gz" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/previous"
-          tar -xzf "$RUNNER_TEMP/previous.tar.gz" -C "$RUNNER_TEMP/previous"
-          echo "BOARDLINGS_PREVIOUS=$RUNNER_TEMP/previous/boardlings" >>"$GITHUB_ENV"
+          published() {
+            curl -fsSL --proto '=https' -o "$RUNNER_TEMP/$1.tar.gz" "https://github.com/marcelomar21/boardlings/releases/download/v$1/boardlings-linux-x64.tar.gz"
+            echo "$2  $RUNNER_TEMP/$1.tar.gz" | sha256sum -c -
+            mkdir "$RUNNER_TEMP/$1"
+            tar -xzf "$RUNNER_TEMP/$1.tar.gz" -C "$RUNNER_TEMP/$1"
+            echo "BOARDLINGS_${1//./}=$RUNNER_TEMP/$1/boardlings" >>"$GITHUB_ENV"
+          }
+          published 0.2.0 ce120e44225670b5c8706897f347cc02866bd01833ff1e156f954c86b073a345
+          published 0.2.1 30eca68ed69b722ccf1ed9340a6db52cfddbfc1c512c295b95df6f436995b243
+          published 0.3.0 a6eb0ea6b6a3492ad593f1821e3c074e4687b4420d779771bae7f0356fd9fda9
       - run: cargo test --locked --no-fail-fast
       - name: Page tests
         if: runner.os == 'Linux' && hashFiles('tests-ui/run.mjs') != ''

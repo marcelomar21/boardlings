@@ -34,9 +34,13 @@ It downloads one program, checks its SHA-256, installs it in your user folder an
 
 1. Open T3 Code.
 2. On the board, choose **Connect T3 Code**, and again in the panel that opens.
-3. T3 Code opens its approval page. Choose **Read only**.
+3. T3 Code opens its approval page. Right before you approve, check that **Read only** is still chosen: after you type a code, the choice can change.
 
-Your conversations replace the example in a few seconds. If T3 Code asks for a code, create one in T3 Code under **Settings, Sharing & access**.
+Your conversations replace the example in a few seconds. If T3 Code asks for a code, create one in T3 Code under **Settings, Sharing & access**. If the approval gives more than Read only, Boardlings refuses it and gives it back: connect again.
+
+If you linked other machines in T3 Code, their agents show up too, each card with the name of its machine. A machine that stops answering keeps its cards, marked with the time of the last contact.
+
+T3 Code on another computer? In the panel, paste the `https://` address it shows under **Settings, Sharing & access**. Plain `http://` only works on the computer of the board.
 
 To disconnect, choose **Disconnect** on the board or run `boardlings disconnect`. This deletes the access and the cards that came from T3 Code. You can also revoke it in T3 Code, in the same settings page.
 
@@ -97,7 +101,7 @@ With two or more, the top of the board shows them, with how many cards need you 
 
 - The board listens only on `127.0.0.1`, so other computers cannot reach it. Other accounts of this same computer can: if you share it, stop the board and start it with `boardlings --require-key`.
 - From T3 Code it reads the title, status, dates, project, model and pull request links of each conversation. **It never reads your messages.** See [docs/t3-code.md](docs/t3-code.md).
-- It asks T3 Code for read access only, and refuses anything more.
+- It uses three tools of T3 Code, to list conversations, projects and linked machines. It asks for read access only, and refuses anything more.
 - The access key stays in a file only you can read.
 - **Boardlings sends nothing out**: no telemetry and no update check. An agent you give a key to can read the board, and what it reads goes wherever that agent sends it.
 
@@ -142,7 +146,7 @@ T3 Code: not connected
 ```
 
 - **`Board: not running`**: type `boardlings` and leave that terminal open.
-- **"T3 Code was not found"**, on the board: open T3 Code on this same computer and choose **Look again**. If it uses another address, type it there.
+- **"T3 Code was not found"**, on the board: open T3 Code on this same computer and choose **Look again**. If it runs somewhere else, paste its address there.
 - **T3 Code asks for a code**: create one in T3 Code, under **Settings, Sharing & access**, and type it on the T3 Code page. Boardlings never asks for it.
 - **The terminal does not find `boardlings`**: right after installing, open a new terminal. If it still fails, run `~/.local/bin/boardlings`, or `& "$env:LOCALAPPDATA\Boardlings\bin\boardlings.exe"` in PowerShell.
 

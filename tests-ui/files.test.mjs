@@ -16,7 +16,7 @@ const heads = ["t3NotFound", "t3Found", "t3Connecting", "t3Connected", "t3Lost",
 const FREE = new Set(["Boardlings", " · Boardlings", "http://localhost:3773", "t3 auth pairing create --scope orchestration:read"]); // a name, an address and a command: a person reads them, the same in every language
 const INSIDE = new Set(["Request failed", "Content-Type", "Head", "Text", "danger push"]); // nobody reads them: a word for the console, a header, the ends of keys and a class
 const NAMES = new Set(["boxSizing", "clipPath", "linearGradient", "userSpaceOnUse", "viewBox", "preserveAspectRatio", "gradientUnits", "gradientTransform", "textLength", "nextStep", "personTag"]); // they look like keys, but belong to the browser or are fields of the API
-const CODE = /\b(class|rel|"aria-describedby"): ([^,]*[?:] )?$|\b(className|cssText|transform) = [^;]*$|\bstyle\.\w+ = [^;]*$|(matchMedia|querySelector|querySelectorAll|closest|matches|startsWith|Error|super|console\.\w+)\([^()]*$|\.(key|code) [!=]== $|headers: [^}]*$/; // the code before it says that it is not for the screen
+const CODE = /\b(class|rel|"aria-describedby"): ([^,]*[?:] )?$|\b(className|cssText|transform|style\.\w+) = ([^,;(]|\([^()]*\)|\((?![^()]*\)))*$|(matchMedia|querySelector|querySelectorAll|closest|matches|startsWith|Error|super|console\.\w+)\([^()]*$|\.(key|code) [!=]== $|headers: [^}]*$/; // the code before it says that it is not for the screen
 const COMPARED = /^(, "[^"]*")*\]\.includes\(/; // the code after it: a list to compare with
 
 /** A key by its looks, wherever it is, that has no sentence. */
@@ -77,11 +77,16 @@ test("code that only looks like a text is let through, and a text is not", () =>
   const stopped = (source) => strings(source).filter((x) => fixedText(x) || lostKey(x)).map((x) => x.text);
   for (const source of [
     'console.warn("The line dropped");', 'console.error("Could not read", error);', 'grid.style.gridTemplateColumns = "auto auto";', 'if (event.code === "KeyN") openNew();',
-    'if (["Home", "End"].includes(event.key)) return;', 'svg.setAttribute("preserveAspectRatio", "none");',
+    'if (["Home", "End"].includes(event.key)) return;', 'svg.setAttribute("preserveAspectRatio", "none");', 'el.style.font = pick(1, 2) ? "bold small" : "auto auto";',
   ]) assert.deepEqual(stopped(source), [], source);
   for (const [source, text] of [
     ['toast("Added.");', "Added."], ['el.textContent = "auto auto";', "auto auto"], ['add(["Home", "End"]);', "Home"], ['toast(["Home", "End"].join());', "Home"], ['show("The line dropped");', "The line dropped"], ['t("showEverything");', "showEverything"],
+    ['el.style.color = "red", el.append("Card saved");', "Card saved"], ['el.className = "row", el.append("Card saved");', "Card saved"],
   ]) assert.ok(stopped(source).includes(text), source);
+  for (const source of ['el.className = "a" + (on ? "wide open" : "");', 'el.style.margin = String(2 * (1 - e)) + " auto auto";']) assert.deepEqual(stopped(source), [], source);
+  const start = performance.now(); // a long line takes no longer than a short one
+  assert.deepEqual(stopped(`el.style.width = ${"f(1)".repeat(37)}, el.append("Card saved");`), ["Card saved"]);
+  assert.ok(performance.now() - start < 500, "slow");
 });
 test("whatever the server says by itself has a sentence on the page", () => {
   const codes = [...rust("said.rs").matchAll(/\("(\w+)", "[^"]+"\)/g)].map((m) => "t3_" + m[1]);
@@ -105,7 +110,7 @@ test("no inline script or style, no markup made from text, nothing from other si
   for (const [name, text] of Object.entries(files)) {
     if (/\.html$/.test(name)) { assert.doesNotMatch(text, /<style|\sstyle=|\son\w+=|<script(?![^>]*\ssrc=)/i, name); assert.match(text, /default-src 'none'; script-src 'self'; style-src 'self'/, name); }
     if (/\.js$/.test(name)) assert.doesNotMatch(text, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function|setAttribute\("style"/, name);
-    const outside = (text.match(/https?:\/\/[^\s"'`)]+/g) || []).filter((u) => !u.startsWith("http://www.w3.org/") && u !== "https://." && u !== "http://localhost:3773" && u !== "http://localhost:3773.");
+    const outside = (text.match(/https?:\/\/[^\s"'`)]+/g) || []).filter((u) => !u.startsWith("http://www.w3.org/") && u !== "https://." && !["https://,", "http://localhost", "http://localhost:3773"].includes(u));
     assert.deepEqual(outside, [], name);
   }
 });

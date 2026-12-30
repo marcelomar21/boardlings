@@ -1,15 +1,16 @@
 // The T3 Code panel in every situation, against a made-up T3 Code, and the access key page.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { launch } from "./browser.mjs";
+import { languages } from "../web/strings.js";
+import { launch, sleep } from "./browser.mjs";
 import { board } from "./board.mjs";
-import { fakeT3, thread } from "./fake-t3.mjs";
+import { approve, fakeT3, thread } from "./fake-t3.mjs";
 
 let browser;
 before(async () => { browser = await launch(); });
 after(() => browser.close());
 
-test("not found, then found at the address the person types; other machines are refused", async (t) => {
+test("not found, then found at the address the person types; plain http to another computer is refused", async (t) => {
   const t3 = await fakeT3(), b = await board(), p = await browser.page();
   t.after(async () => { await p.close(); await b.close(); await t3.close(); });
   await p.go(b.url);
@@ -18,7 +19,12 @@ test("not found, then found at the address the person types; other machines are 
   await p.has("#drawer", "Not affiliated with or endorsed by T3 Code.");
   await p.type("#t3-origin", "http://t3.example.com:3773");
   await p.click(".look button");
-  await p.has("#t3-problem", "on this computer");
+  await p.has("#t3-problem", "http only works for a T3 Code on this computer");
+  for (const bad of ["t3.example.com", "ftp://t3.example.com", "https://user:x@t3.example.com"]) {
+    await p.type("#t3-origin", bad);
+    await p.click(".look button");
+    await p.has("#t3-problem", "Use the address T3 Code shows");
+  }
   await p.type("#t3-origin", t3.origin);
   await p.click(".look button");
   await p.has("#t3-now", "T3 Code is running");
@@ -114,8 +120,81 @@ test("connect, watch, lose, find again, expire, connect again, disconnect", asyn
   assert.equal(t3.revoked, 2, "once after the 401, once now");
   await p.key("Escape");
   await p.until("only the person's card is left", () => [...document.querySelectorAll(".card h3")].map((x) => x.textContent).join() === "My own card");
-  assert.deepEqual([...t3.calls].sort(), ["t3_project_list", "t3_thread_list"], "no conversation was opened");
+  assert.deepEqual([...t3.calls].sort(), ["t3_environment_links", "t3_project_list", "t3_thread_list"], "no conversation was opened");
   assert.deepEqual(p.problems, []);
+});
+
+// The page opens the approval tab by itself, so a blocker of pop-ups has to be on for this to prove anything.
+test("the approval tab opens with a real click, and when it is blocked there is a button for it", async (t) => {
+  const t3 = await fakeT3(), b = await board({ t3: t3.origin }), p = await browser.page({ language: "pt-BR" });
+  t.after(async () => { await p.close(); await b.close(); await t3.close(); });
+  await p.go(b.url);
+  await p.has("#bar button", "Conectar o T3 Code");
+  const blocks = await p.run(() => { const tab = window.open("about:blank", "_blank"); tab?.close(); return tab === null; }); // nobody clicked anything yet
+  if (!blocks && !process.env.CI) return t.skip("this browser has no blocker of pop-ups; set BOARDLINGS_CHROME to a whole one");
+  assert.ok(blocks, "the blocker is on");
+  p.opened.length = 0;
+  const approval = async (n) => { for (let i = 0; i < 100 && !p.opened[n]?.url.includes("/oauth/authorize"); i++) await sleep(50); assert.ok(p.opened[n]?.url.startsWith(t3.origin + "/oauth/authorize")); await p.cdp("Page.bringToFront"); };
+
+  // A click made by a program is not a person's: the browser blocks the tab.
+  await p.run(() => document.getElementById("t3-open").click());
+  await p.has("#t3-now button.strong", "Conectar o T3 Code");
+  await p.run(() => document.querySelector("#t3-now button.strong").click());
+  await p.has("#t3-problem", "O navegador não abriu a aba do T3 Code");
+  await p.has("#t3-now a.strong", "Abrir a página de aprovação");
+  assert.equal(p.opened.length, 0, "it was blocked");
+  await p.click("#t3-now a.strong");
+  await approval(0);
+
+  // A person's click, through the mouse.
+  await p.click("#t3-now button", "Começar de novo");
+  await approval(1);
+  await p.has("#t3-now a.strong", "Abrir a página de aprovação");
+  await p.until("no complaint", () => !document.getElementById("t3-problem").textContent);
+  assert.deepEqual(p.opened.length, 2);
+});
+
+for (const [scope, head, told] of [["orchestration:read", "t3ConnectedHead", null], ["orchestration:read orchestration:operate", "t3FoundHead", "t3_not_read_only"]]) test(`the word about a blocked tab goes when the approval is over: ${told || "connected"}`, async (t) => {
+  const t3 = await fakeT3(), b = await board({ t3: t3.origin }), p = await browser.page({ language: "pt-BR" }), say = languages.pt;
+  t.after(async () => { await p.close(); await b.close(); await t3.close(); });
+  t3.scope = scope;
+  await p.go(b.url);
+  await p.run(() => { window.open = () => null; });
+  await p.click("#t3-open");
+  await p.click("#t3-now button.strong", say.connectT3);
+  await p.has("#t3-problem", say.t3Blocked);
+  const url = await p.run(() => document.querySelector("#t3-now a.strong").href);
+  await fetch(/href="([^"]+)"/.exec(await fetch(url).then((r) => r.text()))[1].replace(/&amp;/g, "&"));
+  await p.has("#t3-now h3", say[head]);
+  if (told) await p.has("#t3-now .told", say[told]);
+  assert.deepEqual(await p.run(() => [document.getElementById("t3-problem").textContent, document.querySelectorAll("#t3-now a.strong").length]), ["", 0]);
+});
+
+test("the button for the approval page is there even when the news that it waits comes late", async (t) => {
+  const t3 = await fakeT3(), b = await board({ t3: t3.origin }), p = await browser.page();
+  t.after(async () => { await p.close(); await b.close(); await t3.close(); });
+  await p.go(b.url);
+  await p.click("#t3-open");
+  await p.has("#t3-now button.strong", "Connect T3 Code");
+  await p.run(async () => { const { Source } = await import("/data.js"), { deliver } = Source.prototype; window.open = () => null; Source.prototype.deliver = function (event) { setTimeout(() => deliver.call(this, event), 1500); }; });
+  await p.click("#t3-now button.strong");
+  await p.has("#t3-problem", "did not open");
+  await sleep(2000);
+  await p.has("#t3-now a.strong", "Open the approval page");
+});
+
+test("an approval that gives more than Read only is refused, given back, and the panel says what to do", async (t) => {
+  const t3 = await fakeT3([thread("a", "One", "running")]), b = await board({ demo: false, t3: t3.origin }), p = await browser.page();
+  t.after(async () => { await p.close(); await b.close(); await t3.close(); });
+  t3.scope = "orchestration:read orchestration:operate";
+  await approve(b);
+  await p.go(b.url);
+  await p.click("#t3-open");
+  await p.has("#t3-now .told", "Connect again. Right before you approve, check that “Read only” is still chosen");
+  assert.deepEqual([t3.tokens.size, t3.revoked, t3.calls.size], [0, 1, 0]);
+  t3.scope = "orchestration:read";
+  await approve(b);
+  await p.has("#t3-now", "Showing 1 conversation.");
 });
 
 test("disconnecting while T3 Code is closed says what is left to do", async (t) => {

@@ -233,3 +233,29 @@ async fn the_open_pages_hear_of_what_the_command_line_did() {
     live.until("\"reset\"").await;
     assert_eq!(ids(&b.state().await), ["window"]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_area_of_a_project_follows_its_machine() {
+    let (b, _) = desk().await;
+    let s = &b.app.spaces.main().store;
+    for name in ["Menu", "Garden"] {
+        ask(&b, "POST", "/api/areas", json!({ "name": name })).await;
+    }
+    let rules = || {
+        let mut l: Vec<_> = s.area_projects().unwrap().into_iter().map(|(p, a)| format!("{}={a}", p.replace('\u{1f}', "/"))).collect();
+        l.sort();
+        l.join(" ")
+    };
+    // Before anybody said whose it is.
+    s.send_to_area("p1", &json!("menu")).unwrap();
+    s.areas_follow_home("near").unwrap();
+    s.send_to_area("far\u{1f}p1", &json!("garden")).unwrap();
+    assert_eq!(rules(), "far/p1=garden p1=menu", "the same project id on two machines");
+    for _ in 0..2 {
+        s.areas_follow_home("far").unwrap();
+        assert_eq!(rules(), "near/p1=menu p1=garden", "twice is the same as once");
+    }
+    s.areas_follow_home("near").unwrap();
+    s.areas_of_machine("far", "farther").unwrap();
+    assert_eq!(rules(), "farther/p1=garden p1=menu");
+}

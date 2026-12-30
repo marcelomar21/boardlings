@@ -1,4 +1,6 @@
 //! Boardlings: a living board for your coding agents. See `docs/architecture.md`.
+// They panic when whoever reads leaves early. `out!` and `err!`, in src/util.rs, do not.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 pub mod access;
 pub mod areas;
 pub mod client;

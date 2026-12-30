@@ -92,7 +92,11 @@ async fn send_to_area(State(a): State<Arc<App>>, Input(b): Input) -> Res<Json<Va
     let known = a.t3.projects()?;
     let project = known["projects"].as_array().into_iter().flatten().find(|p| p["id"].is_string() && p["id"] == b["id"]);
     let Some(p) = project else { return Err(Fail(404, "not_found", "T3 Code has no project with this id.".into())) };
-    a.spaces.get(p["space"].as_str().unwrap_or(MAIN))?.store.send_to_area(p["id"].as_str().unwrap_or(""), &b["area"])?;
+    let s = a.spaces.get(p["space"].as_str().unwrap_or(MAIN))?;
+    if let Some(home) = a.access.home()? {
+        s.store.areas_follow_home(&home)?;
+    }
+    s.store.send_to_area(p["id"].as_str().unwrap_or(""), &b["area"])?;
     projects(&a).map(Json)
 }
 

@@ -1,6 +1,6 @@
 // The areas of a space: the line that shows how each one is going, the filter, and the panel where the person takes care of them.
 // Without an area, nothing of this is on the board.
-import { h, icon, byId, reconcile } from "/util.js";
+import { h, icon, byId, reconcile, redraw } from "/util.js";
 import { t, when } from "/strings.js";
 import { S, many, here, spaceName, author, render } from "/board.js";
 import { roster, control, button } from "/roster.js";
@@ -48,7 +48,7 @@ export function renderAreas() {
     const sig = JSON.stringify([area.name, area.color, area.state, named && spaceName(area.space)]);
     if (r.sig !== sig) {
       r.sig = sig;
-      r.el.replaceChildren(h("span", { class: "area-name" }, dot(area), h("span", { text: area.name }), named && h("span", { class: "area-space", text: spaceName(area.space) })), ...(area.state ? [h("span", { class: "area-state", text: area.state })] : []));
+      redraw(r.el, h("span", { class: "area-name" }, dot(area), h("span", { text: area.name }), named && h("span", { class: "area-space", text: spaceName(area.space) })), ...(area.state ? [h("span", { class: "area-state", text: area.state })] : []));
       r.el.title = area.state || "";
       r.el.setAttribute("aria-label", t("areaFilter", { name: area.name }) + (named ? " " + spaceName(area.space) + "." : "") + (area.state ? " " + area.state : ""));
     }

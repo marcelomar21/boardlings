@@ -26,7 +26,7 @@ Each space has its own cards, agents, events and example. The first one is `main
 
 ## Reading
 
-- `GET /health` → `{ "ok": true, "version": "0.2.0" }`
+- `GET /health` → `{ "ok": true, "version": "0.4.0" }`
 - `GET /api/board` → `{ seq, now, demo, locked, cards[], agents[], t3, rules, areas[] }`. `locked`: this board asks for the access key, so the page offers to sign out
 - `GET /api/live?since=<seq>` → server-sent events. `event: change`, `id: <seq>`, `data`: Event. Missed too much: `event: reload`. The page closes its line five seconds after its tab is hidden, and asks for what it missed when it is seen again. Comment every 20 s. Honors `Last-Event-ID`.
 
@@ -35,9 +35,10 @@ Each space has its own cards, agents, events and example. The first one is `main
 { id, source: "you" | "agent" | "t3" | "demo", title, note, column: "you" | "next" | "working" | "waiting" | "done",
   project: string | null, link: url | null, pulls: [{ url, state: "open" | "merged" | "closed" | null }],
   agent: { id, name, kind, model, state, step } | null, reason: "input" | "failed" | "background" | null,
-  readOnly: bool, createdAt, updatedAt, doneAt: iso | null, version, example?: ["title", "note"], untitled?: true }
+  machine: string | null, lostSince: iso | null, readOnly: bool, createdAt, updatedAt, doneAt: iso | null, version, example?: ["title", "note"], untitled?: true }
 ```
 Cards with `source: "t3"` are mirrors: `readOnly` is true and any write returns 409. A conversation without a title gets `Untitled` and `untitled: true`.
+`machine` is the name of the linked machine a T3 Code conversation is on, as T3 Code gives it; `null` for the machine T3 Code itself is on, and for every other card. `lostSince`: that machine stopped answering then. The card is as it was, and its agent is `away`.
 `example` names the fields that still have the words of the example, which the page translates. Writing a field takes it off the list.
 
 These are there only when they say something:
@@ -85,7 +86,7 @@ On any card, an agent cannot take `for` away (409 `for_stays`), nor turn into `f
 
 ### Agent
 `{ id, name, kind, model, state: "working" | "waiting" | "idle" | "away", step, card: id | null, seenAt, said? }`.
-One per live conversation. `said` comes when the step is a sentence of the board and not of the agent: `{ code: "finished", title, example?: true }`, where `example` means a title of the example, or `{ code: "silent" }`. An agent the person gave a name has `fixed: true`, and `role`, `figure` and `key` when they were set. Its `id` is `crew-<id>` and stays the same when its conversation starts again. `kind` is the provider instance (for example `codex`), empty when T3 Code did not say it. The page picks the character from `id`.
+One per live conversation. `said` comes when the step is a sentence of the board and not of the agent: `{ code: "finished", title, example?: true }`, where `example` means a title of the example, or `{ code: "silent" }`. An agent the person gave a name has `fixed: true`, and `role`, `figure` and `key` when they were set. Its `id` is `crew-<id>` and stays the same when its conversation starts again. `name` is ready to show: `Claude`, `Codex`. `kind` is the provider instance as T3 Code says it, often with the nickname of an account (`codex`, `claudeAgent_corner_desk`), and empty when T3 Code did not say it: do not show it. `model` is the id of the model; the page shows `claude-opus-5-6` as `Opus 5.6`. The page picks the character from `id`.
 
 ### Area
 `{ id, name, color, state, stateAt, stateBy, archived }`, in the order the person gave them. `color`: `blue`, `teal`, `green`, `olive`, `amber`, `purple`, `plum` or `slate`. `state`: one line on how it is going, or `null`; `stateBy` is a `who`, as in a comment. `archived`: since when it is put away, or `null`. The ids belong to the space: the same one in two spaces is two areas.
@@ -125,14 +126,14 @@ Limits: title 200 characters, note 4,000, each answer in `brief` 2,000, 30 areas
 
 T3: `{ state: "not_found" | "found" | "connecting" | "connected" | "lost" | "expired", origin: url | null, since: iso | null, threads: n, message: string | null, code: string | null }`. `code` names the message; `src/said.rs` has them all.
 
-- `POST /api/t3/find` `{ origin? }` → T3. Loopback origins only. While `lost`, it tries again now instead of waiting up to a minute; the news arrives as a `t3` event.
+- `POST /api/t3/find` `{ origin?, replace? }` → T3. `https`, or `http` on loopback (422 `plain_http` for another computer, `bad_origin` for the rest); a path is ignored. Another address while connected is a 409 `connected`, unless `replace` is true: then the old access is revoked, and only if a T3 Code answers at the new address (503 `no_answer`, or `untrusted` for a certificate that is not good). While `lost`, it tries again now instead of waiting up to a minute; the news arrives as a `t3` event.
 - `POST /api/t3/connect` → `{ url }`, the T3 Code approval page. Open it in a new tab.
-- `GET /api/t3/projects` → `{ projects: [{ id, name, space, area? }] }`, those T3 Code has now. `POST /api/t3/projects` `{ id, space }` sends a project to a space, with the conversations it already has, and answers with the new list. A project nobody chose goes to `main`.
+- `GET /api/t3/projects` → `{ projects: [{ id, name, space, machine, area? }], machines: [{ id, name, state: "connected" | "connecting" | "lost" | "expired", since }], leftOut: n }`, those T3 Code has now. `since` is `null` for a machine that never answered. The `id` of a project is only good here and in `/api/t3/area`. The first machine is the one T3 Code is on, with `id` empty and `name` `null`. `leftOut` counts linked machines over the limit. `POST /api/t3/projects` `{ id, space }` sends a project to a space, with the conversations it already has, and answers with the new list. A project nobody chose goes to `main`.
 - `POST /api/t3/area` `{ id, area }` sends the conversations of a project to an area of the space where the project is, and answers with the list. `null` ends that, and so does sending the project to another space.
 - `GET /t3/callback` finishes the sign-in and shows a small page that says to go back to the board.
 - `POST /api/t3/disconnect` → `{ revoked: bool }`. Local token and T3 cards are always deleted. `false` means T3 Code could not be reached, so it must be revoked there.
 
-`threads` counts the conversations of the space that was asked for.
+`threads` counts the conversations of the space that was asked for. For a key that sees T3 Code, `origin` is `null` when it is an https address.
 
 The token never leaves its file: not in the API, not in events, not in logs.
 

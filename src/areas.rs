@@ -1,6 +1,7 @@
 //! Areas: the parts a space splits its work into, each with a name, a color and a short word on how it is going.
 //! They live in the file of the space, so the same id in two spaces is two areas that know nothing of each other.
 //! An area is put away and never deleted: its cards stay where they are, and go on saying its name.
+use crate::access::project_key;
 use crate::rules::Rules;
 use crate::spaces::slug_or;
 use crate::store::{cards, event, fail, save, setting, squeeze, Actor, Card, Events, Fail, Res, Store, BULK};
@@ -16,6 +17,8 @@ const NAME: usize = 40;
 const STATE: usize = 140;
 /// Of those that are not put away.
 const MOST: usize = 30;
+/// In the settings of the space: the machine of the projects without a name in front, in `area_projects`.
+const HOME: &str = "area_home";
 pub const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS areas(id TEXT PRIMARY KEY, ord INTEGER NOT NULL, name TEXT NOT NULL, color TEXT NOT NULL, state TEXT, state_at TEXT, state_by TEXT, archived TEXT);
     CREATE TABLE IF NOT EXISTS area_projects(project TEXT PRIMARY KEY, area TEXT NOT NULL);";
@@ -237,9 +240,35 @@ impl Store {
             reset_if_many(t, evs)
         })
     }
+    /// The machine at home is `home` now. Its projects have no name in front, and those of the others do: see `access::project_key`. The
+    /// file knows whose the ones without a name are, so doing this twice, or late, is the same as once.
+    pub fn areas_follow_home(&self, home: &str) -> Res<()> {
+        self.change(|t, _| {
+            let old = setting(t, HOME)?;
+            if old.as_deref() == Some(home) {
+                return Ok(());
+            }
+            if let Some(old) = old {
+                t.execute("UPDATE OR REPLACE area_projects SET project=?1||project WHERE instr(project,char(31))=0", [project_key(&old, "")])?;
+            }
+            rename_machine(t, home, "")?;
+            t.execute("INSERT INTO settings VALUES(?1,?2) ON CONFLICT(k) DO UPDATE SET v=?2", [HOME, home])?;
+            Ok(())
+        })
+    }
+    /// The same machine under another name.
+    pub fn areas_of_machine(&self, from: &str, to: &str) -> Res<()> {
+        self.change(|t, _| rename_machine(t, from, to))
+    }
+    /// By `access::project_key`.
     pub fn area_projects(&self) -> Res<HashMap<String, String>> {
         self.look(by_project)
     }
+}
+fn rename_machine(t: &Transaction, from: &str, to: &str) -> Res<()> {
+    let (from, to) = (project_key(from, ""), project_key(to, ""));
+    t.execute("UPDATE OR REPLACE area_projects SET project=?2||substr(project,length(?1)+1) WHERE substr(project,1,length(?1))=?1", [from, to])?;
+    Ok(())
 }
 fn reset_if_many(t: &Transaction, evs: &mut Events) -> Res<()> {
     if evs.len() > BULK {

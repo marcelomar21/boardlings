@@ -1,5 +1,5 @@
 // What was said about a card and what happened to it. All of it was written by somebody: it is shown as text and never as markup.
-import { h, icon } from "/util.js";
+import { h, icon, reconcile } from "/util.js";
 import { t, day, when, list } from "/strings.js";
 import { agentNamed, askName, author as named, columnName } from "/board.js";
 import { areaNamed } from "/areas.js";
@@ -34,7 +34,7 @@ export function comments(card, { read, write, erase, explain }) {
       const found = await read();
       if (mine !== turn) return;
       const known = new Map([...all.children].map((row) => [row.dataset.comment, row]));
-      all.replaceChildren(...found.map((x) => known.get(String(x.id)) || line(x))); // a question about one of them stays open
+      reconcile(all, found.map((x) => known.get(String(x.id)) || line(x))); // those that stay are not touched: a question about one stays open, and a click on one is not lost
       shown = found.length;
       count.textContent = shown || "";
       none.hidden = !!shown;

@@ -11,7 +11,7 @@ before(async () => { browser = await launch(); });
 after(() => browser.close());
 
 // Names, addresses and what an agent or a person wrote: the same in every language.
-const NAMES = ["Boardlings", "T3 Code", "Maple", "Comet", "Biscuit", "Orbit", "Juniper", "storefront", "corner-shop", "field-guide", "print-room", "Studio", "model-x", "workshop", "builder", "t3 auth pairing create --scope orchestration:read",
+const NAMES = ["Boardlings", "T3 Code", "Maple", "Comet", "Biscuit", "Orbit", "Juniper", "storefront", "corner-shop", "field-guide", "print-room", "Studio", "model-x", "Workshop", "builder", "t3 auth pairing create --scope orchestration:read",
   "Which color for the button?", "Qual a cor do botão?", "Rebuild the index", "Reading the logs", "nobody has this", "Ana", "Rui", "needs-ana", "paper", "Budget", "Up to 200", "Ask for a sample", "Paint the wall", "p".repeat(90)];
 // Browsers do not agree on "5m ago" and "5 min. ago".
 const DATES = {
@@ -55,7 +55,7 @@ test("the reader tells one language from the other", () => {
 test("pt-BR: what a person or an agent wrote is never translated, even in the words of the board", async (t) => {
   const say = languages.pt, english = (text) => languages.en.example.indexOf(text), pt = (text) => say.example[english(text)];
   const t3 = await fakeT3([thread("a", "Untitled", "running"), thread("b", "", "running")]);
-  const b = await board({ t3: t3.origin }), p = await browser.page({ language: "pt-BR" });
+  const b = await board({ t3: t3.origin }), p = await browser.page({ language: "pt-BR", still: true }); // a card on its way is not where the click goes
   t.after(async () => { await p.close(); await b.close(); await t3.close(); });
   const text = (part, id) => p.run((part, id) => document.querySelector(`.card[data-id="main/${id}"] ${part}`)?.textContent, part, id), title = (id) => text("h3", id);
   await p.go(b.url);
@@ -65,7 +65,7 @@ test("pt-BR: what a person or an agent wrote is never translated, even in the wo
   await b.ask("PATCH", "/api/cards/demo-6", { column: "waiting", note: "Follow the system setting by default." });
   await p.until("the changes", () => document.querySelector('[data-column="waiting"] .card[data-id="main/demo-6"]'));
   assert.deepEqual([await title("demo-7"), await title("demo-8"), await title("demo-6"), await title("demo-9")], ["Remove the old login screen", "Write the release notes for version 2.4", pt("Export invoices as CSV"), pt("Remove the old login screen")]);
-  const note = async (id) => { await p.rest(); await p.click(`.card[data-id="main/${id}"] .card-open`); await p.has("#drawer h2", say.editCard); const written = await p.run(() => document.getElementById("field-note").value); await p.key("Escape"); return written; };
+  const note = async (id) => { await p.rest(); await p.click(`.card[data-id="main/${id}"] .card-open`); await p.has("#drawer h2", say.editCard); const written = await p.until("the note", () => document.getElementById("drawer").open && document.getElementById("field-note")?.value); await p.key("Escape"); return written; };
   assert.deepEqual([await note("demo-7"), await note("demo-6"), await note("demo-2")], ["Waiting for the full test run.", "Follow the system setting by default.", pt("Follow the system setting by default.")]);
 
   await b.ask("POST", "/api/demo", { on: false });
@@ -114,7 +114,7 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
     await p.has("#t3-now h3", say.t3NotFoundHead);
     await p.type("#t3-origin", "http://192.0.2.1:3773");
     await p.click(".look button");
-    await p.has("#t3-problem", say.t3AddressBad);
+    await p.has("#t3-problem", say.t3AddressPlain);
     await p.type("#t3-origin", "http://localhost:3773");
     await check(p, "T3 Code not found");
     await p.key("Escape");
@@ -225,7 +225,7 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
 
   test(`${language}: T3 Code, from the first look to the last`, async (t) => {
     const t3 = await fakeT3([
-      thread("a", "Which color for the button?", "running", { waitingForInput: true }), thread("b", "", "running", { providerInstanceId: null }), thread("c", "Qual a cor do botão?", "failed"),
+      thread("a", "Which color for the button?", "running", { waitingForInput: true }), thread("b", "", "running", { providerInstanceId: null }), thread("c", "Qual a cor do botão?", "failed", { providerInstanceId: "_corner_desk" }),
       thread("d", "Rebuild the index", "waiting", { pullRequests: [{ url: "https://example.com/pull/7", state: "merged" }] }), thread("e", "Rebuild the index", "completed"),
     ]);
     const b = await board({ demo: false, t3: t3.origin }), p = await browser.page({ language }), back = await browser.page({ language });
@@ -261,6 +261,7 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
     await p.key("Escape");
     await p.has(".card h3", say.untitled);
     await p.has(".card .who-name", say.agent);
+    assert.equal(await p.run((name) => [...document.querySelectorAll(".card .who-name")].filter((x) => x.textContent === name).length, say.agent), 2, "no kind, or only a nickname");
     await check(p, "the conversations");
     await p.click('.column[data-column="done"] .card-open');
     await check(p, "a conversation");

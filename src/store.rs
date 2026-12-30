@@ -20,13 +20,13 @@ pub fn fail<T>(status: u16, code: &'static str, message: &str) -> Res<T> {
 }
 impl From<rusqlite::Error> for Fail {
     fn from(e: rusqlite::Error) -> Self {
-        eprintln!("database error: {e}");
+        crate::err!("database error: {e}");
         Fail(503, "storage", "The board could not reach its database. Try again.".into())
     }
 }
 impl From<serde_json::Error> for Fail {
     fn from(_: serde_json::Error) -> Self {
-        eprintln!("a stored record is malformed");
+        crate::err!("a stored record is malformed");
         Fail(503, "storage", "A stored record is malformed.".into())
     }
 }
@@ -157,7 +157,13 @@ pub struct Card {
     pub updated_at: String,
     pub done_at: Option<String>,
     pub version: i64,
-    /// The T3 Code project it came from, by id. It decides the space, and only `put` writes it: it never leaves the server.
+    /// The name of the machine it came from. `None`: the one T3 Code is connected at, and every card that is not from T3 Code.
+    #[serde(default)]
+    pub machine: Option<String>,
+    /// That machine stopped answering, and this is when it last did. The card stays as it was.
+    #[serde(default)]
+    pub lost_since: Option<String>,
+    /// The T3 Code project it came from, by `access::project_key`. It decides the space, and only `put` writes it: it never leaves the server.
     /// Version 0.1.0 does not know it, so a card that it wrote or changed is left without one.
     #[serde(default, skip_serializing)]
     pub t3_project: Option<String>,
@@ -198,6 +204,8 @@ impl Card {
             done_at: (column == Column::Done).then(|| now.clone()),
             updated_at: now,
             version: 1,
+            machine: None,
+            lost_since: None,
             t3_project: None,
             more: More::default(),
             why: None,
@@ -412,6 +420,48 @@ fn all<T: serde::de::DeserializeOwned>(t: &Connection, sql: &str, p: impl rusqli
         v.push(serde_json::from_str(&d?)?);
     }
     Ok(v)
+}
+/// Version 0.2.0 stored the nickname of the account in the name of an agent. Here every name comes from its `kind` again,
+/// without waiting for T3 Code. Nothing else changes, so that version still opens the file.
+fn rename_agents(c: &mut Connection) -> rusqlite::Result<()> {
+    if misnamed(c)?.is_empty() {
+        return Ok(());
+    }
+    // Reads again with the file held, since a board may be running on it.
+    let t = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    for (write, data, id) in misnamed(&t)? {
+        t.execute(write, params![data, id])?;
+    }
+    // A page that stayed open has the old names: it reads the board again.
+    t.execute("INSERT INTO events(source,body) VALUES(NULL,?1)", [json!({ "at": util::now(), "type": "reset" }).to_string()])?;
+    t.commit()
+}
+/// What to write, the corrected record and its row.
+fn misnamed(c: &Connection) -> rusqlite::Result<Vec<(&'static str, String, i64)>> {
+    let mut wrong = vec![];
+    for (read, write, places) in [
+        ("SELECT rowid,data FROM cards WHERE source='t3'", "UPDATE cards SET data=?1 WHERE rowid=?2", &["/agent"][..]),
+        ("SELECT rowid,data FROM agents WHERE source='t3'", "UPDATE agents SET data=?1 WHERE rowid=?2", &[""]),
+        ("SELECT rowid,body FROM events WHERE source='t3'", "UPDATE events SET body=?1 WHERE rowid=?2", &["/agent", "/card/agent"]),
+    ] {
+        for row in c.prepare(read)?.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+            let (id, text) = row?;
+            let Ok(mut v) = serde_json::from_str::<Value>(&text) else { continue };
+            let mut changed = false;
+            for place in places {
+                let Some(agent) = v.pointer_mut(place) else { continue };
+                let Some(name) = agent["kind"].as_str().map(crate::t3::known_name) else { continue };
+                if agent["name"] != name.as_str() {
+                    agent["name"] = json!(name);
+                    changed = true;
+                }
+            }
+            if changed {
+                wrong.push((write, v.to_string(), id));
+            }
+        }
+    }
+    Ok(wrong)
 }
 /// Stores the agent and announces it when something visible changed.
 fn put_agent(t: &Transaction, evs: &mut Events, source: Source, a: &Agent) -> Res<()> {
@@ -703,7 +753,7 @@ impl Store {
     pub fn open_existing(path: &Path) -> rusqlite::Result<Self> {
         Self::ready(Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?)
     }
-    fn ready(c: Connection) -> rusqlite::Result<Self> {
+    fn ready(mut c: Connection) -> rusqlite::Result<Self> {
         c.execute_batch(
             "PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;
              CREATE TABLE IF NOT EXISTS cards(ord INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, source TEXT NOT NULL, data TEXT NOT NULL);
@@ -735,6 +785,7 @@ impl Store {
              CREATE TRIGGER IF NOT EXISTS card_quoted BEFORE DELETE ON cards WHEN EXISTS(SELECT 1 FROM comments WHERE card=old.id) BEGIN
                UPDATE events SET body=json_remove(body,'$.comment') WHERE body->>'$.type'='commented' AND body->>'$.card.id'=old.id; END;",
         )?;
+        rename_agents(&mut c)?;
         let told = known(&c)?;
         Ok(Self { con: Mutex::new(c), told: Mutex::new(told), live: broadcast::channel(256).0 })
     }
@@ -1233,6 +1284,10 @@ impl Store {
     /// The write-ahead log would keep the old pages around.
     fn settle(&self) -> Res<()> {
         Ok(lock(&self.con).query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?)
+    }
+    /// The cards that came from T3 Code, as they were left.
+    pub fn mirrored(&self) -> Res<Vec<Card>> {
+        all(&lock(&self.con), "SELECT data FROM cards WHERE source='t3' ORDER BY ord", [])
     }
     /// The place being mirrored went quiet: its agents stop moving, the cards stay.
     pub fn mirror_away(&self, source: Source) -> Res<()> {

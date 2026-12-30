@@ -1,9 +1,10 @@
 // What is on the screen: state, columns, cards, agents and notices. It reads the state and draws; app.js changes it.
-import { h, icon, byId, plain, reconcile, isLink, linkIn, safeUrl, externalLink } from "/util.js";
+import { h, icon, byId, plain, reconcile, redraw, isLink, linkIn, safeUrl, externalLink } from "/util.js";
 import { t, ago, when, day, list as listed } from "/strings.js";
 import { kindFor, create, wordmark } from "/characters.js";
 import { seat, mark, clearMark } from "/choreography.js";
 import { anyArea, areaOf, areaPicked, areaSaid, dot, inArea, mountAreas, renderAreas } from "/areas.js";
+import { machineOf, lostText, counts } from "/machines.js";
 
 export const COLUMNS = [
   { id: "you", name: "colYou", empty: "emptyYou" },
@@ -69,14 +70,14 @@ function matches(card) {
   if (!inArea(card)) return false;
   const words = plain(S.search).split(/\s+/).filter(Boolean);
   if (!words.length) return true;
-  const a = card.agent || {}, text = plain([card.title, card.note, card.project, a.name, a.model, a.step, card.nextStep, card.waitingFor, card.assignee, card.proof, areaOf(card)?.name, ...(card.tags || []), ...Object.values(card.brief || {})].join(" "));
+  const a = card.agent || {}, text = plain([card.title, card.note, card.project, a.name, a.model, a.modelName, a.step, machineOf(card), card.nextStep, card.waitingFor, card.assignee, card.proof, areaOf(card)?.name, ...(card.tags || []), ...Object.values(card.brief || {})].join(" "));
   return words.every((word) => text.includes(word));
 }
 const time = (iso) => Date.parse(iso) || 0;
 function cardsIn(column) {
   const list = [...S.cards.values()].filter((card) => card.column === column && matches(card));
   if (column === "done") return list.sort((a, b) => time(b.doneAt || b.updatedAt) - time(a.doneAt || a.updatedAt));
-  return list.sort((a, b) => time(a.createdAt) - time(b.createdAt) || (a.id < b.id ? -1 : 1)); // steady: progress never reshuffles a column
+  return list.sort((a, b) => !!a.lostSince - !!b.lostSince || time(a.createdAt) - time(b.createdAt) || (a.id < b.id ? -1 : 1)); // steady: progress never reshuffles a column
 }
 
 // ---------- cards ----------
@@ -111,14 +112,15 @@ export function whyLines(card) {
   return lines;
 }
 function fillCard(node, card) {
-  const agent = card.agent, reason = reasonName(card.reason);
+  const agent = card.agent, reason = !card.lostSince && reasonName(card.reason), machine = machineOf(card);
   const top = h("div", { class: "card-top" },
     many() && S.space === null && h("span", { class: "space", text: spaceName(card.space) }),
     card.project && h("span", { class: "project", text: card.project }),
-    h("time", { datetime: card.doneAt || card.updatedAt, title: when(card.doneAt || card.updatedAt) }),
-    agent && h("span", { class: "who" }, h("span", { class: "who-name", text: agent.name }), agent.model && agent.model !== agent.name && h("span", { class: "who-model", text: agent.model })));
+    h("span", { class: "at" }, machine && h("span", { class: "machine", text: machine }), h("time", { datetime: card.doneAt || card.updatedAt, title: when(card.doneAt || card.updatedAt) })),
+    agent && h("span", { class: "who" }, h("span", { class: "who-name", text: agent.name }), " ", agent.modelName && agent.modelName !== agent.name && h("span", { class: "who-model", text: agent.modelName })));
   const open = h("button", { type: "button", class: "card-open", data: { part: "open" }, "aria-haspopup": "dialog", text: card.title, on: { click: () => act.open(card.id) } });
   const parts = [top, h("h3", {}, open)];
+  if (card.lostSince) parts.push(h("p", { class: "reason", data: { reason: "lost" } }, icon("plug"), h("span", { text: lostText(card) })));
   if (reason && card.column !== "done") parts.push(h("p", { class: "reason", data: { reason: card.reason } }, icon(REASON_ICON[card.reason]), h("span", { text: reason })));
   parts.push(...whyLines(card));
   const step = stepOf(card), due = dueOf(card);
@@ -151,7 +153,7 @@ function fillCard(node, card) {
   if (finish && card.column === "done") foot.push(finish);
   if (foot.length) parts.push(h("div", { class: "card-foot" }, ...foot));
   if (finish && card.column !== "done") parts.push(finish); // where the seal lands once it is done
-  node.replaceChildren(...parts);
+  redraw(node, ...parts);
 }
 /** Pieces are decoration for a screen reader: the agent's name and state are in the text. */
 function quiet(piece) { piece.removeAttribute("role"); piece.removeAttribute("aria-label"); piece.setAttribute("aria-hidden", "true"); }
@@ -181,10 +183,11 @@ function cardNode(card) {
     const stamp = r.el.dataset.blOutcome;
     if (card.column === "done") { if (stamp !== "done") mark(r.el, "done"); } else if (stamp === "done") clearMark(r.el);
   }
-  const sig = JSON.stringify([card, many() && S.space === null && spaceName(card.space), dueOf(card), card.missing && missingNames(card), waitOf(card), areaOf(card)?.name, areaOf(card)?.color]);
+  const sig = JSON.stringify([card, many() && S.space === null && spaceName(card.space), machineOf(card), dueOf(card), card.missing && missingNames(card), waitOf(card), areaOf(card)?.name, areaOf(card)?.color]);
   if (sig !== r.sig) { r.sig = sig; fillCard(r.body, card); }
   r.el.dataset.column = card.column;
   r.el.classList.toggle("movable", !card.readOnly);
+  r.el.classList.toggle("lost", !!card.lostSince);
   const stamp = r.el.querySelector("time");
   stamp.textContent = ago(stamp.dateTime, now());
   return r.el;
@@ -229,10 +232,11 @@ function renderColumns() {
     // A card on a trip is out of the flow, and the choreography keeps its place with a slot just before it.
     reconcile(r.list, cards.slice(0, limit).map(cardNode).flatMap((el) => (el.previousSibling?.className === "bl-slot" ? [el.previousSibling, el] : [el])));
     r.list.hidden = !cards.length;
-    r.count.textContent = r.tabCount.textContent = cards.length;
-    r.count.setAttribute("aria-label", t("count", { n: cards.length }));
+    const n = cards.filter(counts).length;
+    r.count.textContent = r.tabCount.textContent = n;
+    r.count.setAttribute("aria-label", t("count", { n }));
     r.count.setAttribute("role", "img");
-    r.tabCount.dataset.zero = String(!cards.length);
+    r.tabCount.dataset.zero = String(!n);
     r.empty.hidden = !!cards.length;
     r.empty.textContent = t(S.search.trim() || S.agent || S.area ? "emptySearch" : column.empty);
     r.more.hidden = cards.length <= limit;
@@ -248,32 +252,41 @@ const ORDER = { waiting: 1, working: 2, idle: 3, away: 4 };
 /** What the list says about an agent: the same words, icon and color as its card. */
 function standing(agent) {
   const card = S.cards.get(agent.card), state = agentState(agent.state);
+  if (card && card.lostSince) return { sign: "plug", text: t("machineLost"), alert: false, last: true };
   if (card && card.column === "you" && state !== "away") return { sign: REASON_ICON[card.reason] || "you", text: reasonName(card.reason) || columnName("you"), alert: true };
   return { sign: state, text: agentStateName(state), alert: false };
 }
+/** The conversation of an agent that came from T3 Code. Many share a name and a model, so its title is what tells them apart, unless the
+ *  person gave it a name. */
+const conversationOf = (agent) => { if (agent.fixed) return null; const card = S.cards.get(agent.card); return card && card.source === "t3" ? card.title : null; };
+const calledAs = (agent) => conversationOf(agent) ?? String(agent.name);
 function renderAgents() {
-  const rank = (agent) => { const s = standing(agent); return s.alert ? 0 : ORDER[s.sign]; };
-  const list = [...S.agents.values()].filter(here).sort((a, b) => rank(a) - rank(b) || String(a.name).localeCompare(b.name) || (a.id < b.id ? -1 : 1));
+  const rank = (agent) => { const s = standing(agent); return s.alert ? 0 : s.last ? 5 : ORDER[s.sign]; };
+  const list = [...S.agents.values()].filter(here).sort((a, b) => rank(a) - rank(b) || calledAs(a).localeCompare(calledAs(b)) || (a.id < b.id ? -1 : 1));
   const els = list.map((agent) => {
     let r = nodes.agents.get(agent.id);
     if (r && r.kind !== pieceOf(agent)) { r.kind = pieceOf(agent); const next = create(r.kind, { size: 28 }); quiet(next); r.character.replaceWith(next); r.character = next; }
     if (!r) {
       const kind = pieceOf(agent), character = create(kind, { size: 28 });
       quiet(character);
-      const name = h("span", { class: "agent-name" }), role = h("span", { class: "agent-role", hidden: true }), state = h("span", { class: "agent-state" }), step = h("span", { class: "agent-step" });
+      const name = h("span", { class: "agent-name" }), role = h("span", { class: "agent-role", hidden: true }), state = h("span", { class: "agent-state" }), place = h("span", { class: "agent-machine" }), step = h("span", { class: "agent-step" });
       const button = h("button", { type: "button", class: "agent", data: { agent: agent.id }, on: { click: () => { S.agent = S.agent === agent.id ? null : agent.id; render(); } } }, character, h("span", { class: "agent-text" }, h("span", { class: "agent-who" }, name, role), state, step));
-      nodes.agents.set(agent.id, (r = { el: h("li", {}, button), button, character, kind, name, role, state, step, drawn: null }));
+      nodes.agents.set(agent.id, (r = { el: h("li", {}, button), button, character, kind, name, role, state, place, step, drawn: null }));
     }
-    const state = agentState(agent.state), now = standing(agent), key = now.sign + now.text;
+    const state = agentState(agent.state), now = standing(agent), on = S.cards.get(agent.card), machine = on && machineOf(on), key = now.sign + now.text;
     r.character.dataset.state = state;
     r.button.classList.toggle("alert", now.alert);
-    r.name.textContent = agent.name;
+    const title = conversationOf(agent), name = title ?? agent.name;
+    r.button.classList.toggle("conversation", title !== null);
+    r.name.textContent = r.name.title = name;
     r.role.textContent = agent.role || ""; r.role.hidden = !agent.role;
-    if (r.drawn !== key) { r.drawn = key; r.state.replaceChildren(icon(now.sign), h("span", { text: now.text })); }
-    const card = S.cards.get(agent.card), step = card && card.source === "t3" ? card.title : agent.step || ""; // several conversations share a name: the title tells them apart
+    r.place.textContent = r.place.title = machine || "";
+    if (!machine) r.place.remove(); else if (!r.place.parentNode) r.state.after(r.place);
+    if (r.drawn !== key) { r.drawn = key; redraw(r.state, icon(now.sign), h("span", { text: now.text })); }
+    const step = title === null ? (agent.fixed && on?.source === "t3" ? on.title : agent.step || "") : [agent.name, agent.modelName].filter(Boolean).join(" · ");
     r.step.textContent = step;
     r.button.setAttribute("aria-pressed", String(S.agent === agent.id));
-    r.button.setAttribute("aria-label", t("agentFilter", { name: agent.role ? agent.name + ", " + agent.role : agent.name, state: now.text }) + (step ? " " + step : ""));
+    r.button.setAttribute("aria-label", t(title === null ? "agentFilter" : "conversationFilter", { name: [name, agent.role, machine].filter(Boolean).join(", "), state: now.text }) + (step ? " " + step : ""));
     return r.el;
   });
   reconcile(byId("agent-list"), els);
@@ -295,11 +308,11 @@ function renderSpaces() {
   const el = byId("spaces");
   el.hidden = !many();
   if (el.hidden) return;
-  const needs = (id) => [...S.cards.values()].filter((card) => card.column === "you" && (id === null || card.space === id)).length;
+  const needs = (id) => [...S.cards.values()].filter((card) => card.column === "you" && counts(card) && (id === null || card.space === id)).length;
   const list = [{ id: null, name: t("everything") }, ...S.spaces.map(({ id }) => ({ id, name: spaceName(id) }))].map((x) => ({ ...x, n: needs(x.id), on: S.space === x.id }));
   once("spaces", JSON.stringify(list), () => {
     const had = el.contains(document.activeElement) ? document.activeElement.dataset.space : null;
-    el.replaceChildren(...list.map(({ id, name, n, on }) => h("button", {
+    redraw(el, ...list.map(({ id, name, n, on }) => h("button", {
       type: "button", class: "space-pick", data: { space: id ?? "all" }, "aria-pressed": String(on), "aria-label": n ? t("spaceNeeds", { name, n }) : name, on: { click: () => act.space(id) },
     }, h("span", { class: "space-name", text: name }), n > 0 && h("span", { class: "space-needs" }, icon("you"), String(n)))));
     if (had) el.querySelector(`[data-space="${had}"]`)?.focus();
@@ -319,13 +332,13 @@ function renderTop() {
   once("t3", S.t3.state, () => {
     const el = byId("t3-open"), state = t(T3_NAME[S.t3.state] || "t3Off");
     el.dataset.state = S.t3.state;
-    el.replaceChildren(icon(T3_ICON[S.t3.state] || "plug"), h("span", { class: "t3-word", text: t("t3Title") }), h("span", { class: "t3-state", text: state }));
+    redraw(el, icon(T3_ICON[S.t3.state] || "plug"), h("span", { class: "t3-word", text: t("t3Title") }), h("span", { class: "t3-state", text: state }));
     el.setAttribute("aria-label", t("t3Title") + ": " + state);
   });
 }
 export const setStale = (on) => { S.stale = on; renderBar(); };
 function renderBar() {
-  const bar = byId("bar"), off = ["not_found", "found"].includes(S.t3.state), button = (key, fn, strong) => h("button", { type: "button", class: "button" + (strong ? " strong" : ""), text: t(key), on: { click: fn } });
+  const bar = byId("bar"), off = ["not_found", "found"].includes(S.t3.state), button = (key, fn, strong) => h("button", { type: "button", class: "button" + (strong ? " strong" : ""), data: { part: key }, text: t(key), on: { click: fn } });
   let kind = null;
   const shown = [...S.cards.values()].some(here), lost = S.spaces.find((x) => x.broken && here({ space: x.id }));
   if (S.stale) kind = "stale";
@@ -346,14 +359,14 @@ function renderBar() {
       "demo-other": () => [h("p", { text: t("demoTextOther") }), button("demoOff", () => act.demo(false))],
       empty: () => [h("p", {}, h("strong", { text: t("emptyTitle") }), " ", h("span", { text: t("emptyText") })), button("connectT3", act.t3, true), current() && button("demoOn", () => act.demo(true))].filter(Boolean),
     }[kind];
-    bar.replaceChildren(...(parts ? parts() : []));
+    redraw(bar, ...(parts ? parts() : []));
   });
 }
 function renderFilter() {
   const known = S.agent && S.agents.get(S.agent), agent = known && here(known) ? known : null, el = byId("filter"), area = areaPicked().found;
   if (S.agent && !agent) S.agent = null;
   el.hidden = !agent && !area;
-  once("filter", agent || area ? JSON.stringify([agent && agent.id + agent.name, area, area && author(area.stateBy, area.space)]) : "", () => el.replaceChildren(...(agent || area ? [area && areaSaid(area), agent && h("span", { text: t("agentFiltered", { name: agent.name }) }), h("button", { type: "button", class: "button", text: t("showAll"), on: { click: () => { S.agent = S.area = null; render(); byId("board").focus(); } } })].filter(Boolean) : [])));
+  once("filter", agent || area ? JSON.stringify([agent && agent.id + calledAs(agent), area, area && author(area.stateBy, area.space)]) : "", () => redraw(el, ...(agent || area ? [area && areaSaid(area), agent && h("span", { text: t(conversationOf(agent) === null ? "agentFiltered" : "conversationFiltered", { name: calledAs(agent) }) }), h("button", { type: "button", class: "button", text: t("showAll"), on: { click: () => { S.agent = S.area = null; render(); byId("board").focus(); } } })].filter(Boolean) : [])));
 }
 
 // ---------- all of it ----------

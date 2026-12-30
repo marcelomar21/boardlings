@@ -2,9 +2,11 @@
 //! T3 Code conversation. It is on the board from then on, also with nothing to do, and stays the same when the conversation starts again.
 //! Nothing of this is written on the cards nor next to the agents: `dress` puts it on whatever leaves the server. So a new name holds
 //! at once, and an earlier version, which knows none of it, finds what it always wrote.
+use crate::access::machine_in;
 use crate::areas::only;
 use crate::spaces::slug_or;
 use crate::store::{cards, event, fail, squeeze, Agent, Card, Fail, Res, State, Store, Worker, KEY_AGENT};
+use crate::t3::card_id;
 use crate::util::{self, clip};
 use rusqlite::{params, Connection, Transaction};
 use serde::Serialize;
@@ -130,7 +132,8 @@ pub fn stays(t: &Transaction, id: &str, seen: &str) -> Res<Option<Agent>> {
 }
 /// Is this the conversation the person wrote down, by its id or by its title?
 fn matches(link: &str, c: &Card) -> bool {
-    let id = |s: &str| c.id == s || c.id.strip_prefix("t3-") == Some(s);
+    let machine = c.t3_project.as_deref().map_or("", machine_in);
+    let id = |s: &str| c.id == s || c.id == card_id(machine, &format!("t3-{s}"));
     id(link) || id(&util::sha(link)[..32]) || (!c.untitled && util::plain(&c.title) == util::plain(link))
 }
 /// Finds the conversation each one is in. Of many with the same title it is the newest that is going on, or else the newest: that is what
@@ -139,7 +142,7 @@ pub fn follow(t: &Transaction, cards: &[Card]) -> Res<bool> {
     let (mut taken, mut moved) = (HashSet::new(), false);
     for m in all(t)? {
         let Some(link) = &m.conversation else { continue };
-        let found = cards.iter().filter(|c| !taken.contains(&c.id) && matches(link, c)).max_by_key(|c| (c.agent.is_some(), util::seconds_of(&c.created_at), &c.id));
+        let found = cards.iter().filter(|c| !taken.contains(&c.id) && matches(link, c)).max_by_key(|c| (c.agent.is_some() && c.lost_since.is_none(), util::seconds_of(&c.created_at), &c.id));
         let at = found.map(|c| c.id.clone()).or(m.at.clone()).filter(|a| !taken.contains(a));
         taken.extend(at.clone());
         if at != m.at {
