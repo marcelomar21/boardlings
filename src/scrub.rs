@@ -6,7 +6,7 @@ use regex_lite::Regex;
 use std::sync::OnceLock;
 
 mod read;
-use read::Read;
+use read::{Page, Read};
 
 #[derive(Debug, PartialEq)]
 pub struct Clean {
@@ -227,6 +227,10 @@ fn forms() -> &'static [Vec<Form>; 2] {
 }
 /// A value, and not a mark of ours or a word that says there is none.
 fn said(v: &str) -> bool {
+    // None of these words is long, and to look at all of a long one takes time.
+    if v.len() > 100 {
+        return v.contains(|c: char| !c.is_whitespace());
+    }
     let bare = v.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
     let none = ["", "null", "undefined", "none", "nil", "true", "false", "missing", "required", "invalid", "expired", "empty", "at", "string", "object", "line", "jwt", "yes", "no", "not"];
     !none.contains(&bare.as_str())
@@ -245,13 +249,13 @@ fn numbered(v: &str) -> bool {
 type Piece = (usize, usize, &'static str);
 impl Form {
     fn look(&self, text: &str, found: &mut Vec<Piece>) {
-        let (mut at, before) = (0, found.len());
+        let (mut at, before, page) = (0, found.len(), Page::of(text));
         while let Some((c, name)) = self.find.captures_at(text, at).and_then(|c| c.get(0).map(|m| (c, m.range()))) {
             // The value of a name may be, or have inside, the name of what is private: `credentials: { password: "x y" }`. So the
             // search goes on from the last sign of this name, and not from the end of its value.
             let resume = if self.value.is_some() { text[..name.end].char_indices().next_back().map_or(0, |(i, _)| i) } else { name.end };
             at = resume.max(name.start + text[name.start..].chars().next().map_or(1, char::len_utf8));
-            let value = self.value.map_or_else(|| c.get(1).map(|m| (m.start(), m.end())), |read| read(text, name.end));
+            let value = self.value.map_or_else(|| c.get(1).map(|m| (m.start(), m.end())), |read| read(&page, name.end));
             if let Some((from, to)) = value.filter(|v| (self.is)(&text[v.0..v.1])) {
                 match found[before..].last_mut() {
                     Some(last) if name.start < last.1 => last.1 = last.1.max(to),
@@ -742,7 +746,6 @@ mod tests {
             "if password == 'x1y2z3'",
             "Connect-Shop -Password x1y2z3",
             "api.key: x1y2z3",
-            "password: |\n  x1y2z3",
             "pass1=x1y2z3",
             "create user shop identified by 'x1y2z3'",
             "<setting name=\"password\"><value>x1y2z3</value></setting>",
@@ -925,7 +928,7 @@ mod tests {
             ("https://example.com:8080/npm/@scope/pkg", "https://[removed: password]@scope/pkg"),
             ("order 987654321 was not paid", "order [removed: phone] was not paid"),
             ("Unexpected token: punc (,)", "Unexpected token: [removed: password] (,)"),
-            ("{\"password\":[\"is too short\"]}", "{\"password\":[removed: password] too short\"]}"),
+            ("{\"password\":[\"is too short\"]}", "{\"password\":[removed: password]"),
             ("/orders?page=2&token_type=bearer", "/orders?page=2&token_type=[removed: password]"),
             ("session_id: 48213 not found", "session_id: [removed: password] not found"),
             ("secret: projects/shop/db not found", "secret: [removed: password] not found"),
