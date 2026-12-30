@@ -48,7 +48,7 @@ function matches(card) {
   if (S.agent && !(card.agent && card.agent.id === S.agent)) return false;
   const words = plain(S.search).split(/\s+/).filter(Boolean);
   if (!words.length) return true;
-  const a = card.agent || {}, text = plain([card.title, card.note, card.project, a.name, a.model, a.step].join(" "));
+  const a = card.agent || {}, text = plain([card.title, card.note, card.project, a.name, a.model, a.modelName, a.step].join(" "));
   return words.every((word) => text.includes(word));
 }
 const time = (iso) => Date.parse(iso) || 0;
@@ -74,7 +74,7 @@ function fillCard(node, card) {
     many() && S.space === null && h("span", { class: "space", text: spaceName(card.space) }),
     card.project && h("span", { class: "project", text: card.project }),
     h("time", { datetime: card.doneAt || card.updatedAt, title: when(card.doneAt || card.updatedAt) }),
-    agent && h("span", { class: "who" }, h("span", { class: "who-name", text: agent.name }), agent.model && agent.model !== agent.name && h("span", { class: "who-model", text: agent.model })));
+    agent && h("span", { class: "who" }, h("span", { class: "who-name", text: agent.name }), " ", agent.modelName && agent.modelName !== agent.name && h("span", { class: "who-model", text: agent.modelName })));
   const open = h("button", { type: "button", class: "card-open", data: { part: "open" }, "aria-haspopup": "dialog", text: card.title, on: { click: () => act.open(card.id) } });
   const parts = [top, h("h3", {}, open)];
   if (reason && card.column !== "done") parts.push(h("p", { class: "reason", data: { reason: card.reason } }, icon(REASON_ICON[card.reason]), h("span", { text: reason })));
@@ -193,9 +193,12 @@ function standing(agent) {
   if (card && card.column === "you" && state !== "away") return { sign: REASON_ICON[card.reason] || "you", text: reasonName(card.reason) || columnName("you"), alert: true };
   return { sign: state, text: agentStateName(state), alert: false };
 }
+/** The conversation of an agent that came from T3 Code. Many share a name and a model, so its title is what tells them apart. */
+const conversationOf = (agent) => { const card = S.cards.get(agent.card); return card && card.source === "t3" ? card.title : null; };
+const calledAs = (agent) => conversationOf(agent) ?? String(agent.name);
 function renderAgents() {
   const rank = (agent) => { const s = standing(agent); return s.alert ? 0 : ORDER[s.sign]; };
-  const list = [...S.agents.values()].filter(here).sort((a, b) => rank(a) - rank(b) || String(a.name).localeCompare(b.name) || (a.id < b.id ? -1 : 1));
+  const list = [...S.agents.values()].filter(here).sort((a, b) => rank(a) - rank(b) || calledAs(a).localeCompare(calledAs(b)) || (a.id < b.id ? -1 : 1));
   const els = list.map((agent) => {
     let r = nodes.agents.get(agent.id);
     if (!r) {
@@ -208,12 +211,14 @@ function renderAgents() {
     const state = agentState(agent.state), now = standing(agent), key = now.sign + now.text;
     r.character.dataset.state = state;
     r.button.classList.toggle("alert", now.alert);
-    r.name.textContent = agent.name;
+    const title = conversationOf(agent), name = title ?? agent.name;
+    r.button.classList.toggle("conversation", title !== null);
+    r.name.textContent = r.name.title = name;
     if (r.drawn !== key) { r.drawn = key; r.state.replaceChildren(icon(now.sign), h("span", { text: now.text })); }
-    const card = S.cards.get(agent.card), step = card && card.source === "t3" ? card.title : agent.step || ""; // several conversations share a name: the title tells them apart
+    const step = title === null ? agent.step || "" : [agent.name, agent.modelName].filter(Boolean).join(" · ");
     r.step.textContent = step;
     r.button.setAttribute("aria-pressed", String(S.agent === agent.id));
-    r.button.setAttribute("aria-label", t("agentFilter", { name: agent.name, state: now.text }) + (step ? " " + step : ""));
+    r.button.setAttribute("aria-label", t(title === null ? "agentFilter" : "conversationFilter", { name, state: now.text }) + (step ? " " + step : ""));
     return r.el;
   });
   reconcile(byId("agent-list"), els);
@@ -293,7 +298,7 @@ function renderFilter() {
   const known = S.agent && S.agents.get(S.agent), agent = known && here(known) ? known : null, el = byId("filter");
   if (S.agent && !agent) S.agent = null;
   el.hidden = !agent;
-  once("filter", agent ? agent.id + agent.name : "", () => el.replaceChildren(...(agent ? [h("span", { text: t("agentFiltered", { name: agent.name }) }), h("button", { type: "button", class: "button", text: t("showAll"), on: { click: () => { S.agent = null; render(); byId("board").focus(); } } })] : [])));
+  once("filter", agent ? agent.id + calledAs(agent) : "", () => el.replaceChildren(...(agent ? [h("span", { text: t(conversationOf(agent) === null ? "agentFiltered" : "conversationFiltered", { name: calledAs(agent) }) }), h("button", { type: "button", class: "button", text: t("showAll"), on: { click: () => { S.agent = null; render(); byId("board").focus(); } } })] : [])));
 }
 
 // ---------- all of it ----------

@@ -42,7 +42,7 @@ Cards with `source: "t3"` are mirrors: `readOnly` is true and any write returns 
 
 ### Agent
 `{ id, name, kind, model, state: "working" | "waiting" | "idle" | "away", step, card: id | null, seenAt, said? }`.
-One per live conversation. `said` comes when the step is a sentence of the board and not of the agent: `{ code: "finished", title, example?: true }`, where `example` means a title of the example, or `{ code: "silent" }`. `kind` is the provider instance (for example `codex`), empty when T3 Code did not say it. The page picks the character from `id`.
+One per live conversation. `said` comes when the step is a sentence of the board and not of the agent: `{ code: "finished", title, example?: true }`, where `example` means a title of the example, or `{ code: "silent" }`. `name` is ready to show: `Claude`, `Codex`. `kind` is the provider instance as T3 Code says it, often with the nickname of an account (`codex`, `claudeAgent_corner_desk`), and empty when T3 Code did not say it: do not show it. `model` is the id of the model; the page shows `claude-opus-5-6` as `Opus 5.6`. The page picks the character from `id`.
 
 ### Event
 `{ seq, at, type, card?: Card, before?: { column }, agent?: Agent, t3?: T3, id? }`

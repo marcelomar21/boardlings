@@ -678,7 +678,7 @@ pub fn background(a: &Arc<App>) {
                     continue;
                 }
                 if let Err(e) = s.demo.beat(*n) {
-                    eprintln!("the example stopped for a moment: {}", e.1);
+                    crate::err!("the example stopped for a moment: {}", e.1);
                 }
                 *n += 1;
             }
@@ -689,7 +689,7 @@ pub fn background(a: &Arc<App>) {
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             if let Err(e) = app.spaces.sync() {
-                eprintln!("could not read the list of spaces: {}", e.1);
+                crate::err!("could not read the list of spaces: {}", e.1);
             }
         }
     });
@@ -707,7 +707,7 @@ pub fn background(a: &Arc<App>) {
                 done
             });
             if let Err(e) = done {
-                eprintln!("the sweep failed: {}", e.1);
+                crate::err!("the sweep failed: {}", e.1);
             }
         }
     });

@@ -39,7 +39,10 @@
 .agent-state .icon { width: 12px; height: 12px; }
 .agent.alert .agent-state { color: var(--accent); font-weight: 600; }
 .agent-step { font-size: 12.5px; line-height: 1.35; color: var(--muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.agent.conversation .agent-step { display: block; white-space: nowrap; text-overflow: ellipsis; }
 #board { min-width: 0; outline: none; }
+.filter > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.filter > .button { flex: none; }
 .filter { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-weight: 600; }
 
 .columns { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; align-items: stretch; }
@@ -86,8 +89,9 @@
 .reason .icon { margin-top: 1px; }
 .reason[data-reason="input"], .reason[data-reason="failed"] { color: var(--accent); }
 .step { font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
-.who { display: flex; flex-wrap: wrap; gap: 0 6px; min-width: 0; }
+.who { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .who-name { font-weight: 600; }
+.who-model::before { content: "· "; }
 .card-foot { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 3px; }
 .chip { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 4px; min-height: 26px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 8px; background: none; color: var(--ink); font-size: 12.5px; line-height: 1.2; text-decoration: none; white-space: nowrap; }
 .chip:hover { border-color: var(--edge); }
@@ -134,6 +138,7 @@
 .t3-status > .icon { width: 22px; height: 22px; margin-top: 1px; }
 .t3-status h3 { font-size: 17px; line-height: 1.35; }
 .t3-status .hint { margin-top: 4px; overflow-wrap: anywhere; }
+.t3-status .told { color: var(--ink); font-size: 14px; }
 #t3-now[data-state="lost"] .t3-status > .icon, #t3-now[data-state="expired"] .t3-status > .icon { color: var(--accent); }
 .places { display: grid; gap: 8px; }
 .places h3 { font-size: 15px; }

@@ -1,6 +1,27 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use sha2::{Digest, Sha256};
+use std::io::Write;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+
+/// `println!`, for a reader that may leave early: `boardlings status | head -1`. The work goes on, only the text is lost.
+#[macro_export]
+macro_rules! out {
+    ($($t:tt)*) => { $crate::util::print(&format!($($t)*)) };
+}
+/// `eprintln!`, in the same way.
+#[macro_export]
+macro_rules! err {
+    ($($t:tt)*) => { $crate::util::complain(&format!($($t)*)) };
+}
+pub fn print(line: &str) {
+    match writeln!(std::io::stdout(), "{line}") {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => panic!("could not write the answer: {e}"),
+        _ => {}
+    }
+}
+pub fn complain(line: &str) {
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
 
 /// Locks without giving up when another thread panicked while holding the lock.
 pub fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {

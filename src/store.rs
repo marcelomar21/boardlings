@@ -17,13 +17,13 @@ pub fn fail<T>(status: u16, code: &'static str, message: &str) -> Res<T> {
 }
 impl From<rusqlite::Error> for Fail {
     fn from(e: rusqlite::Error) -> Self {
-        eprintln!("database error: {e}");
+        crate::err!("database error: {e}");
         Fail(503, "storage", "The board could not reach its database. Try again.".into())
     }
 }
 impl From<serde_json::Error> for Fail {
     fn from(_: serde_json::Error) -> Self {
-        eprintln!("a stored record is malformed");
+        crate::err!("a stored record is malformed");
         Fail(503, "storage", "A stored record is malformed.".into())
     }
 }

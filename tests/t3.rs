@@ -126,6 +126,30 @@ fn missing_and_strange_fields_do_no_harm() {
     assert_eq!((named[0].title.as_str(), of(&named[0]), of(&cards[0])), ("Untitled", Value::Null, json!(true)));
 }
 
+#[test]
+fn the_name_of_an_agent_never_has_the_nickname_of_the_account() {
+    for (instance, name) in [
+        ("claudeAgent", "Claude"),
+        ("claudeAgent_corner_desk", "Claude"),
+        ("claude-corner-desk", "Claude"),
+        ("codex", "Codex"),
+        ("codex_corner_desk", "Codex"),
+        ("cursor_corner_desk", "Cursor"),
+        ("opencode_corner_desk", "OpenCode"),
+        ("openCode_corner_desk", "OpenCode"),
+        ("workshop_corner_desk", "Workshop"),
+        ("someNewAgent_corner_desk", "Some New"),
+        ("Agent", "Agent"),
+        ("_corner_desk", "Agent"),
+        ("aVeryLongKindOfAgentThatNobodyKnowsYet_corner_desk", "A Very Long Kind Of Age…"),
+    ] {
+        let cards = t3::to_cards(&[json!({ "threadId": "a", "status": "running", "providerInstanceId": instance, "model": "claude-opus-5-6" })], &HashMap::new(), util::now_s());
+        let agent = cards[0].agent.as_ref().unwrap();
+        // What was there before stays as it came: other programs may read it.
+        assert_eq!((agent.name.as_str(), agent.kind.as_str(), agent.model.as_deref()), (name, instance, Some("claude-opus-5-6")));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_token_stays_in_its_file() {
     let f = t3_code().await;
@@ -161,12 +185,12 @@ async fn asks_for_read_only_and_gives_back_anything_more() {
         assert!(!token_file(&b).exists());
         let s = b.state().await;
         assert_eq!((s["t3"]["state"].as_str(), f.on.lock().unwrap().tokens.len()), (Some("found"), 0));
-        assert!(s["t3"]["message"].as_str().unwrap().contains("Read only") && s["t3"]["code"] == "not_read_only");
+        assert!(s["t3"]["message"].as_str().unwrap().contains("Right before you approve") && s["t3"]["code"] == "not_read_only");
     }
     assert_eq!(f.on.lock().unwrap().revoked.len(), 4);
     f.set(|f| f.refuse_revoke = true);
     let b = waiting(&f).await;
-    assert!(b.get(&f.approve(&sign_in(&b).await)).await.body.contains("Revoke it in T3 Code"));
+    assert!(b.get(&f.approve(&sign_in(&b).await)).await.body.contains("revoke it in T3 Code"));
     assert_eq!(b.state().await["t3"]["code"], "not_read_only_left");
     let reg = f.on.lock().unwrap().registered[0].clone();
     assert_eq!((reg["scope"].as_str(), reg["token_endpoint_auth_method"].as_str()), (Some(t3::SCOPE), Some("none")));

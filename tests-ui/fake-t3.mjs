@@ -12,8 +12,30 @@ export function thread(id, title, status, more = {}) {
     createdAt: new Date(Date.now() - 36e5).toISOString(), updatedAt: now, ...more,
   };
 }
+/** As many conversations as a busy T3 Code has: several accounts, each with its nickname in the id, long titles and several projects. */
+export const NICKNAMES = ["corner_desk", "night_shift_with_a_rather_long_nickname", "second_seat"];
+export const PROJECTS = [{ id: "p1", title: "corner-shop" }, { id: "p2", title: "print-room" }, { id: "p3", title: "the-very-long-name-of-a-project-that-never-seems-to-end-2026" }, { id: "p4", title: "Field guide" }, { id: "p5", title: "seed_catalogue_with_underscores_everywhere" }];
+export function busy(count = 100) {
+  const who = [["claudeAgent", "claude-opus-5-6"], ["claudeAgent", "claude-sonnet-5-6"], ["codex", "gpt-5.1-codex-max"], ["opencode", "a-provider/some-model-with-a-long-name-and-no-readable-form-2026-12"], ["someNewAgent", "model-x"], ["cursor", "claude-opus-5-6"], ["claudeAgent", "claude-opus-5-6"]];
+  const what = [
+    "Make the importer resume after a crash", "Rename the settings page?", "Speed up the product list when there are thousands of products and the network is slow, without changing how the filters look",
+    "Fix src/components/checkout/PaymentMethodSelectorWithInstallmentsAndGiftCards.test.tsx", "Nightly backup check", "Averylongtitlewithoutasinglespacethatcannotbreakanywhereunlessthepagebreaksitbyforce".repeat(2), "Tidy", "Écrire les notes de la version 2.4 — résumé, captures d'écran et remerciements",
+  ];
+  const state = [["running"], ["running", { waitingForInput: true }], ["waiting", { pendingBackgroundTasks: [{ taskId: "a" }] }], ["completed"], ["running"], ["failed"], ["completed"], ["running"], ["waiting"]];
+  return Array.from({ length: count }, (_, i) => {
+    const [kind, model] = who[i % who.length], [status, more] = state[i % state.length];
+    const pulls = i % 4 ? [] : ["open", "merged", "closed"].map((state, n) => ({ url: `https://example.com/corner-shop/pull/${1000 + i * 3 + n}`, state }));
+    return thread("busy-" + i, `${what[i % what.length]} (${i + 1})`, status, { providerInstanceId: i % 5 ? `${kind}_${NICKNAMES[i % NICKNAMES.length]}` : kind, model, projectId: PROJECTS[i % PROJECTS.length].id, pullRequests: pulls, ...more });
+  });
+}
+/** The person approves on the page of T3 Code. */
+export async function approve(b) {
+  let url;
+  for (let i = 0; i < 100 && !url; i++) url = await b.ask("POST", "/api/t3/connect").then((r) => r.url, () => new Promise((ok) => setTimeout(ok, 50)));
+  await fetch(/href="([^"]+)"/.exec(await fetch(url).then((r) => r.text()))[1].replace(/&amp;/g, "&"));
+}
 export async function fakeT3(threads = []) {
-  const t3 = { threads, up: true, tokens: new Set(), revoked: 0, calls: new Set() }, codes = new Map();
+  const t3 = { threads, projects: PROJECTS.slice(0, 2), scope: SCOPE, up: true, tokens: new Set(), revoked: 0, calls: new Set() }, codes = new Map();
   let session = 0;
   const server = createServer(async (req, res) => {
     let body = "";
@@ -42,7 +64,7 @@ export async function fakeT3(threads = []) {
         codes.delete(f.code);
         const token = "made-up." + randomBytes(8).toString("hex");
         t3.tokens.add(token);
-        return json(200, { access_token: token, token_type: "Bearer", expires_in: 2592000, scope: SCOPE });
+        return json(200, { access_token: token, token_type: "Bearer", expires_in: 2592000, scope: t3.scope });
       }
       case "/oauth/revoke": t3.tokens.delete(form().token); t3.revoked++; return json(200);
       case "/mcp": {
@@ -52,7 +74,7 @@ export async function fakeT3(threads = []) {
         if (m.id === undefined) return json(202);
         const tool = m.params?.name;
         t3.calls.add(tool);
-        const data = tool === "t3_thread_list" ? { threads: t3.threads, nextCursor: null, total: t3.threads.length } : { projects: [{ id: "p1", title: "corner-shop" }, { id: "p2", title: "print-room" }], nextCursor: null };
+        const data = tool === "t3_thread_list" ? { threads: t3.threads, nextCursor: null, total: t3.threads.length } : { projects: t3.projects, nextCursor: null };
         return reply({ content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data, isError: false });
       }
       default: return json(404, {});

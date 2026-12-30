@@ -86,7 +86,7 @@ function facts(card) {
   const rows = [], add = (key, value) => { if (value) rows.push(h("dt", { text: t(key) }), h("dd", {}, value)); };
   add("fieldSpace", many() && spaceName(card.space));
   if (card.readOnly) { add("fieldColumn", columnName(card.column)); add("fieldProject", card.project); }
-  if (card.agent) { add("agent", card.agent.name); add("model", card.agent.model); add("state", reasonName(card.reason) || agentStateName(card.agent.state)); add("step", stepOf(card)); }
+  if (card.agent) { add("agent", card.agent.name); add("model", card.agent.modelName); add("state", reasonName(card.reason) || agentStateName(card.agent.state)); add("step", stepOf(card)); }
   for (const pull of card.pulls || []) add("pull", externalLink(pull.url, {}, pullLabel(pull)));
   add("created", when(card.createdAt)); add("updated", when(card.updatedAt)); add("finished", card.doneAt && when(card.doneAt));
   return h("dl", { class: "facts" }, ...rows);
@@ -209,8 +209,10 @@ function connect() {
     try {
       const { url } = await act.t3Connect();
       if (!isLoopback(url)) { if (tab) tab.close(); return t("t3BadUrl"); }
+      if (tab) tab.location.replace(safeUrl(url));
+      await act.reload(); // the news that it waits for the approval may come after this answer, and the link only shows from there on
       approval = safeUrl(url);
-      if (tab) tab.location.replace(approval);
+      if (!tab) return t("t3Blocked");
     } catch (error) { if (tab) tab.close(); throw error; }
   });
 }
@@ -263,7 +265,7 @@ function drawT3() {
     h("div", { class: "t3-status", role: "status" }, icon(T3_ICON[state]), h("div", {},
       h("h3", { text: t(HEAD[state] + "Head") }), h("p", { class: "t3-text", text: t(HEAD[state] + "Text", { n: s.threads }) }),
       state !== "not_found" && s.origin && h("p", { class: "hint", text: [s.origin, s.since && state === "connected" && t("t3Since", { when: when(s.since) })].filter(Boolean).join(" · ") }),
-      s.message && h("p", { class: "hint", text: t3Notice(s) }))),
+      s.message && h("p", { class: "hint told", text: t3Notice(s) }))),
     h("p", { class: "problem", id: "t3-problem", role: "alert", text: view.problem || "" }),
     buttons.length && actions, state === "not_found" && lookAgain(),
     ["found", "connecting", "expired"].includes(state) && codeHelp(state === "connecting"),

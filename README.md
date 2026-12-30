@@ -34,9 +34,9 @@ It downloads one program, checks its SHA-256, installs it in your user folder an
 
 1. Open T3 Code.
 2. On the board, choose **Connect T3 Code**, and again in the panel that opens.
-3. T3 Code opens its approval page. Choose **Read only**.
+3. T3 Code opens its approval page. Right before you approve, check that **Read only** is still chosen: after you type a code, the choice can change.
 
-Your conversations replace the example in a few seconds. If T3 Code asks for a code, create one in T3 Code under **Settings, Sharing & access**.
+Your conversations replace the example in a few seconds. If T3 Code asks for a code, create one in T3 Code under **Settings, Sharing & access**. If the approval gives more than Read only, Boardlings refuses it and gives it back: connect again.
 
 To disconnect, choose **Disconnect** on the board or run `boardlings disconnect`. This deletes the access and the cards that came from T3 Code. You can also revoke it in T3 Code, in the same settings page.
 

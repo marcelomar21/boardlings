@@ -11,7 +11,7 @@ before(async () => { browser = await launch(); });
 after(() => browser.close());
 
 // Names, addresses and what an agent or a person wrote: the same in every language.
-const NAMES = ["Boardlings", "T3 Code", "Maple", "Comet", "Biscuit", "Orbit", "Juniper", "storefront", "corner-shop", "field-guide", "print-room", "Studio", "model-x", "workshop", "builder", "t3 auth pairing create --scope orchestration:read",
+const NAMES = ["Boardlings", "T3 Code", "Maple", "Comet", "Biscuit", "Orbit", "Juniper", "storefront", "corner-shop", "field-guide", "print-room", "Studio", "model-x", "Workshop", "builder", "t3 auth pairing create --scope orchestration:read",
   "Which color for the button?", "Qual a cor do botão?", "Rebuild the index", "Reading the logs", "nobody has this"];
 // Browsers do not agree on "5m ago" and "5 min. ago".
 const DATES = {

@@ -65,6 +65,58 @@ fn launch(c: &mut Command) -> Running {
     Running(c, port, lines)
 }
 
+/// Whoever reads left before the first line, as in `boardlings status | head -1`.
+fn unread() -> Stdio {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    writer.into()
+}
+#[test]
+fn a_reader_that_leaves_early_is_no_problem() {
+    let d = Temp::new();
+    assert!(run(&d.0, &["key", "new", "builder"]).0);
+    for (args, works) in [
+        (&["status"][..], true),
+        (&["--help"], true),
+        (&["--version"], true),
+        (&["key", "list"], true),
+        (&["key", "new", "painter"], true),
+        (&["key", "revoke", "painter"], true),
+        (&["space", "new", "Studio"], true),
+        (&["space", "list"], true),
+        (&["space", "rename", "studio", "Workshop"], true),
+        (&["disconnect"], true),
+        (&["dance"], false),
+    ] {
+        let o = program(exe(), &d.0, args).stdout(unread()).output().unwrap();
+        let said = String::from_utf8(o.stderr).unwrap();
+        assert!(o.status.success() == works && !said.contains("panicked") && !said.contains("pipe"), "{args:?}: {said}");
+        // The work was done all the same, and with nobody to hear an error either.
+        let s = program(exe(), &d.0, args).stdout(unread()).stderr(unread()).status().unwrap();
+        assert!(s.code().is_some_and(|c| c < 2), "{args:?}: {s}");
+    }
+    assert!(run(&d.0, &["space", "list"]).1.contains("Workshop"));
+}
+#[tokio::test]
+async fn a_board_nobody_reads_keeps_running() {
+    let d = Temp::new();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut c = program(exe(), &d.0, &["--no-open", "--port", &port.to_string()]).stdout(unread()).stderr(unread()).spawn().unwrap();
+    let mut answered = false;
+    for _ in 0..100 {
+        answered = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok();
+        if answered {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    // Everything it prints when it starts was printed by now.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let gone = c.try_wait().unwrap();
+    let _ = (c.kill(), c.wait());
+    assert!(answered && gone.is_none(), "{gone:?}");
+}
+
 #[test]
 fn says_who_it_is_and_refuses_nonsense() {
     let d = Temp::new();
