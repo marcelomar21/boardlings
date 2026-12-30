@@ -178,6 +178,26 @@ test("what a search found stays when a space does not answer", async (t) => {
   await p.has("#archive-found", "Main · 2 cards found in the archive");
 });
 
+test("a late failure of an older search does not take what the same search found since", async (t) => {
+  const { b, p } = await scene(t, { still: true }, []);
+  const { id } = await b.ask("POST", "/api/cards?space=main", { title: "Lamp oil", column: "done" });
+  await b.ask("POST", `/api/cards/${id}/archive?space=main`);
+  await open(b, p);
+
+  // The first search for the lamp hangs; everything after it answers.
+  await p.run(() => {
+    const answers = window.fetch;
+    window.fetch = (url, more) => !window.late && /archive.*search=lamp/.test(String(url)) ? new Promise((_, fail) => { window.late = fail; }) : answers(url, more);
+  });
+  await p.type("#search", "lamp");
+  await p.until("the first search to hang", () => !!window.late);
+  await p.type("#search", "chair");
+  await p.type("#search", "lamp");
+  await p.has("#archive-found", "1 card found in the archive");
+  await p.run(async () => { window.late(new TypeError("Failed to fetch")); await new Promise((done) => setTimeout(done, 100)); });
+  assert.deepEqual(await titles(p, "#archive-found:not([hidden]) .filter > span"), ["1 card found in the archive"]);
+});
+
 test("a conversation that stops is not finished, whatever the space asks of its cards", async (t) => {
   const { b, p, change } = await scene(t, {}, [thread("a", "Rewire the lamp", "running")]);
   await b.ask("PATCH", "/api/rules", { owner: "Ana", personTag: "needs-ana", asks: ["deliver", "check"], proof: true });
