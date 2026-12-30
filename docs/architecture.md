@@ -58,9 +58,17 @@ With `--sign-in` this is the order of whoever is looking. A card that waits for 
 
 Inside each one the oldest card goes first. No card is hidden by this. Today is the day where the browser is. The page looks at it every half a minute and when the person comes back to it, so the order also changes at midnight.
 
-A card does not move while the person is on it: under a finger, open in the panel, or with the keyboard on it and in sight. What was above it stays above, what is new goes below, and the page scrolls as much as it takes for the card to stay under the eyes. When the person leaves it, or does nothing for two minutes, everything goes to its place. A change that the person makes on the page moves the card at once.
+A card of **Needs you**, **Working** or **Waiting** does not move while the person is on it: under a finger, open in the panel, or with the keyboard on it and in sight. What was above it stays above, what is new goes below, and the page scrolls as much as it takes for the card to stay under the eyes. When the person leaves it, or does nothing for two minutes, everything goes to its place. A change that the person makes on the page moves the card at once.
 
 From the press of a finger or of the mouse button on a card to its release, no card changes place, in any column: a browser loses the click when what was pressed moves meanwhile. What the cards say goes on being new. The events that would add, move or take away a card wait in line, and are played when the click arrives, before it is dealt with. The wait also ends when the press is cancelled, the window loses the focus, the mouse comes back without its button down, or nothing is heard of the press for five seconds.
+
+### Who works is in sight
+
+Whoever opens the board sees the agents at work without scrolling. In **Working**, the cards whose agent works go first, then those with an agent in another state, then those with nobody. In **Waiting**, those with an agent go first. Inside each one the oldest goes first, so a step, a comment or another title never changes a place. An agent on a machine out of reach does not count as working.
+
+The list of agents starts with who needs the person, then who works, who waits, and the rest. Who works is drawn larger, at 64 px. Where the list is a row, on a phone or a narrow window, the first who works stays at the edge of it however many come before, until the row is scrolled to its place. An agent keeps the place that its name gave it when it entered the list, whatever the title becomes.
+
+T3 Code takes a conversation out of **Working** as soon as its run ends or waits, and it may be running again seconds later. So the page waits 6 seconds before it shows that somebody left (`LINGER`, in `app.js`). Meanwhile the card and the agent say what is new, with the piece in its new pose, but keep their place and size. This is only what the page shows: what the person does to the card, and the way back from it, start from where the server has it. If the agent goes on before that, nothing has moved. The time counts from when it stopped, whatever else arrives. Nothing waits when the card needs the person, is done, loses contact or is changed by the person on this page, nor when the agent starts another card.
 
 ## Cards for agents
 
