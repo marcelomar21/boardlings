@@ -334,6 +334,7 @@ mod tests {
             ("GET", "/api/people"),
             ("POST", "/api/people"),
             ("DELETE", "/api/people/ana@example.com"),
+            ("DELETE", "/api/people/ana@example.com/account"),
             ("GET", "/api/t3/projects"),
             ("POST", "/api/t3/find"),
             ("GET", "/api/cards/a/something-new"),

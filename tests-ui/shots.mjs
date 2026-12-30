@@ -35,7 +35,7 @@ const shared = await board({ demo: false });
 shared.command(["space", "rename", "main", "Home"]);
 shared.command(["space", "new", "Studio"]);
 for (const [space, title, column] of [["main", "Pick a color for the hallway", "you"], ["main", "Buy soil for the balcony", "next"], ["studio", "Approve the autumn poster", "you"], ["studio", "Choose the paper", "you"], ["studio", "Write the release notes", "next"]]) await shared.ask("POST", "/api/cards?space=" + space, { title, column });
-const accounts = await fakeProvider(["ana@example.com", "bo@example.com", "dee@example.com"]);
+const accounts = await fakeProvider(["ana@example.com", "bo@example.com", "dee@example.com", "eve@example.com"]);
 const fill = async (b) => {
   b.command(["space", "rename", "main", "Home"]);
   b.command(["space", "new", "Studio"]);
@@ -43,11 +43,20 @@ const fill = async (b) => {
   b.command(["people", "owner", "ana@example.com"]);
   b.command(["people", "add", "bo@example.com", "--space", "studio"]);
   b.command(["people", "add", "cy@example.com", "--space", "studio,garden", "--with-t3"]);
+  b.command(["people", "add", "eve@example.com", "--space", "garden"]);
   for (const [space, title, column] of [["main", "Pick a color for the hallway", "you"], ["main", "Buy soil for the balcony", "next"], ["studio", "Approve the autumn poster", "you"], ["studio", "Choose the paper", "you"], ["studio", "Write the release notes", "next"], ["garden", "Draw the beds by season", "you"]]) await b.ask("POST", "/api/cards?space=" + space, { title, column });
 };
 const [signed, spare] = await Promise.all([signedBoard(accounts, { fill }), signedBoard(accounts, { spareKey: true })]);
 const as = (email) => (p) => enterAs(p, email), bottom = (p) => p.run(() => scrollTo(0, document.body.scrollHeight)), people = async (p) => { await p.click("#people"); await p.until("the list", () => document.querySelector(".person")); };
 const pick = (name) => async (p) => { await p.click(".space-pick", name); await cards(p); };
+// She came in once, and has another account with the same address now.
+if ("signin-unlink-panel signin-other-account signin-people-panel".includes(only)) {
+  const p = await browser.page({ anyCertificate: true });
+  await p.go(signed.url);
+  await enterAs(p, "eve@example.com");
+  await p.close();
+  accounts.renewed.add("eve@example.com");
+}
 const wrong = [];
 async function shoot(name, b, how, steps = []) {
   if (!name.includes(only)) return;
@@ -61,7 +70,7 @@ async function shoot(name, b, how, steps = []) {
   if (panelOpen !== /panel|address|not-found|expired|-card-|portuguese/.test(name)) throw new Error(`${name}: the panel is ${panelOpen ? "open" : "closed"}`);
   await p.shot(join(out, name + ".png"));
   // The refusal of an account comes with a 403, and the console says so.
-  wrong.push(...p.problems.filter((x) => !(name.includes("not-listed") && x.includes("status of 403"))).map((x) => name + ": " + x));
+  wrong.push(...p.problems.filter((x) => !(/not-listed|other-account/.test(name) && x.includes("status of 403"))).map((x) => name + ": " + x));
   await p.close();
 }
 const tab = (view) => (p) => p.run((v) => document.querySelector(`.tab[data-view="${v}"]`).click(), view), panel = (p) => p.click("#t3-open"), cards = (p) => p.until("cards", () => document.querySelector(".card"));
@@ -93,7 +102,9 @@ try {
     await shoot(`signin-owner-${look}`, signed, door, [as("ana@example.com"), cards, bottom]);
     await shoot(`signin-not-listed-${look}`, signed, door, [(p) => p.click("#account-go"), (p) => p.click("a", "dee@"), (p) => p.until("the refusal", () => document.querySelector(".after"))]);
     await shoot(`signin-change-panel-${look}`, signed, door, [as("ana@example.com"), people, (p) => p.click(".person:nth-child(3) .button"), (p) => p.run(() => document.querySelector("#person-email").closest("form").scrollIntoView())]);
-    await shoot(`signin-remove-panel-${look}`, signed, door, [as("ana@example.com"), people, (p) => p.click(".person:nth-child(2) .button.danger")]);
+    await shoot(`signin-remove-panel-${look}`, signed, door, [as("ana@example.com"), people, (p) => p.click(".person:nth-child(2) .button.danger", "Tirar")]);
+    await shoot(`signin-unlink-panel-${look}`, signed, door, [as("ana@example.com"), people, (p) => p.click(".person:nth-child(4) .button.danger", "Desvincular")]);
+    await shoot(`signin-other-account-${look}`, signed, door, [(p) => p.click("#account-go"), (p) => p.click("a", "eve@"), (p) => p.until("the refusal", () => document.querySelector(".after"))]);
     await shoot(`machines-working-${look}`, group, page, [cards, tab("working")]);
     await shoot(`machines-card-${look}`, group, page, [(p) => p.click(".card-open", "Which units")]);
     await shoot(`machines-lost-card-${look}`, group, { ...page, language: "pt-BR" }, [(p) => p.click(".card-open", "Pick the paper")]);
