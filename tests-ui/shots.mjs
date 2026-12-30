@@ -60,7 +60,8 @@ async function shoot(name, b, how, steps = []) {
   const panelOpen = await p.run(() => !!document.getElementById("drawer")?.open);
   if (panelOpen !== /panel|address|not-found|expired|-card-|portuguese/.test(name)) throw new Error(`${name}: the panel is ${panelOpen ? "open" : "closed"}`);
   await p.shot(join(out, name + ".png"));
-  wrong.push(...p.problems.map((x) => name + ": " + x));
+  // The refusal of an account comes with a 403, and the console says so.
+  wrong.push(...p.problems.filter((x) => !(name.includes("not-listed") && x.includes("status of 403"))).map((x) => name + ": " + x));
   await p.close();
 }
 const tab = (view) => (p) => p.run((v) => document.querySelector(`.tab[data-view="${v}"]`).click(), view), panel = (p) => p.click("#t3-open"), cards = (p) => p.until("cards", () => document.querySelector(".card"));
