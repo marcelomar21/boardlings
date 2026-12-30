@@ -124,7 +124,9 @@ async fn a_token_that_is_not_good_lets_nobody_in() {
     for (what, lie, code) in all {
         p.set(|o| {
             (o.keys, o.signs) = (vec![rsa_key(0)], ("RS256", 0));
-            (o.head, o.claims, o.token) = (Box::new(|_| {}), Box::new(|_| {}), Box::new(|t| t));
+            o.head = Box::new(|_| {});
+            o.claims = Box::new(|_| {});
+            o.token = Box::new(|t| t);
             lie(o);
         });
         // A new board has not read the keys yet. It is the same list of people.
@@ -132,7 +134,10 @@ async fn a_token_that_is_not_good_lets_nobody_in() {
         refused(&b.come_in(&p, ANA).await, 403, code, what);
     }
     // The same way, without a lie.
-    p.set(|o| (o.keys, o.token) = (vec![rsa_key(0)], Box::new(|t| t)));
+    p.set(|o| {
+        o.keys = vec![rsa_key(0)];
+        o.token = Box::new(|t| t);
+    });
     assert_eq!(b.come_in(&p, ANA).await.status, 200);
 }
 
