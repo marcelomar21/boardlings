@@ -264,6 +264,8 @@ pub struct Fake {
     pub threads: Vec<Value>,
     /// How long it takes to answer about its own machine.
     pub slow: Duration,
+    /// How long it takes to say where its doors are.
+    pub slow_doors: Duration,
     /// The questions that found it slow.
     pub waiting: usize,
     pub scope: String,
@@ -351,6 +353,10 @@ pub fn made_up(port: u16, origin: String) -> (T3Code, Router) {
             }),
         )
         .layer(axum::middleware::from_fn_with_state(f.clone(), |State(f): F, r: axum::extract::Request, next: axum::middleware::Next| async move {
+            let wait = f.on.lock().unwrap().slow_doors;
+            if r.uri().path().starts_with("/.well-known/") {
+                tokio::time::sleep(wait).await;
+            }
             let (down, hang_up, to) = {
                 let mut f = f.on.lock().unwrap();
                 f.asked += 1;

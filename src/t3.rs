@@ -561,8 +561,16 @@ impl T3 {
         Ok(self.status(None))
     }
     async fn look(&self, asked: Option<Origin>, thorough: bool) -> Option<Doors> {
+        loop {
+            if let Some(found) = self.look_once(asked.as_ref(), thorough).await {
+                return found;
+            }
+        }
+    }
+    /// `None`: the address changed on the way, so what was found is about the old one.
+    async fn look_once(&self, asked: Option<&Origin>, thorough: bool) -> Option<Option<Doors>> {
         let known = lock(&self.inner).origin.clone();
-        let mut found = match asked.as_ref().or(known.as_ref()) {
+        let mut found = match asked.or(known.as_ref()) {
             Some(o) => discover(o, self.config.owner).await,
             None => Err(Silence::Down),
         };
@@ -579,6 +587,10 @@ impl T3 {
         let doors = found.ok();
         let mut i = lock(&self.inner);
         if i.saved.is_none() {
+            // The person gave another address meanwhile, and that is the one that counts.
+            if asked.is_none() && i.origin != known {
+                return None;
+            }
             let waiting = i.status.state == Link::Connecting && !i.pending.is_empty();
             // What the person still has to revoke stays on the screen until they look again or connect.
             let left = i.status.code.filter(|n| !thorough && n.left_access());
@@ -600,7 +612,7 @@ impl T3 {
                 }
             }
         }
-        doors
+        Some(doors)
     }
     /// Looks for a T3 Code nobody pointed at. Any program can take the usual port, so the word of the `t3` program comes first.
     /// Starting that program is slow: the regular looks only do it once somebody answers at the usual port.
