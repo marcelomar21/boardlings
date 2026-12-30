@@ -34,6 +34,7 @@ function apply(board) {
   S.me = board.me || null;
   S.signIn = !!board.signIn;
   S.rules = board.rules || {};
+  S.left = board.leftOut || {};
   S.stored++;
   const wanted = S.loaded ? S.space : memory.get("space"), there = S.spaces.some((x) => x.id === wanted);
   if (S.loaded && wanted !== null && !there) toast(t(guest() ? "spaceClosed" : "spaceGone"));
@@ -129,6 +130,11 @@ function receive(event) {
   else {
     if (event.agent) S.agents.set(event.agent.id, event.agent);
     if (event.t3) S.t3 = event.t3;
+    if (event.leftOut) {
+      const known = (S.left[event.space] || []).map((x) => x.door), more = event.leftOut.find((x) => !known.includes(x.door));
+      S.left[event.space] = event.leftOut;
+      if (more && here(event)) say(t("sayLeft", { name: more.door }));
+    }
     if (event.card) place(event.card, event.type); else render();
     if (event.comment && event.card && here(event.card) && event.comment.who.kind !== "you") say(t("sayComment", { name: event.comment.who.name, title: event.card.title }));
   }
@@ -226,6 +232,16 @@ const actions = {
   async all(space) { const { archived } = await source.ask("POST", inTheSpace("/api/archive", space)); await load(); toast(t("archivedMany", { n: archived })); },
   async drop(card) { await source.ask("DELETE", path(card)); },
   async changeRules(space, changes) { S.rules[space] = await source.ask("PATCH", inTheSpace("/api/rules", space), changes); render(); },
+  doors: (space) => ({
+    list: async () => (await source.ask("GET", inTheSpace("/api/doors", space))).doors,
+    make: (values) => source.ask("POST", inTheSpace("/api/doors", space), values),
+    revoke: (name) => source.ask("DELETE", inTheSpace("/api/doors/" + encodeURIComponent(name), space)),
+  }),
+  /** The person read what a door left out. */
+  async sawLeft(space, name) {
+    try { await source.ask("DELETE", inTheSpace("/api/doors/" + encodeURIComponent(name) + "/left-out", space)); S.left[space] = (S.left[space] || []).filter((x) => x.door !== name); render(); }
+    catch (error) { toast(explain(error), { bad: true }); }
+  },
   async demo(on) { try { await source.ask("POST", inTheSpace("/api/demo", current()), { on }); await load(); byId("board").focus(); } catch (error) { toast(explain(error), { bad: true }); } },
   /** `replace`: the person knows that this ends the connection there is. */
   async t3Find(origin, replace) {

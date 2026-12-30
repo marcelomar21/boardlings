@@ -145,6 +145,8 @@ boardlings people release bo@example.com                     # they have a new a
 
 The agent keys are made and ended on the server, so nobody sees them on the page.
 
+A [door for errors](doors.md) is of the owners: only they list, make, change and revoke one, and only they are told what it left out. A guest sees the cards that came through it, with its name. The program needs no account: the password of the door goes on opening `/door/errors`, and nothing else. A door does not end when the owner who made it leaves the list, so revoke those too.
+
 Good to know:
 
 - In the settings of a space, **Your name** can be a guest: write what comes before the `@` of their address, as `Ana Souza` for `ana.souza@example.com`. The whole address works too, but everybody who opens the space reads what is written there. Then that guest settles the cards that wait for this person, and other guests only comment on them.
@@ -166,7 +168,7 @@ It makes a new folder there, such as `boardlings-20270115-031500`, with every sp
 
 Do not copy the files of the data folder by hand while the board runs: the last changes may be in another file.
 
-In the copy: cards, spaces, people, and the digests of the keys, so agents go on working after a return. Not in the copy: sessions, the T3 Code token and the client secret. The cards do have what people wrote, so keep the copies as carefully as the board, and on another computer: on the same disk they are lost together.
+In the copy: cards, spaces, people, and the digests of the keys and of the passwords of the doors, so agents and programs go on working after a return. Not in the copy: sessions, the T3 Code token and the client secret. The cards do have what people wrote, so keep the copies as carefully as the board, and on another computer: on the same disk they are lost together.
 
 ### The way back
 

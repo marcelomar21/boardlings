@@ -7,7 +7,7 @@ import { field } from "/form.js";
 const button = (key, fn, extra = "") => h("button", { type: "button", class: "button " + extra, text: t(key), on: { click: fn } });
 const MOST = 6; // as many as the server takes
 
-export function rulesForm(first, submit, { explain, shut }) {
+export function rulesForm(first, submit, { explain, shut, doors }) {
   const pick = many() && h("select", {}, ...S.spaces.map((x) => h("option", { value: x.id, text: spaceName(x.id) })));
   if (pick) { pick.value = first; if (!pick.value) pick.selectedIndex = 0; }
   const space = () => (pick ? pick.value : S.spaces[0].id);
@@ -81,6 +81,7 @@ export function rulesForm(first, submit, { explain, shut }) {
     h("fieldset", { class: "group" }, h("legend", { text: t("settingsAsk") }), h("p", { class: "hint", text: t("settingsAskHint") }), ...KNOWN.map(check), own, problem, h("div", {}, plus)),
     h("fieldset", { class: "group" }, h("legend", { text: t("settingsYou") }), h("p", { class: "hint", text: t("settingsYouHint") }), field("owner", "fieldOwner", owner, { optional: true }), field("personTag", "fieldPersonTag", tag, { optional: true })),
     h("fieldset", { class: "group" }, h("legend", { text: t("settingsDone") }), h("label", { class: "check" }, proof, h("span", {}, h("strong", { text: t("settingsProof") }), h("span", { class: "hint", text: t("settingsProofHint") })))),
+    h("fieldset", { class: "group" }, h("legend", { text: t("doors") }), h("p", { class: "hint", text: t("doorsHint") }), h("div", {}, button("doorsOpen", () => { if (dirty()) notice.textContent = t("saveFirst"); else doors(space()); }))),
     notice, foot);
   return { form, dirty, ask, settle() { start = read(); } };
 }

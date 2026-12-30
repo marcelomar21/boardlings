@@ -38,6 +38,7 @@ async fn status(port: u16, method: &str, path: &str, who: &(&str, String), body:
 const DOES: u16 = 0;
 /// Method, path, body, and what comes of it for: nobody, an agent of the studio, a guest of the studio, an owner.
 /// `{here}` is a new card of the studio, with the comment `{said}`, `{done}` one that is done, and `{there}` one of the main space.
+/// `{door}` is a door of the studio, and `press` one of the main space.
 const TABLE: &[(&str, &str, &str, [u16; 4])] = &[
     // Open to anyone.
     ("GET", "/health", "", [200, 200, 200, 200]),
@@ -110,6 +111,19 @@ const TABLE: &[(&str, &str, &str, [u16; 4])] = &[
     ("POST", "/api/archive?space=main", "", [401, 404, 404, 200]),
     ("PATCH", "/api/rules?space=studio", "{\"proof\":false}", [401, 403, 403, 200]),
     ("PATCH", "/api/rules?space=main", "{\"proof\":false}", [401, 404, 404, 200]),
+    ("GET", "/api/doors?space=studio", "", [401, 403, 403, 200]),
+    ("GET", "/api/doors?space=main", "", [401, 404, 404, 200]),
+    ("POST", "/api/doors?space=studio", "{\"name\":\"new-here\"}", [401, 403, 403, 201]),
+    ("POST", "/api/doors?space=main", "{\"name\":\"new-there\"}", [401, 404, 404, 201]),
+    ("PATCH", "/api/doors/{door}?space=studio", "{\"perHour\":3}", [401, 403, 403, 200]),
+    ("PATCH", "/api/doors/press?space=main", "{\"perHour\":3}", [401, 404, 404, 200]),
+    ("DELETE", "/api/doors/{door}/left-out?space=studio", "", [401, 403, 403, 200]),
+    ("DELETE", "/api/doors/press/left-out?space=main", "", [401, 404, 404, 200]),
+    ("DELETE", "/api/doors/{door}?space=studio", "", [401, 403, 403, 200]),
+    ("DELETE", "/api/doors/press?space=main", "", [401, 404, 404, 200]),
+    // A door looks at its own password, whoever is there.
+    ("POST", "/door/errors", "{\"fingerprint\":\"x\",\"title\":\"x\"}", [401, 401, 401, 401]),
+    ("GET", "/door/errors", "", [405, 405, 405, 405]),
     ("POST", "/api/demo?space=studio", "{\"on\":false}", [401, 403, 403, 200]),
     ("GET", "/api/people", "", [401, 403, 403, 200]),
     ("POST", "/api/people", "{\"email\":\"dee@example.com\",\"role\":\"owner\"}", [401, 403, 403, 200]),
@@ -137,7 +151,8 @@ async fn every_route_for_every_role() {
     let (b, _) = with_guest(Setup::default()).await;
     let key = b.app.access.new_key("printer", false, "studio").unwrap();
     // Every route the server has is in the table, with every method, so a new one cannot be forgotten here.
-    let source = include_str!("../src/http.rs");
+    let (source, terms) = (include_str!("../src/http.rs"), boardlings::door::Terms::default());
+    b.app.access.new_door("press", "main", terms).unwrap();
     let mut found = 0;
     for r in source[source.find("pub fn routes").unwrap()..].split(".route(").skip(1) {
         let (route, does) = r.split_once(',').unwrap();
@@ -165,7 +180,10 @@ async fn every_route_for_every_role() {
             let card = |space: &str, column: &str| b.app.spaces.get(space).unwrap().store.create(&Actor::You, &json!({ "title": "A card", "column": column })).unwrap().id;
             let here = card("studio", "next");
             let said = b.app.spaces.get("studio").unwrap().store.comment(&Actor::You, &here, &json!({ "text": "A comment" })).unwrap()["id"].to_string();
-            let path = path.replace("{here}", &here).replace("{said}", &said).replace("{done}", &card("studio", "done")).replace("{there}", &card("main", "next"));
+            let path = path.replace("{here}", &here).replace("{said}", &said).replace("{done}", &card("studio", "done")).replace("{there}", &card("main", "next")).replace("{door}", "shop");
+            if b.app.access.door("shop", None).is_err() {
+                b.app.access.new_door("shop", "studio", terms).unwrap();
+            }
             b.app.access.set_person(CY, false, false, &["main".into()], By::Terminal).unwrap();
             let who = match *role {
                 "nobody" => ("Cookie", String::new()),
@@ -180,6 +198,113 @@ async fn every_route_for_every_role() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A program that reports errors has no account. Its password goes on being enough for that, and for nothing else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_door_takes_errors_without_a_session_and_opens_nothing_else() {
+    let (b, _) = with_guest(Setup::default()).await;
+    let (ana, bo) = (cookie(&b, ANA), cookie(&b, BO));
+    let made = b.at(&ana, "POST", "/api/doors?space=studio", Some(json!({ "name": "shop" }))).await;
+    let bearer = format!("Bearer {}", made.json()["password"].as_str().unwrap());
+    let report = json!({ "fingerprint": "pay", "title": "The payment took too long" }).to_string();
+    let knock = async |more: &[(&str, &str)]| {
+        let head = [&[("Host", NAME), ("Content-Type", "application/json")][..], more].concat();
+        raw(b.port, "POST", "/door/errors", &head, Some(&report)).await
+    };
+    for more in [&[("Authorization", bearer.as_str())][..], &[("Authorization", bearer.as_str()), ("Cookie", bo.as_str())]] {
+        let r = knock(more).await;
+        assert_eq!((r.status, r.body.as_str()), (202, "{\"ok\":true}"));
+        assert!(!r.head.to_lowercase().contains("set-cookie"), "{}", r.head);
+    }
+    // No session opens it, not even the one of an owner.
+    for more in [&[][..], &[("Cookie", ana.as_str())], &[("Cookie", ana.as_str()), ("Authorization", "Bearer bd_made-up")]] {
+        assert_eq!(knock(more).await.json()["error"], "bad_password", "{more:?}");
+    }
+    // And its password is good for no other address, alone or next to a session.
+    let here = b.at(&ana, "GET", "/api/board?space=studio", None).await.json()["cards"][0].clone();
+    assert_eq!((&here["door"]["name"], &here["door"]["times"]), (&json!("shop"), &json!(2)));
+    let id = here["id"].as_str().unwrap();
+    let mut tried = 0;
+    for (method, path, body, want) in TABLE.iter().filter(|t| t.3[0] == 401 && !t.1.starts_with("/door/")) {
+        let path = path.replace("{here}", id).replace("{there}", id).replace("{done}", id).replace("{said}", "1").replace("{door}", "shop");
+        assert_eq!(status(b.port, method, &path, &("Authorization", bearer.clone()), body).await, want[0], "{method} {path}");
+        tried += 1;
+    }
+    assert!(tried > 60, "{tried}");
+    let both = raw(b.port, "GET", "/api/board", &[("Host", NAME), ("Cookie", &ana), ("Authorization", &bearer)], None).await;
+    assert_eq!((both.status, both.json()["error"].as_str()), (401, Some("bad_key")), "a wrong key never falls back to the session");
+    assert_eq!(b.at(&ana, "GET", "/api/board?space=studio", None).await.json()["cards"], json!([here]), "nothing of that did anything");
+}
+
+/// Past the name on a card, a guest does not hear that there are doors: not by a refusal, a notice or an event.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_learns_nothing_about_the_doors() {
+    let (b, _) = with_guest(Setup { background: true, ..Default::default() }).await;
+    let (ana, bo) = (cookie(&b, ANA), cookie(&b, BO));
+    let mut passwords = vec![];
+    for (name, space) in [("shop", "studio"), ("press", "main")] {
+        let r = b.at(&ana, "POST", &format!("/api/doors?space={space}"), Some(json!({ "name": name, "perHour": 1 }))).await;
+        assert_eq!((r.status, &r.json()["door"]["perHour"]), (201, &json!(1)), "{}", r.body);
+        passwords.push(r.json()["password"].as_str().unwrap().to_string());
+    }
+    // Every way to them is the same answer as an address that does not exist.
+    for (method, path, body) in [
+        ("GET", "/api/doors", None),
+        ("GET", "/api/doors?space=studio", None),
+        ("POST", "/api/doors", Some(json!({ "name": "mine" }))),
+        ("POST", "/api/doors", Some(json!({ "name": "shop" }))),
+        ("PATCH", "/api/doors/shop", Some(json!({ "perHour": 1000 }))),
+        ("PATCH", "/api/doors/nobody", Some(json!({ "perHour": 1000 }))),
+        ("DELETE", "/api/doors/shop", None),
+        ("DELETE", "/api/doors/shop/left-out", None),
+        ("GET", "/api/doors?space=main", None),
+        ("GET", "/api/doors?space=nowhere", None),
+    ] {
+        let nothing = path.replace("/doors", "/made-up");
+        let (one, other) = (b.at(&bo, method, path, body.clone()).await, b.at(&bo, method, &nothing, body).await);
+        assert_eq!((one.status, &one.body), (other.status, &other.body), "{method} {path}");
+        assert!([403, 404].contains(&one.status), "{method} {path} {}", one.status);
+    }
+    let doors = b.app.access.doors().unwrap();
+    assert_eq!(doors.iter().map(|d| (d.name.as_str(), d.per_hour)).collect::<Vec<_>>(), [("shop", 1), ("press", 1)], "and it did nothing");
+
+    let start = b.at(&bo, "GET", "/api/board?space=studio", None).await.json()["seq"].clone();
+    let (mut his, mut every, mut hers) = (line(&b, &bo, "studio").await, line(&b, &bo, "all").await, line(&b, &ana, "studio").await);
+    for password in &passwords {
+        for want in [202, 429, 429] {
+            assert_eq!(b.with_key(password, "POST", "/door/errors", json!({ "fingerprint": "pay", "title": "The payment took too long" })).await.status, want);
+        }
+    }
+    assert!(hers.until("\"left_out\"").await.contains("\"shop\""));
+    b.at(&ana, "POST", "/api/cards?space=studio", Some(json!({ "title": "Water the plants" }))).await;
+    // The card came, and said which door. That something was left out did not.
+    let silent = |text: &str| assert!(!text.contains("left_out") && !text.contains("leftOut") && !text.contains("perHour") && !text.contains("press"), "{text}");
+    for l in [&mut his, &mut every] {
+        let heard = l.until("Water the plants").await;
+        assert!(heard.contains("\"door\":{") && heard.contains("The payment took too long"), "{heard}");
+        silent(&heard);
+    }
+    // Also to a page that was away.
+    let mut late = Live::open_as(b.port, &format!("/api/live?space=studio&since={start}"), &head(&bo)).await;
+    let heard = late.until("Water the plants").await;
+    assert!(heard.contains("The payment took too long"));
+    silent(&heard);
+    for path in ["/api/board", "/api/board?space=studio", "/api/board?space=all"] {
+        let r = b.at(&bo, "GET", path, None).await;
+        assert_eq!(r.json()["cards"].as_array().unwrap().iter().filter(|c| c["door"]["name"] == "shop").count(), 1);
+        silent(&r.body);
+    }
+    let left = b.at(&ana, "GET", "/api/board?space=all", None).await.json()["leftOut"].clone();
+    assert_eq!((&left["studio"][0]["door"], &left["studio"][0]["count"], &left["main"][0]["door"]), (&json!("shop"), &json!(2), &json!("press")));
+
+    // The card is as any other of the space, and says that nobody here wrote it.
+    let id = b.at(&bo, "GET", "/api/board", None).await.json()["cards"].as_array().unwrap().iter().find(|c| c["door"].is_object()).unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(b.at(&bo, "POST", &format!("/api/cards/{id}/comments"), Some(json!({ "text": "Again?" }))).await.status, 201);
+    assert_eq!(b.at(&bo, "GET", &format!("/api/cards/{id}/history"), None).await.json()["history"][0]["who"], json!({ "kind": "door", "name": "shop" }));
+    // An owner ends it, and it stops at once.
+    assert_eq!(b.at(&ana, "DELETE", "/api/doors/shop?space=studio", None).await.status, 200);
+    assert_eq!(b.with_key(&passwords[0], "POST", "/door/errors", json!({ "fingerprint": "pay", "title": "x" })).await.status, 401);
 }
 
 #[tokio::test(flavor = "multi_thread")]

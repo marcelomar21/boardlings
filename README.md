@@ -72,6 +72,20 @@ boardlings space set main --proof on
 
 With the second one, a card tagged `needs-ana` and with Ana in charge goes to **Needs you**, and stays out of the queue. An agent cannot start it, finish it or take the tag off. Move it to **Up next** yourself to pass it on.
 
+## Errors from your programs
+
+Let a program that watches for errors leave them on the board as cards. It uses a door: a password that creates error cards and does nothing else. It cannot read the board.
+
+```sh
+boardlings door new shop        # prints the password, once
+curl http://127.0.0.1:4747/door/errors \
+  -H "Authorization: Bearer $DOOR_PASSWORD" \
+  -H "Content-Type: application/json" \
+  -d '{"fingerprint": "checkout/timeout", "title": "Checkout: the payment took too long"}'
+```
+
+The same error again adds to its card instead of making another. Keys, passwords, e-mails, phones and document numbers are taken out before anything is stored. You can also make doors in **Space settings**. [How doors work](docs/doors.md).
+
 ## More than one space
 
 Keep home and work apart: each space is a board of its own, with its own cards, agents and file.
