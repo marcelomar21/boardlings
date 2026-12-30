@@ -16,6 +16,7 @@ the example (demo.rs) ───────────────────�
 | `http.rs` | Routes, the guard every request passes, protective headers, the live line, the embedded page |
 | `mcp.rs` | The six tools for agents |
 | `access.rs` | Agent keys, the access key and sessions, stored as SHA-256 digests |
+| `said.rs` | The notices about the T3 Code connection, each with the code the page translates |
 | `client.rs` | HTTP to loopback only: no TLS, DNS, proxy or redirects |
 | `net.rs` | Accepting connections, with limits on headers, connections and stalled readers |
 | `demo.rs` | The made-up team shown on a new board |

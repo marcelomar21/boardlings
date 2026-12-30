@@ -8,8 +8,9 @@ Everything runs on `http://127.0.0.1:4747` (next free port if taken). JSON in an
 - If `Origin` is present it must be our own: `http://` and the `Host`, or exactly the address given with `--public-url`. No CORS headers are ever sent. `Sec-Fetch-Site: cross-site` is refused, except a top-level `GET /` and the OAuth callback.
 - Writes from the page need `X-Boardlings: 1` and `Content-Type: application/json`. Agents use `Authorization: Bearer <key>`.
 - With `--host`, `--public-url` or `--require-key`, every route except `/enter` and its assets needs the access key (session cookie, HttpOnly, SameSite=Strict, and Secure with `--public-url`).
-- `POST /enter` `{ key }`: 200 sets the session cookie for seven days, 401 wrong key, 429 too many tries. Open without the key: `/enter`, `/enter.js`, `/enter.css`, `/base.css`, `/strings.js`, `/theme.js`, `/favicon.svg`, `/health`.
+- `POST /enter` `{ key }`: 200 sets the session cookie for seven days, 401 wrong key, 429 too many tries. Open without the key: `/enter`, `/enter.js`, `/enter.css`, `/back.js`, `/base.css`, `/strings.js`, `/theme.js`, `/favicon.svg`, `/health`.
 - Errors: `{ "error": "short_code", "message": "plain sentence" }` with 400, 401, 403, 404, 409, 413, 422, 429 or 503.
+- Sentences are always in English here. The page never shows them: it has its own, in the language of the browser, chosen by the code that comes along.
 
 ## Reading
 
@@ -24,11 +25,11 @@ Everything runs on `http://127.0.0.1:4747` (next free port if taken). JSON in an
   agent: { id, name, kind, model, state, step } | null, reason: "input" | "failed" | "background" | null,
   readOnly: bool, createdAt, updatedAt, doneAt: iso | null, version }
 ```
-Cards with `source: "t3"` are mirrors: `readOnly` is true and any write returns 409.
+Cards with `source: "t3"` are mirrors: `readOnly` is true and any write returns 409. A conversation without a title gets `Untitled`.
 
 ### Agent
-`{ id, name, kind, model, state: "working" | "waiting" | "idle" | "away", step, card: id | null, seenAt }`.
-One per live conversation. `kind` is the provider instance (for example `codex`). The page picks the character from `id`.
+`{ id, name, kind, model, state: "working" | "waiting" | "idle" | "away", step, card: id | null, seenAt, said? }`.
+One per live conversation. `said` comes when the step is a sentence of the board and not of the agent: `{ code: "finished", title }` or `{ code: "silent" }`. `kind` is the provider instance (for example `codex`), empty when T3 Code did not say it. The page picks the character from `id`.
 
 ### Event
 `{ seq, at, type, card?: Card, before?: { column }, agent?: Agent, t3?: T3, id? }`
@@ -47,7 +48,7 @@ Limits: title 200 characters, note 4,000, request 64 kB, 12 live lines, 16 reque
 
 ## T3 Code
 
-T3: `{ state: "not_found" | "found" | "connecting" | "connected" | "lost" | "expired", origin: url | null, since: iso | null, threads: n, message: string | null }`
+T3: `{ state: "not_found" | "found" | "connecting" | "connected" | "lost" | "expired", origin: url | null, since: iso | null, threads: n, message: string | null, code: string | null }`. `code` names the message; `src/said.rs` has them all.
 
 - `POST /api/t3/find` `{ origin? }` → T3. Loopback origins only. While `lost`, it tries again now instead of waiting up to a minute; the news arrives as a `t3` event.
 - `POST /api/t3/connect` → `{ url }`, the T3 Code approval page. Open it in a new tab.

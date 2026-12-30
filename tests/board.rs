@@ -113,6 +113,10 @@ async fn agents_work_with_a_key() {
     b.send("PATCH", &format!("/api/cards/{}", second["id"].as_str().unwrap()), json!({ "column": "done" })).await;
     let s = b.state().await;
     assert_eq!((s["agents"][0]["state"].as_str(), s["agents"][0]["card"].is_null()), (Some("idle"), true));
+    assert_eq!((s["agents"][0]["step"].as_str(), &s["agents"][0]["said"]), (Some("Finished: two"), &json!({ "code": "finished", "title": "two" })));
+    // The same words from an agent at work are its own.
+    b.with_key(&key, "POST", &work, json!({ "step": "Finished: half of it" })).await;
+    assert!(b.state().await["agents"][0]["said"].is_null());
     // Only the person decides about T3 Code and the example.
     for p in ["/api/t3/find", "/api/t3/connect", "/api/t3/disconnect", "/api/demo"] {
         assert_eq!(b.with_key(&key, "POST", p, json!({ "on": true })).await.status, 403, "{p}");
@@ -131,6 +135,8 @@ async fn a_silent_agent_does_not_pretend() {
     s.sweep(util::now_s() + 21 * 60, &keys).unwrap();
     let b = s.board().unwrap();
     assert_eq!((b["agents"][0]["state"].as_str(), b["cards"][0]["column"].as_str()), (Some("away"), Some("next")));
+    // The sentence is ours, and the code is what the page translates.
+    assert_eq!((b["agents"][0]["step"].as_str(), &b["agents"][0]["said"]), (Some("No signal for 20 minutes"), &json!({ "code": "silent" })));
     s.sweep(util::now_s() + 25 * 3600, &keys).unwrap();
     assert_eq!(s.board().unwrap()["agents"], json!([]));
     // A revoked key takes its agent along at once.

@@ -3,6 +3,7 @@
 use crate::client::{self, Answer, Line, Origin, Owner, Silence};
 use crate::demo::Demo;
 use crate::paths;
+use crate::said;
 use crate::store::{fail, Card, Column, Fail, Pull, Reason, Res, Source, State as Doing, Store, Worker};
 use crate::util::{self, clip, lock};
 use hyper::Method;
@@ -21,17 +22,14 @@ const ANSWER: Duration = Duration::from_secs(10);
 const SLOWEST: Duration = Duration::from_secs(60);
 const PAGES: usize = 20;
 const RECENT_S: i64 = 24 * 3600;
-const REVOKE_THERE: &str = "Revoke it in T3 Code, under Settings, Sharing & access.";
 /// How every message that leaves something to revoke ends.
 const SHARING: &str = "under Settings, Sharing & access.";
-const STRANGER: &str = "Another user of this computer answers at the address of T3 Code. Boardlings sent nothing there.";
-const UNPROVEN: &str = "Boardlings could not confirm in time that T3 Code runs as your user, so it sent nothing there. T3 Code may be busy, or another user of this computer may be using its address.";
 /// What the person is told when the other side was not trusted.
 fn distrust(s: Silence) -> Option<&'static str> {
     match s {
         Silence::Down => None,
-        Silence::Unproven => Some(UNPROVEN),
-        Silence::Stranger => Some(STRANGER),
+        Silence::Unproven => Some(said::UNPROVEN),
+        Silence::Stranger => Some(said::STRANGER),
     }
 }
 
@@ -52,6 +50,8 @@ pub struct Status {
     pub since: Option<String>,
     pub threads: usize,
     pub message: Option<String>,
+    /// Of the message: the page has the same sentence in the language of the person.
+    pub code: Option<&'static str>,
 }
 /// What the token file holds. It has no `Debug`, so it cannot be printed by accident.
 #[derive(Serialize, Deserialize, Clone)]
@@ -185,7 +185,7 @@ impl T3 {
             Some(_) => store.mirror_away(Source::T3)?,
             None => store.purge(Source::T3)?,
         }
-        let status = Status { state: if saved.is_some() { Link::Connecting } else { Link::NotFound }, origin: origin.as_ref().map(Origin::to_string), since: Some(util::now()), threads: 0, message: None };
+        let status = Status { state: if saved.is_some() { Link::Connecting } else { Link::NotFound }, origin: origin.as_ref().map(Origin::to_string), since: Some(util::now()), threads: 0, message: None, code: None };
         Ok(Self { config, store, demo, inner: Mutex::new(Inner { status, origin, saved, turn: 0, pending: HashMap::new() }), wake: Notify::new() })
     }
     pub fn status(&self) -> Status {
@@ -194,7 +194,7 @@ impl T3 {
     /// Changes the state and announces it when it is news.
     fn set(&self, i: &mut Inner, state: Link, threads: usize, message: Option<&str>) {
         let since = if i.status.state == state { i.status.since.clone() } else { Some(util::now()) };
-        let new = Status { state, origin: i.origin.as_ref().map(Origin::to_string), since, threads, message: message.map(String::from) };
+        let new = Status { state, origin: i.origin.as_ref().map(Origin::to_string), since, threads, message: message.map(String::from), code: message.and_then(said::code) };
         if new != i.status {
             i.status = new.clone();
             let _ = self.store.announce("t3", json!({ "t3": new }));
@@ -345,7 +345,7 @@ impl T3 {
         let get = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
         // Taken out first: a state works once, whatever happens next.
         let p = lock(&self.inner).pending.remove(get("state")).filter(|p| p.until > Instant::now());
-        let Some(p) = p else { return Err("This sign-in link is not valid any more. Start again from the board.".into()) };
+        let Some(p) = p else { return Err(said::OLD_LINK.into()) };
         let refuse = |m: &str| {
             let mut i = lock(&self.inner);
             if i.saved.is_none() {
@@ -354,13 +354,13 @@ impl T3 {
             Err(m.to_string())
         };
         if q.contains_key("iss") && get("iss") != p.doors.origin.to_string() {
-            return refuse("The answer did not come from the T3 Code you connected. Try again.");
+            return refuse(said::OTHER_ISSUER);
         }
         if get("error") == "access_denied" {
-            return refuse("The connection was not approved in T3 Code.");
+            return refuse(said::DENIED);
         }
         if get("code").is_empty() {
-            return refuse("T3 Code did not finish the sign-in. Try again.");
+            return refuse(said::UNFINISHED);
         }
         let f = util::form(&[
             ("grant_type", "authorization_code"),
@@ -375,22 +375,25 @@ impl T3 {
         if let Some(m) = a.as_ref().err().and_then(|s| distrust(*s)) {
             return refuse(m);
         }
-        let Some(v) = a.ok().filter(|a| a.status == 200).and_then(|a| a.json()) else { return refuse("T3 Code did not finish the sign-in. Try again.") };
+        let Some(v) = a.ok().filter(|a| a.status == 200).and_then(|a| a.json()) else { return refuse(said::UNFINISHED) };
         let token = v["access_token"].as_str().unwrap_or("");
         if token.is_empty() || token.len() > 8192 || !token.bytes().all(|b| b.is_ascii_graphic()) || !v["token_type"].as_str().unwrap_or("").eq_ignore_ascii_case("bearer") {
-            return refuse("T3 Code did not finish the sign-in. Try again.");
+            return refuse(said::UNFINISHED);
         }
-        let give_back = |why: &'static str| {
+        let give_back = |[given, left]: [&'static str; 2]| {
             let (doors, token, owner) = (p.doors.clone(), token.to_string(), self.config.owner);
             async move {
-                let done = revoke(&doors.origin, owner, &doors.revoke, &token).await;
-                format!("{why} {}", if done { "Boardlings gave the access back." } else { REVOKE_THERE })
+                if revoke(&doors.origin, owner, &doors.revoke, &token).await {
+                    given
+                } else {
+                    left
+                }
             }
         };
         let scopes: HashSet<&str> = v["scope"].as_str().unwrap_or("").split_whitespace().collect();
         if scopes != HashSet::from([SCOPE]) {
-            let m = give_back("Boardlings only accepts Read only access. Connect again and choose Read only.").await;
-            return refuse(&m);
+            let m = give_back(said::NOT_READ_ONLY).await;
+            return refuse(m);
         }
         let expires = util::now_s() + v["expires_in"].as_f64().filter(|s| *s > 0.0).map_or(30 * 86400, |s| s.min(366.0 * 86400.0) as i64);
         let saved = Saved { origin: p.doors.origin.to_string(), mcp: p.doors.mcp.clone(), revoke: p.doors.revoke.clone(), token: token.into(), expires };
@@ -408,8 +411,8 @@ impl T3 {
             wrote
         };
         if !kept {
-            let m = give_back("Boardlings could not keep this connection.").await;
-            return refuse(&m);
+            let m = give_back(said::NOT_KEPT).await;
+            return refuse(m);
         }
         // Real work replaces the example.
         if self.demo.set(false).is_err() {
@@ -435,7 +438,7 @@ impl T3 {
         let mut i = lock(&self.inner);
         if i.saved.is_none() {
             let state = if i.origin.is_some() { Link::Found } else { Link::NotFound };
-            self.set(&mut i, state, 0, (!revoked).then_some("T3 Code could not be reached. Revoke Boardlings there, under Settings, Sharing & access."));
+            self.set(&mut i, state, 0, (!revoked).then_some(said::REVOKE_THERE));
         }
         drop(i);
         purged.map(|()| revoked)
@@ -464,7 +467,7 @@ impl T3 {
                     let had = !i.pending.is_empty();
                     i.pending.retain(|_, p| p.until > Instant::now());
                     if had && i.pending.is_empty() {
-                        self.set(&mut i, Link::Found, 0, Some("The approval took more than ten minutes. Try again."));
+                        self.set(&mut i, Link::Found, 0, Some(said::TOO_SLOW));
                     }
                     !matches!(i.status.state, Link::Connecting | Link::Expired)
                 };
@@ -510,9 +513,7 @@ impl T3 {
             Err(Trouble::Expired | Trouble::Refused) => {
                 self.drop_token(&mut i);
                 let _ = self.store.purge(Source::T3);
-                let said = "T3 Code ended this connection. Connect again to keep watching.";
-                let there = format!("{said} If Boardlings is still listed in T3 Code, revoke it there, under Settings, Sharing & access.");
-                self.set(&mut i, Link::Expired, 0, Some(if left { &there } else { said }));
+                self.set(&mut i, Link::Expired, 0, Some(said::ENDED[usize::from(left)]));
                 return None;
             }
             Err(t) => {
@@ -522,10 +523,10 @@ impl T3 {
                     let _ = self.store.mirror_away(Source::T3);
                     let n = i.status.threads;
                     let said = match t {
-                        Trouble::Down => "T3 Code is not answering. Boardlings keeps trying.",
-                        Trouble::Unproven => UNPROVEN,
-                        Trouble::Stranger => STRANGER,
-                        _ => "T3 Code answered in a way Boardlings does not understand. One of them may need an update.",
+                        Trouble::Down => said::SILENT,
+                        Trouble::Unproven => said::UNPROVEN,
+                        Trouble::Stranger => said::STRANGER,
+                        _ => said::STRANGE,
                     };
                     self.set(&mut i, Link::Lost, n, Some(said));
                 }

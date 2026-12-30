@@ -139,6 +139,23 @@ pub struct Agent {
     pub seen_at: String,
 }
 
+/// How the step of an agent that left its card starts.
+const FINISHED: &str = "Finished: ";
+const SILENT: &str = "No signal for 20 minutes";
+impl Agent {
+    /// The agent as the page gets it. Off a card the step is a sentence of ours, so `said` tells which one it is.
+    fn shown(&self) -> Value {
+        let mut a = json!(self);
+        let step = self.worker.step.as_str();
+        if self.card.is_none() && step == SILENT {
+            a["said"] = json!({ "code": "silent" });
+        } else if let Some(title) = step.strip_prefix(FINISHED).filter(|_| self.card.is_none()) {
+            a["said"] = json!({ "code": "finished", "title": title });
+        }
+        a
+    }
+}
+
 /// Who is making a change.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Actor {
@@ -232,7 +249,7 @@ fn put_agent(t: &Transaction, evs: &mut Events, source: Source, a: &Agent) -> Re
     let old = agent(t, &a.worker.id)?;
     t.execute("INSERT INTO agents(id,source,data) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET data=?3", params![a.worker.id, source.key(), serde_json::to_string(a)?])?;
     if old.is_none_or(|o| o.worker != a.worker || o.card != a.card) {
-        event(t, evs, Some(source), "agent", json!({ "agent": a }))?;
+        event(t, evs, Some(source), "agent", json!({ "agent": a.shown() }))?;
     }
     Ok(())
 }
@@ -372,7 +389,7 @@ impl Store {
         let t = c.transaction()?;
         let cards: Vec<Card> = all(&t, "SELECT data FROM cards WHERE ?1 OR source<>'t3' ORDER BY ord", [t3])?;
         let agents: Vec<Agent> = all(&t, "SELECT data FROM agents WHERE ?1 OR source<>'t3' ORDER BY rowid", [t3])?;
-        Ok(json!({ "seq": seq(&t)?, "now": util::now(), "cards": cards, "agents": agents }))
+        Ok(json!({ "seq": seq(&t)?, "now": util::now(), "cards": cards, "agents": agents.iter().map(Agent::shown).collect::<Vec<_>>() }))
     }
     pub fn card(&self, id: &str) -> Res<Card> {
         card(&lock(&self.con), id)
@@ -438,7 +455,7 @@ impl Store {
                 c.done_at = (c.column == Column::Done).then(util::now);
                 c.reason = None;
                 if c.column != Column::Working {
-                    let step = if c.column == Column::Done { format!("Finished: {}", clip(&c.title, 80)) } else { String::new() };
+                    let step = if c.column == Column::Done { format!("{FINISHED}{}", clip(&c.title, 80)) } else { String::new() };
                     detach(t, evs, &mut c, State::Idle, &step)?;
                 }
             }
@@ -519,7 +536,8 @@ impl Store {
                     continue;
                 }
                 if let Some(c) = a.card.take() {
-                    stop(t, evs, &c, State::Away, "No signal for 20 minutes")?;
+                    stop(t, evs, &c, State::Away, SILENT)?;
+                    a.worker.step = SILENT.into();
                 }
                 if !known || quiet > GONE_S {
                     drop_agent(t, evs, Source::Agent, &a.worker.id)?;

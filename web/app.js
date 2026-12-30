@@ -2,7 +2,8 @@
 import { Source, RequestError } from "/data.js";
 import { S, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName } from "/board.js";
 import { mountPanel, openCard, openNew, openT3, refresh, explain } from "/panel.js";
-import { t, translate } from "/strings.js";
+import { t } from "/strings.js";
+import { localCard, localAgent } from "/said.js";
 import { h, byId } from "/util.js";
 import * as gestures from "/choreography.js";
 import { toggle as toggleTheme } from "/theme.js";
@@ -23,8 +24,8 @@ async function leave() {
 
 // ---------- reading ----------
 function apply(board) {
-  S.cards = new Map((board.cards || []).map((card) => [card.id, card]));
-  S.agents = new Map((board.agents || []).map((agent) => [agent.id, agent]));
+  S.cards = new Map((board.cards || []).map((card) => [card.id, localCard(card)]));
+  S.agents = new Map((board.agents || []).map((agent) => [agent.id, localAgent(agent)]));
   S.demo = !!board.demo;
   S.locked = !!board.locked;
   if (board.t3) S.t3 = board.t3;
@@ -108,9 +109,9 @@ function receive(event) {
   if (event.type === "removed") { if (S.cards.delete(gone)) { say(t("sayRemoved")); render(); } }
   else if (event.type === "agent_gone") { S.agents.delete(gone); render(); }
   else {
-    if (event.agent) S.agents.set(event.agent.id, event.agent);
+    if (event.agent) S.agents.set(event.agent.id, localAgent(event.agent));
     if (event.t3) S.t3 = event.t3;
-    if (event.card) place(event.card, event.type); else render();
+    if (event.card) place(localCard(event.card), event.type); else render();
   }
   refresh();
 }
@@ -119,9 +120,9 @@ function receive(event) {
 const path = (id) => "/api/cards/" + encodeURIComponent(id);
 const actions = {
   open: openCard, t3: openT3, reload: load,
-  async create(values) { const card = await source.ask("POST", "/api/cards", clean(values)); place(card, "created"); return card; },
+  async create(values) { const card = localCard(await source.ask("POST", "/api/cards", clean(values))); place(card, "created"); return card; },
   async edit(id, changes, version) {
-    try { const card = await source.ask("PATCH", path(id), { ...changes, version }); place(card, "edited"); return card; }
+    try { const card = localCard(await source.ask("PATCH", path(id), { ...changes, version })); place(card, "edited"); return card; }
     catch (error) { if (error.status === 409 || error.status === 404) await load(); throw error; }
   },
   async remove(id) { await source.ask("DELETE", path(id)); S.cards.delete(id); render(); },
@@ -131,7 +132,7 @@ const actions = {
     if (!card || card.readOnly || card.column === column) return false;
     const guess = { ...card, column, doneAt: column === "done" ? new Date(Date.now() + S.skew).toISOString() : null };
     place(guess, "moved", dropped);
-    try { place(await source.ask("PATCH", path(id), { column, version: card.version }), "moved"); return true; }
+    try { place(localCard(await source.ask("PATCH", path(id), { column, version: card.version })), "moved"); return true; }
     catch (error) {
       if (S.cards.get(id) === guess) place(card, "moved");
       if (error.status === 401) status("locked");
@@ -198,7 +199,6 @@ function dragging() {
   addEventListener("keydown", (event) => { if (event.key === "Escape") end(false); });
 }
 
-translate();
 mount(actions);
 mountPanel(actions);
 dragging();

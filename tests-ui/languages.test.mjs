@@ -1,0 +1,176 @@
+// The whole page in one language: every text on the screen, every label and every notice, read as the browser shows it.
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { languages } from "../web/strings.js";
+import { launch } from "./browser.mjs";
+import { board } from "./board.mjs";
+import { fakeT3, thread } from "./fake-t3.mjs";
+
+let browser;
+before(async () => { browser = await launch(); });
+after(() => browser.close());
+
+// Names, addresses and what an agent or a person wrote: the same in every language.
+const NAMES = ["Boardlings", "T3 Code", "Maple", "Comet", "Biscuit", "Orbit", "Juniper", "storefront", "corner-shop", "field-guide", "model-x", "workshop", "builder", "t3 auth pairing create --scope orchestration:read",
+  "Which color for the button?", "Qual a cor do botão?", "Rebuild the index", "Reading the logs", "nobody has this"];
+const DATES = { en: /^[A-Z][a-z]{2} \d{1,2}, \d{4}, \d{1,2}:\d{2} [AP]M$/, pt: /^\d{1,2} de [a-z]{3}\.? de \d{4}, \d{2}:\d{2}$/ };
+
+/** Tells whether a text is made only of our sentences in that language, names, numbers and dates. */
+function reader(lang) {
+  const quote = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flat = (x) => (typeof x === "string" ? [x] : Object.values(x).flatMap(flat));
+  const sentences = flat(languages[lang]).map((text) => new RegExp("^" + text.split(/\{\w+\}/).map(quote).join("(.+)") + "$"));
+  const relative = new Intl.RelativeTimeFormat(lang === "pt" ? "pt-BR" : "en", { numeric: "auto", style: "narrow" }), bare = (text) => text.replace(/\./g, "");
+  const ages = new Set(["second", "minute", "hour", "day"].flatMap((unit) => Array.from({ length: 61 }, (_, n) => bare(relative.format(-n, unit)))));
+  const known = new Map();
+  const reads = (text) => {
+    if (!known.has(text)) { known.set(text, false); known.set(text, made(text)); }
+    return known.get(text);
+  };
+  const made = (text) => {
+    if (NAMES.includes(text) || /^#?\d+$/.test(text) || /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(text) || ages.has(bare(text)) || DATES[lang].test(text)) return true;
+    for (const sentence of sentences) { const m = sentence.exec(text); if (m && m.slice(1).every(reads)) return true; }
+    for (const between of [" · ", ": ", ", ", " "]) for (let at = text.indexOf(between); at > 0; at = text.indexOf(between, at + 1)) if (reads(text.slice(0, at)) && reads(text.slice(at + between.length))) return true;
+    return false;
+  };
+  return reads;
+}
+/** Everything a person sees or hears: text, labels, hints, options and the title of the tab. */
+const everything = () => {
+  const found = [document.title], add = (x) => { const text = (x || "").replace(/\s+/g, " ").trim(); if (text) found.push(text); };
+  const there = (el) => el.getClientRects().length || el.closest("select, #say");
+  for (const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); walk.nextNode();) if (there(walk.currentNode.parentElement)) add(walk.currentNode.data);
+  for (const el of document.querySelectorAll("body *")) if (there(el) && !el.closest('[aria-hidden="true"]')) for (const name of ["aria-label", "title", "placeholder", "alt", "aria-description"]) add(el.getAttribute(name));
+  return { lang: document.documentElement.lang, found: [...new Set(found)] };
+};
+
+test("the reader tells one language from the other", () => {
+  const en = reader("en"), pt = reader("pt");
+  for (const text of ["Needs you", "Mark as done: Make search ignore accents", "Maple, Working. Show only this agent's cards. Reproducing the failure", "Pull request #122 open, opens in a new tab", "5min ago"]) assert.ok(en(text) && !pt(text), text);
+  for (const text of ["Com você", "Marcar como feito: Fazer a busca ignorar acentos", "Pull request #122 aberto, abre em outra aba"]) assert.ok(pt(text) && !en(text), text);
+  assert.ok(!pt("Marcar como feito: Make search ignore accents") && !pt("Not connected") && !en("Something new"));
+});
+
+for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "pt-BR"], ["fr-FR", "en", "en"]]) {
+  const say = languages[lang], reads = reader(lang);
+  const check = async (p, where) => {
+    const { lang: marked, found } = await p.run(everything);
+    assert.equal(marked, locale, where);
+    assert.deepEqual(found.filter((text) => !reads(text)), [], `${where}, with the browser in ${language}`);
+  };
+
+  test(`${language}: the example, the forms and a refusal of the server`, async (t) => {
+    const b = await board(), p = await browser.page({ language });
+    t.after(async () => { await p.close(); await b.close(); });
+    await p.go(b.url);
+    await p.until("the board", () => document.querySelector(".card") && document.getElementById("live").dataset.line === "live");
+    await check(p, "the example");
+    await p.click(".card-open");
+    await check(p, "a card of the example");
+    await p.click("#drawer .push");
+    await check(p, "before deleting");
+    await p.key("Escape");
+    await p.until("a card that moved", () => document.getElementById("say").textContent);
+    await check(p, "what a screen reader hears");
+    await p.type("#search", "nobody has this");
+    await check(p, "a search without results");
+    await p.type("#search", "");
+
+    await p.click("#t3-open");
+    await p.has("#t3-now h3", say.t3NotFoundHead);
+    await p.type("#t3-origin", "http://192.0.2.1:3773");
+    await p.click(".look button");
+    await p.has("#t3-problem", say.t3AddressBad);
+    await p.type("#t3-origin", "http://localhost:3773");
+    await check(p, "T3 Code not found");
+    await p.key("Escape");
+
+    await p.click("#new");
+    await p.type("#field-link", "ftp://x");
+    await p.click("#drawer .strong");
+    await p.has("#problem-title", say.needTitle);
+    await p.type("#field-link", "");
+    await p.type("#field-title", "Rebuild the index");
+    await p.type("#field-project", "p".repeat(90)); // over the limit of the server
+    await p.click("#drawer .strong");
+    await p.has("#drawer .notice", say.errTooLong);
+    await check(p, "a refusal of the server");
+  });
+
+  test(`${language}: T3 Code, from the first look to the last`, async (t) => {
+    const t3 = await fakeT3([
+      thread("a", "Which color for the button?", "running", { waitingForInput: true }), thread("b", "", "running", { providerInstanceId: null }), thread("c", "Qual a cor do botão?", "failed"),
+      thread("d", "Rebuild the index", "waiting", { pullRequests: [{ url: "https://example.com/pull/7", state: "merged" }] }), thread("e", "Rebuild the index", "completed"),
+    ]);
+    const b = await board({ demo: false, t3: t3.origin }), p = await browser.page({ language }), back = await browser.page({ language });
+    t.after(async () => { await p.close(); await back.close(); await b.close(); await t3.close(); });
+    await p.go(b.url);
+    await p.has("#bar", say.emptyTitle);
+    await check(p, "an empty board");
+    await p.click("#t3-open");
+    await p.has("#t3-now h3", say.t3FoundHead);
+    await check(p, "T3 Code found");
+    const ask = async () => {
+      const n = p.opened.length;
+      await p.click("#t3-now .actions .strong");
+      await p.has("#t3-now h3", say.t3ConnectingHead);
+      for (let i = 0; i < 100 && !p.opened[n]?.url.includes("/oauth/authorize"); i++) await new Promise((ok) => setTimeout(ok, 50));
+      await p.cdp("Page.bringToFront");
+      return p.opened[n].url;
+    };
+    const returns = async (url, text) => { await back.cdp("Page.bringToFront"); await back.go(url); await back.has("main p", text); await check(back, "the page T3 Code comes back to"); await p.cdp("Page.bringToFront"); };
+
+    let url = await ask();
+    await check(p, "waiting for the approval");
+    const denied = `${b.url}/t3/callback?error=access_denied&state=${new URL(url).searchParams.get("state")}`;
+    await returns(denied, say.t3_denied);
+    await p.has("#t3-now .hint", say.t3_denied);
+    await check(p, "not approved");
+    await returns(denied, say.t3_old_link);
+    url = await ask();
+    await returns(/href="([^"]+)"/.exec(await fetch(url).then((r) => r.text()))[1].replace(/&amp;/g, "&"), say.t3_done);
+    await p.has("#t3-now h3", say.t3ConnectedHead);
+    await p.has("#t3-now .t3-text", say.t3ConnectedText.other.replace("{n}", 5));
+    await check(p, "connected");
+    await p.key("Escape");
+    await p.has(".card h3", say.untitled);
+    await p.has(".card .who-name", say.agent);
+    await check(p, "the conversations");
+    await p.click('.column[data-column="done"] .card-open');
+    await check(p, "a conversation");
+    await p.key("Escape");
+
+    // The words of an agent stay. What the board says when it finishes does not.
+    const work = b.agent("builder"), card = await work("POST", "/api/cards", { title: "Rebuild the index" });
+    await work("POST", `/api/cards/${card.id}/work`, { step: "Reading the logs" });
+    await p.has(".agent-step", "Reading the logs");
+    await check(p, "an agent at work");
+    await p.click(".stamp");
+    await p.has(".agent-step", say.stepFinished.replace("{title}", "Rebuild the index"));
+    await p.has(".toast", say.undo);
+    await check(p, "an agent that finished");
+
+    t3.up = false;
+    await p.has("#bar", say.lostBar);
+    await p.click("#t3-open");
+    await p.has("#t3-now .hint", say.t3_silent);
+    await check(p, "T3 Code lost");
+    await p.click("#t3-now .t3-off");
+    await check(p, "before disconnecting");
+    await p.click("#t3-now .danger");
+    await p.has("#t3-problem", say.t3GoneHalf);
+    await p.has("#t3-now .hint", say.t3_revoke_there);
+    await check(p, "disconnected on one side");
+  });
+
+  test(`${language}: the access key page`, async (t) => {
+    const b = await board({ host: "0.0.0.0" }), p = await browser.page({ language });
+    t.after(async () => { await p.close(); await b.close(); });
+    await p.go(b.url);
+    await p.has("h1", say.enterTitle);
+    await check(p, "the access key page");
+    await p.type("#key", "wrong");
+    await p.key("Enter");
+    await p.has("#problem", say.enterWrong);
+    await check(p, "a wrong key");
+  });
+}

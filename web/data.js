@@ -4,7 +4,7 @@
 //   ask(method, path, body)             reads and writes; rejects with a RequestError
 
 export class RequestError extends Error {
-  constructor(status, code, message) { super(message || code || "Request failed"); this.status = status; this.code = code || null; this.said = message || null; }
+  constructor(status, code, message) { super(message || code || "Request failed"); this.status = status; this.code = code || null; }
 }
 
 export class Source {

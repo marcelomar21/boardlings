@@ -157,12 +157,13 @@ async fn asks_for_read_only_and_gives_back_anything_more() {
         assert!(!token_file(&b).exists());
         let s = b.state().await;
         assert_eq!((s["t3"]["state"].as_str(), f.on.lock().unwrap().tokens.len()), (Some("found"), 0));
-        assert!(s["t3"]["message"].as_str().unwrap().contains("Read only"));
+        assert!(s["t3"]["message"].as_str().unwrap().contains("Read only") && s["t3"]["code"] == "not_read_only");
     }
     assert_eq!(f.on.lock().unwrap().revoked.len(), 4);
     f.set(|f| f.refuse_revoke = true);
     let b = waiting(&f).await;
     assert!(b.get(&f.approve(&sign_in(&b).await)).await.body.contains("Revoke it in T3 Code"));
+    assert_eq!(b.state().await["t3"]["code"], "not_read_only_left");
     let reg = f.on.lock().unwrap().registered[0].clone();
     assert_eq!((reg["scope"].as_str(), reg["token_endpoint_auth_method"].as_str()), (Some(t3::SCOPE), Some("none")));
 }
@@ -183,7 +184,7 @@ async fn a_forged_return_gets_nothing() {
     }
     // Text from the address never reaches the page.
     let r = b.get("/t3/callback?error=<script>&error_description=<script>alert(1)</script>&state=<script>").await;
-    assert!(!r.body.contains("<script"));
+    assert!(!r.body.contains("alert") && !r.body.contains("<script>") && r.body.contains("data-t=\"t3_old_link\""), "{}", r.body);
     // It arrives as a navigation from T3 Code, and only that way when it comes from another site.
     let nav = [("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "no-cors"), ("Sec-Fetch-Dest", "image")];
     assert_eq!(raw(b.port, "GET", &good, &nav, None).await.status, 403);
