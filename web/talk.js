@@ -4,9 +4,15 @@ import { t, day, when, list } from "/strings.js";
 import { askName, columnName } from "/board.js";
 
 const button = (key, fn, extra = "") => h("button", { type: "button", class: "button " + extra, text: t(key), on: { click: fn } });
-/** You, somebody else, an agent or a door by the name, or the board itself. Of a person from before accounts there is no name. */
-export const author = (who) => (who?.kind === "you" ? t("byYou") : who?.kind === "agent" ? who.name : who?.kind === "person" ? who.name || t("bySomeone") : who?.kind === "door" ? t("byDoor", { name: who.name }) : t("byBoard"));
-const signed = (line, ...more) => h("div", { class: "signed" }, h("strong", { text: author(line.who) }), h("time", { datetime: line.at, text: when(line.at) }), ...more);
+const ROLES = { owner: "roleOwner", guest: "roleGuest", left: "roleLeft" };
+/**
+ * A person, by the name they chose and by what the board says that they are. It is in words, after a dot that no name has, wherever the
+ * name is: nobody passes for an owner by calling themselves one. Of a person from before accounts there is no name.
+ */
+const person = (who) => [who.name || t("bySomeone"), ROLES[who.role] && t(ROLES[who.role])].filter(Boolean).join(" · ");
+/** You, somebody else, an agent or a door by the name, or the board itself. */
+export const author = (who) => (who?.kind === "you" ? t("byYou") : who?.kind === "agent" ? who.name : who?.kind === "person" ? person(who) : who?.kind === "door" ? t("byDoor", { name: who.name }) : t("byBoard"));
+const signed = (line, ...more) => h("div", { class: "signed" }, h("strong", { dir: "auto", text: author(line.who) }), h("time", { datetime: line.at, text: when(line.at) }), ...more);
 
 /**
  * The comments of a card. `read` brings them, `write` adds one and `erase` takes one out; without those two it is only for reading.

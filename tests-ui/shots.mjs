@@ -105,7 +105,7 @@ if ("signin-unlink-panel signin-other-account signin-people-panel".includes(only
 }
 // A card of hers, which he changed.
 const BY = "Encomendar as molduras";
-if (["signin-by-panel", "signin-by-talk-panel", "signin-by-archive-panel", "signin-by-door-panel"].some((name) => name.includes(only))) {
+if (["signin-by-panel", "signin-by-talk-panel", "signin-by-archive-panel", "signin-by-door-panel", "signin-by-name-panel"].some((name) => name.includes(only))) {
   accounts.names["ana@example.com"] = "Ana Souza";
   accounts.names["bo@example.com"] = "Bo Lima";
   const write = (method, path, body) => fetch(path, { method, headers: { "X-Boardlings": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json());
@@ -126,6 +126,13 @@ if (["signin-by-panel", "signin-by-talk-panel", "signin-by-archive-panel", "sign
     }
     await p.close();
   }
+  // Bo takes the name of the owner. Somebody else reads what the two of them said.
+  accounts.names["bo@example.com"] = "Ana Souza";
+  signed.command(["people", "add", "eve@example.com", "--space", "studio,garden"]);
+  const p = await browser.page({ anyCertificate: true });
+  await p.go(signed.url);
+  await enterAs(p, "bo@example.com");
+  await p.close();
 }
 const wrong = [];
 async function shoot(name, b, how, steps = []) {
@@ -214,6 +221,7 @@ try {
     await shoot(`signin-by-panel-${look}`, signed, door, [as("bo@example.com"), (p) => p.click(".card-open", BY)]);
     await shoot(`signin-by-archive-panel-${look}`, signed, door, [as("bo@example.com"), cards, tab("done"), (p) => p.click("#column-done .stored-open"), (p) => p.click(".stored summary", "Lixar o batente"), (p) => p.click(".stored .fold > summary", "Histórico"), (p) => p.has(".stored .said li", "Criou")]);
     await shoot(`signin-by-door-panel-${look}`, signed, door, [as("bo@example.com"), (p) => p.click(".card-open", "O pagamento demorou"), (p) => p.click(".fold > summary", "Sobre este cartão"), (p) => p.has("#drawer .facts", "Criado por"), (p) => p.run(() => document.querySelector("#drawer .facts").scrollIntoView())]);
+    await shoot(`signin-by-name-panel-${look}`, signed, door, [as("eve@example.com"), (p) => p.click(".space-pick", "Studio"), (p) => p.click(".card-open", BY), (p) => p.has(".talk li", "carvalho"), (p) => p.run(() => document.querySelector(".talk").scrollIntoView())]);
     await shoot(`signin-by-talk-panel-${look}`, signed, door, [as("bo@example.com"), (p) => p.click(".card-open", BY), (p) => p.has(".talk li", "carvalho"), (p) => p.click(".fold > summary", "Histórico"), (p) => p.has(".said li", "Criou"), (p) => p.run(() => document.querySelector(".talk").scrollIntoView())]);
     await shoot(`signin-other-account-${look}`, signed, door, [(p) => p.click("#account-go"), (p) => p.click("a", "eve@"), (p) => p.until("the refusal", () => document.querySelector(".after"))]);
     await shoot(`machines-working-${look}`, group, page, [cards, tab("working")]);

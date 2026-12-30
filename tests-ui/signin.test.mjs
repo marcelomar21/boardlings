@@ -103,7 +103,7 @@ test("an owner enters, changes the list, and a guest sees only what was chosen",
   await ana.close(); await bo.close();
 });
 test("a card says \"you\" to whoever made it, and a name to the others", async () => {
-  provider.names[ANA] = "Ana Souza";
+  Object.assign(provider.names, { [ANA]: "Ana Souza", [BO]: "Bo Lima" });
   b.command(["people", "add", BO, "--space", "studio"]);
   const [ana, bo] = [await open(), await open({ language: "pt-BR", width: 390, height: 844, touch: true })];
   await enterAs(ana, ANA); await enterAs(bo, BO);
@@ -121,13 +121,13 @@ test("a card says \"you\" to whoever made it, and a name to the others", async (
   await bo.run(() => [...document.querySelectorAll(".card-open")].find((c) => c.textContent.includes("Order the frames")).click());
   await bo.click(".fold > summary", "Sobre este cartão");
   await bo.has("#drawer .facts", "Criado por");
-  assert.equal((await facts(bo))["Criado por"], "Ana Souza");
+  assert.equal((await facts(bo))["Criado por"], "Ana Souza · Dono");
   assert.ok(await fits(bo));
   await bo.type("#field-note", "Sem moldura dourada");
   await bo.click("#drawer form .button.strong");
   // Ana still has the card open, and reads who changed it without opening it again.
   await ana.has("#drawer .facts", "Updated by");
-  assert.deepEqual([(await facts(ana))["Created by"], (await facts(ana))["Updated by"]], ["You", "bo"]);
+  assert.deepEqual([(await facts(ana))["Created by"], (await facts(ana))["Updated by"]], ["You", "Bo Lima · Guest"]);
   // What each one said, to each one. Only an owner takes out what others wrote.
   const talk = (p) => p.run(() => [...document.querySelectorAll(".talk .said li")].map((x) => [x.querySelector("strong").textContent, !!x.querySelector("button")]));
   await ana.click(".talk > summary");
@@ -141,10 +141,10 @@ test("a card says \"you\" to whoever made it, and a name to the others", async (
   await bo.click(".talk form .button");
   await bo.has(".talk li", "Carvalho claro");
   await ana.has(".talk li", "Carvalho claro");
-  assert.deepEqual([await talk(ana), await talk(bo)], [[["You", true], ["bo", true]], [["Ana Souza", false], ["Você", true]]]);
+  assert.deepEqual([await talk(ana), await talk(bo)], [[["You", true], ["Bo Lima · Guest", true]], [["Ana Souza · Dono", false], ["Você", true]]]);
   await bo.click(".fold > summary", "Histórico");
   await bo.has(".fold .said li", "Criou o cartão.");
-  assert.deepEqual(await bo.run(() => [...document.querySelectorAll(".fold:not(.talk) .said strong")].map((x) => x.textContent)), ["Você", "Ana Souza"]);
+  assert.deepEqual(await bo.run(() => [...document.querySelectorAll(".fold:not(.talk) .said strong")].map((x) => x.textContent)), ["Você", "Ana Souza · Dono"]);
   await bo.click(".talk .said li button");
   await bo.click(".talk .said .button.danger");
   await bo.until("one comment", () => document.querySelectorAll(".talk .said li").length === 1);
@@ -155,6 +155,23 @@ test("a card says \"you\" to whoever made it, and a name to the others", async (
   await ana.click(".fold > summary", "About this card");
   await ana.has("#drawer .facts", "Created");
   assert.ok(!("Created by" in await facts(ana)));
+  // Bo takes the name of the owner, and then the word for whoever is looking. What Bo did is still of a guest, in words, with the address.
+  for (const name of ["Ana Souza", "You"]) {
+    provider.names[BO] = name;
+    const again = await open();
+    await enterAs(again, BO); await again.close();
+    await ana.go(b.url);
+    await ana.click(".space-pick", "Studio");
+    await ana.click(".card-open", "Order the frames");
+    await ana.click(".fold > summary", "About this card");
+    await ana.has("#drawer .facts", "Updated by");
+    assert.deepEqual([(await facts(ana))["Created by"], (await facts(ana))["Updated by"]], ["You", `${name} (bo) · Guest`]);
+    await ana.click(".fold > summary", "History");
+    await ana.has(".fold .said li", "Created the card.");
+    assert.deepEqual(await ana.run(() => [...document.querySelectorAll(".fold:not(.talk) .said strong")].map((x) => x.textContent)), [`${name} (bo) · Guest`, "You"]);
+    await ana.key("Escape");
+  }
+  delete provider.names[BO];
   clean(ana); clean(bo);
   await ana.close(); await bo.close();
   b.command(["people", "remove", BO]);

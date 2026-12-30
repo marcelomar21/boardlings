@@ -798,13 +798,13 @@ async fn a_folder_of_version_0_4_0_with_people_goes_there_and_back() {
     // And here again.
     let r = with_accounts();
     assert_eq!(sent(&r, &ana, "GET", &format!("{path}/comments?space=studio"), json!({})).await.json(), seen[0]);
-    assert_eq!(seen[0]["comments"].as_array().unwrap().iter().map(|c| c["who"].clone()).collect::<Vec<_>>(), [json!({ "kind": "person", "name": "bo" }), json!({ "kind": "you" })]);
+    assert_eq!(seen[0]["comments"].as_array().unwrap().iter().map(|c| c["who"].clone()).collect::<Vec<_>>(), [json!({ "kind": "person", "name": "bo", "role": "guest" }), json!({ "kind": "you" })]);
     let story = sent(&r, &bo, "GET", &format!("{path}/history?space=studio"), json!({})).await.json()["history"].as_array().unwrap().clone();
     let (own, theirs) = story.split_at(seen[1]["history"].as_array().unwrap().len());
     assert_eq!(json!(own), seen[1]["history"]);
     assert_eq!(theirs.iter().map(|l| l["who"].clone()).collect::<Vec<_>>(), [json!({ "kind": "person" }), json!({ "kind": "person" })]);
     let away = sent(&r, &ana, "GET", "/api/archive?space=studio&search=by", json!({})).await.json()["cards"][0].clone();
-    let bo_did = json!({ "kind": "person", "name": "bo" });
+    let bo_did = json!({ "kind": "person", "name": "bo", "role": "guest" });
     assert_eq!((&away["madeBy"], &away["provedBy"], away.get("archivedBy")), (&bo_did, &bo_did, None), "Bo does not get the blame for what was done there: {away}");
     drop(r);
     let r = start(&t.0, &[]);

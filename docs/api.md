@@ -22,9 +22,18 @@ Only with `--sign-in`. Without it none of this exists: `/api/people` is a 404 fo
 - `POST /enter` answers 403 `no_access_key`, unless the board has `--spare-key`. Whoever enters with the key has the rights of an owner.
 - `GET /api/board` also has `signIn: true` and `me: { email, role: "owner" | "guest", t3 }`, or `null` for the access key. A key of an agent does not get these.
 
-A card also has `madeBy`, who made it, `changedBy`, who changed it last, `provedBy`, who gave its `proof`, and `archivedBy`, who put it in the archive: `{ kind: "you" }` for that person, `{ kind: "person", name }` for the others, `{ kind: "agent", name }` for an agent, and `{ kind: "door", name }` for a card that came through a [door](#doors-for-errors), which is never of a person. The `who` of a comment and of a line of the history says the same. Every answer, the live line and MCP do it. When nobody knows who it was, a field of the card is not there, and `who` is `{ kind: "person" }` without a name: from before accounts, or with the access key. What the board does by itself, the example and the cards of T3 Code have no such fields. `source` goes on being `you` for a card of any person.
+A card also has `madeBy`, who made it, `changedBy`, who changed it last, `provedBy`, who gave its `proof`, and `archivedBy`, who put it in the archive: `{ kind: "you" }` for that person, `{ kind: "person", name, role }` for the others, `{ kind: "agent", name }` for an agent, and `{ kind: "door", name }` for a card that came through a [door](#doors-for-errors), which is never of a person. The `who` of a comment and of a line of the history says the same. Every answer, the live line and MCP do it. When nobody knows who it was, a field of the card is not there, and `who` is `{ kind: "person" }` without a name and without a role: from before accounts, or with the access key. What the board does by itself, the example and the cards of T3 Code have no such fields. `source` goes on being `you` for a card of any person.
 
-`name` is what the account provider calls the person. An email address is never one: when the provider sends the address there, whole or inside a name, or sends nothing, `name` is the first word of the address, such as `ana` for `ana.souza@example.com`. Addresses are only for the owners, in `GET /api/people`, and each person gets their own in `me`.
+`role` is what the person is on this board: `owner`, `guest`, or `left` when they are not on the list any more. The board says it, as the list is now, so it is what to trust. **A name proves nothing:** `name` is what the account provider calls the person, and most providers let people choose that. So the board never gives a name alone when it could be of somebody else. The beginning of the address of that person comes after it, in brackets, as in `Ana Souza (bo.lima)`:
+
+- when a guest has the name of anybody else who is or was on the list, or one that has the whole name of an owner in it. An owner only gets brackets when another owner has the same name.
+- when it is the name of an agent or of a door, or a word that the board uses, such as *You*, *Someone*, *Owner* or *The board*, in English or in Portuguese.
+- when a guest comes in with another name than before. What they had written shows the new name too, always with the brackets from then on.
+- when it mixes alphabets in one word, or has rare letters, so nobody can tell how it reads.
+
+Names are compared without capitals, accents, spaces, signs and characters that nobody sees, and with the letters of other alphabets as the ones they look like. Brackets and dots that somebody wrote in their own name do not stay in it, so those are always from the board. When two people have the same name and the same beginning, a short code comes after it, never the rest of the address. A guest may find out this way that a name is taken, also when it is by somebody in a space that they do not open.
+
+An email address is never one: when the provider sends the address there, whole or inside a name, or sends nothing, `name` is the first word of the address, such as `ana` for `ana.souza@example.com`. Whole addresses are only for the owners, in `GET /api/people`, and each person gets their own in `me`.
 
 An owner opens everything. A guest opens only the spaces they were given. For a guest, `?space=all` is all of theirs, no `space` is the first of theirs, any other space is a 404 `no_space`, and `spaces`, `list` and `threads` count only theirs. A guest who may not see T3 Code gets `t3: null` and none of its cards, neither at rest nor in the counts, and each of those cards answers 404 by its id.
 
@@ -45,7 +54,7 @@ An owner opens everything. A guest opens only the spaces they were given. For a 
 
 For owners:
 
-- `GET /api/people` → `{ people: [{ email, name, role, spaces, t3, created, linked }], me, signIn }`. `name`: what the others read on the cards. `linked`: they have come in, so their address opens the board only with that account.
+- `GET /api/people` → `{ people: [{ email, name, role, spaces, t3, created, linked }], me, signIn }`. `name`: what the others read on the cards, with the brackets if there are any. `linked`: they have come in, so their address opens the board only with that account.
 - `POST /api/people` `{ email, role, spaces?, t3? }` adds or changes somebody → the new list. 422 `bad_email`, `no_spaces` or `too_many_people`, 409 `last_owner`.
 - `DELETE /api/people/:email` → the new list. Their sessions end in the same step, and their live lines close.
 - `DELETE /api/people/:email/account` unlinks the account → the new list. The next one that comes in with this address is the one that stays. Their sessions end too.

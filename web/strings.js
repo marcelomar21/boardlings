@@ -181,7 +181,7 @@ const en = {
   peopleReleaseAsk: "Unlink the account of {email}? They are signed out, and the next account that comes in with this address is the one that stays.",
   peopleReleaseMe: "Unlink your own account, {email}? You are signed out, and the next account that comes in with this address is the one that stays.",
   peopleSpaces: "Spaces this person opens", peopleT3: "Also show the T3 Code cards of these spaces", peopleFull: "The list is full. Remove somebody first.",
-  email: "Email address", role: "Role", roleGuest: "Guest", roleOwner: "Owner", cancel: "Cancel",
+  email: "Email address", role: "Role", roleGuest: "Guest", roleOwner: "Owner", roleLeft: "No longer here", cancel: "Cancel",
   badEmail: "Type a whole email address, such as ana@example.com.", needSpace: "Choose at least one space.", lastOwner: "This is the last owner. Make somebody else an owner first.",
 
   untitled: "Untitled", stepFinished: "Finished: {title}", stepFinishedDoor: "Finished a card from the door {name}", stepSilent: "No signal for 20 minutes",
@@ -407,7 +407,7 @@ const pt = {
   peopleReleaseAsk: "Desvincular a conta de {email}? Essa pessoa sai de todos os aparelhos, e a próxima conta que entrar com este e-mail é a que fica.",
   peopleReleaseMe: "Desvincular a sua conta, {email}? Você sai de todos os aparelhos, e a próxima conta que entrar com este e-mail é a que fica.",
   peopleSpaces: "Espaços que esta pessoa abre", peopleT3: "Mostrar também os cartões do T3 Code desses espaços", peopleFull: "A lista está cheia. Tire alguém primeiro.",
-  email: "E-mail", role: "Papel", roleGuest: "Convidado", roleOwner: "Dono", cancel: "Cancelar",
+  email: "E-mail", role: "Papel", roleGuest: "Convidado", roleOwner: "Dono", roleLeft: "Não está mais aqui", cancel: "Cancelar",
   badEmail: "Digite o e-mail inteiro, como ana@example.com.", needSpace: "Escolha pelo menos um espaço.", lastOwner: "Este é o último dono. Escolha outro dono primeiro.",
 
   untitled: "Sem título", stepFinished: "Concluiu: {title}", stepFinishedDoor: "Concluiu um cartão da porta {name}", stepSilent: "Sem sinal há 20 minutos",

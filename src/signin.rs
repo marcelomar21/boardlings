@@ -480,7 +480,13 @@ pub(crate) async fn back(State(a): State<Arc<App>>, h: HeaderMap, Query(q): Quer
 
 // ---- the list, for the owners ----
 fn list(a: &App, sees: &Sees) -> Res<Json<Value>> {
-    let all: Vec<Value> = a.access.people()?.into_iter().map(|p| json!({ "email": p.email, "name": p.name, "role": p.role(), "t3": p.t3, "spaces": p.spaces, "created": p.created, "linked": p.linked })).collect();
+    let known = a.access.known()?;
+    let all: Vec<Value> = a
+        .access
+        .people()?
+        .into_iter()
+        .map(|p| json!({ "email": p.email, "name": known.get(&p.id).and_then(|k| k.name.as_ref()).unwrap_or(&p.name), "role": p.role(), "t3": p.t3, "spaces": p.spaces, "created": p.created, "linked": p.linked }))
+        .collect();
     Ok(Json(json!({ "people": all, "me": sees.person.as_ref().map(|p| &p.email), "signIn": a.signin.is_some() })))
 }
 /// Whoever asks on the board. An owner until the last moment: `people.rs` looks again in the step that writes.

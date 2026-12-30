@@ -1,19 +1,25 @@
 //! The people who enter with an account: who they are, what each one opens, and their sessions. Everything is in tables of its own, in
 //! `board.db`: an earlier version does not read them, so it lets none of these people in.
 use crate::access::{has_space, Access, SESSION_DAYS};
+use crate::names;
 use crate::spaces::no_space;
 use crate::store::{fail, Fail, Res};
 use crate::util::{self, lock};
 use axum::http::Method;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 pub const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS people(email TEXT PRIMARY KEY, owner INTEGER NOT NULL, t3 INTEGER NOT NULL, created TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS people_spaces(email TEXT NOT NULL, space TEXT NOT NULL, PRIMARY KEY(email,space));
     CREATE TABLE IF NOT EXISTS people_sessions(hash TEXT PRIMARY KEY, email TEXT NOT NULL, expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS people_accounts(email TEXT NOT NULL, provider TEXT NOT NULL, account TEXT NOT NULL, PRIMARY KEY(email,provider));
-    CREATE TABLE IF NOT EXISTS people_names(id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT NOT NULL);";
+    CREATE TABLE IF NOT EXISTS people_names(id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS people_called(n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, name TEXT NOT NULL, UNIQUE(id,name));";
+/// How many of the names that somebody had are kept, besides the first.
+const CALLED: i64 = 30;
 /// Somebody who comes back to the list is a new person. The one who left keeps the name on the cards, without the address.
 const NAME: usize = 60;
 const PEOPLE: i64 = 200;
@@ -23,7 +29,7 @@ const PEOPLE: i64 = 200;
 pub struct Person {
     /// Stays on the cards when everything else here is gone.
     pub id: String,
-    /// What the others read on the cards. From the provider, or the first word of the address. Never the address: see `shown`.
+    /// From the provider, or the first word of the address. Never the address: see `shown`. What the others read may have more: see `Known`.
     pub name: String,
     pub email: String,
     pub owner: bool,
@@ -68,6 +74,19 @@ pub fn owner_only() -> Fail {
 pub fn sign_in_first() -> Fail {
     Fail(401, "enter", "Sign in first.".into())
 }
+/// Somebody as the others know them, also after they left the list. The board says it, and not that person: a guest who calls themselves as an
+/// owner does gets the beginning of their own address after the name, and is a `guest` next to it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Known {
+    /// `Ana Souza`, or `Ana Souza (bo.lima)` when the name alone could be of somebody else. `None`: there is none that can be shown.
+    pub name: Option<String>,
+    /// `owner`, `guest`, or `left`, as the list is now.
+    pub role: &'static str,
+    /// What is in the brackets.
+    mark: Option<String>,
+}
+/// Everybody by id, and the state of the file that it was made from.
+pub(crate) type Book = ((i64, i64), Arc<HashMap<String, Known>>);
 /// What came of asking for a session.
 #[derive(Debug, PartialEq)]
 pub enum Opened {
@@ -131,8 +150,9 @@ fn shown(name: &str, email: Option<&str>) -> String {
         // Also without the sign, as in `ana.souza at example.com`, or only all that comes before it.
         n.contains(at_sign) || email.as_deref().and_then(|e| e.split_once('@')).is_some_and(|(own, domain)| n.contains(domain) || n == own && first_word(own) != own)
     };
+    // The signs that the board itself writes around a name come out after that, since an address is known by its own.
     match name {
-        Some(n) if !tells(&n) => n,
+        Some(n) if !tells(&n) && !names::own(&n).is_empty() && !tells(&names::own(&n)) => util::clip(&names::own(&n), NAME),
         // Of somebody who left the list, the only address there is may be the one in the name.
         n => first_word(email.or(n.as_deref().and_then(|n| n.split_whitespace().find(|w| w.contains(at_sign)))).unwrap_or_default()),
     }
@@ -146,7 +166,91 @@ pub fn clean_names(c: &Connection) -> rusqlite::Result<()> {
             c.execute("UPDATE people_names SET name=?2 WHERE id=?1 AND name=?3", [&id, &good, &name])?;
         }
     }
+    // Whoever was already in had that name.
+    c.execute("INSERT OR IGNORE INTO people_called(id,name) SELECT id,name FROM people_names WHERE name<>'' AND (email IS NULL OR email IN (SELECT email FROM people_accounts))", [])?;
     Ok(())
+}
+/// Everybody who is or was on the list, by id, as the others know them.
+///
+/// The name alone is not enough when it reads as a word of the board, as an agent or a door, as somebody else who is or was here, or as
+/// nobody can tell, and when it is not the one they came in with: what they wrote before goes on being of the same person. An owner is
+/// only told apart from the other owners, so that no guest puts brackets after the name of an owner by taking it.
+fn everybody(c: &Connection) -> Res<HashMap<String, Known>> {
+    struct Row {
+        id: String,
+        email: Option<String>,
+        name: String,
+        mark: Option<String>,
+        owner: Option<bool>,
+        /// The names they had here, and since when.
+        had: Vec<(String, i64)>,
+    }
+    let mut had: HashMap<String, Vec<(String, i64)>> = HashMap::new();
+    for r in c.prepare("SELECT id,name,n FROM people_called ORDER BY n")?.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get(2)?)))? {
+        let (id, name, n) = r?;
+        let (all, look) = (had.entry(id).or_default(), names::look(&name));
+        if !all.iter().any(|h| h.0 == look) {
+            all.push((look, n));
+        }
+    }
+    let rows: Vec<Row> = c
+        .prepare("SELECT id,n.email,name,mark,p.owner FROM people_names n LEFT JOIN people p ON p.email=n.email ORDER BY n.rowid")?
+        .query_map([], |r| Ok(Row { id: r.get(0)?, email: r.get(1)?, name: r.get(2)?, mark: r.get(3)?, owner: r.get(4)?, had: vec![] }))?
+        .map(|r| r.map(|r| Row { had: had.remove(&r.id).unwrap_or_default(), ..r }))
+        .collect::<Result<_, _>>()?;
+    let taken: Vec<String> = c.prepare("SELECT name FROM keys UNION SELECT name FROM doors")?.query_map([], |r| r.get::<_, String>(0))?.map(|n| n.map(|n| names::look(&n))).collect::<Result<_, _>>()?;
+    let before = |r: &Row| r.email.as_deref().and_then(|e| e.split('@').next()).map(String::from);
+
+    // Who reads as what, now: by the name, and by what comes before the `@`, which is the name of whoever has not come in yet.
+    let mut now: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut once: HashMap<&str, Vec<(usize, i64)>> = HashMap::new();
+    for (i, r) in rows.iter().enumerate() {
+        let (name, own) = (names::look(&r.name), before(r).map(|b| names::look(&b)));
+        for look in own.filter(|o| *o != name).into_iter().chain([name]).filter(|l| !l.is_empty()) {
+            now.entry(look).or_default().push(i);
+        }
+        r.had.iter().for_each(|(look, n)| once.entry(look.as_str()).or_default().push((i, *n)));
+    }
+    let mut all: Vec<(String, Option<String>)> = vec![];
+    for (i, r) in rows.iter().enumerate() {
+        let (look, owner) = (names::look(&r.name), r.owner == Some(true));
+        let since = r.had.iter().find(|h| h.0 == look).map_or(i64::MAX, |h| h.1);
+        let others = || now.get(&look).into_iter().flatten().filter(|j| **j != i).map(|j| &rows[*j]);
+        let twice = if owner {
+            others().any(|o| o.owner == Some(true))
+        } else {
+            // A name that somebody had first stays theirs. One that they took later, and left, does not.
+            others().next().is_some() || once.get(look.as_str()).into_iter().flatten().any(|(j, n)| *j != i && *n < since) || r.had.len() > 1 || rows.iter().any(|o| o.owner == Some(true) && names::within(&r.name, &o.name))
+        };
+        let told = r.mark.is_some() || twice || look.is_empty() || names::reserved(&r.name) || names::unclear(&r.name) || taken.contains(&look);
+        // Without the brackets that only the board writes. Of somebody who left there is no address, and what they had after the name stays.
+        let mark = before(r).map(|b| util::clip(&b.replace(|c| "()[]{}<>".contains(c), ""), NAME)).filter(|b| !b.is_empty()).or(r.mark.clone());
+        all.push((look, mark.filter(|_| told && !r.name.is_empty())));
+    }
+    let mut same: HashMap<(&str, String), usize> = HashMap::new();
+    for (look, mark) in &all {
+        if let Some(m) = mark {
+            *same.entry((look, m.to_lowercase())).or_default() += 1;
+        }
+    }
+    Ok(rows
+        .iter()
+        .zip(&all)
+        .map(|(r, (look, mark))| {
+            // The same name and the same beginning, at two addresses: a short code, which tells them apart and says nothing of the rest.
+            let mark = mark.as_ref().map(|m| if same[&(look.as_str(), m.to_lowercase())] > 1 { format!("{m} {}", &util::sha(&format!("person {}", r.id))[..4]) } else { m.clone() });
+            let name = Some(match &mark {
+                Some(m) => format!("{} ({m})", r.name),
+                None => r.name.clone(),
+            });
+            let role = match r.owner {
+                Some(true) => "owner",
+                Some(false) => "guest",
+                None => "left",
+            };
+            (r.id.clone(), Known { name: name.filter(|_| !r.name.is_empty()), role, mark })
+        })
+        .collect())
 }
 /// A name as a card shows it: one line, and nothing that nobody sees.
 fn plain(name: &str) -> Option<String> {
@@ -215,7 +319,7 @@ impl Access {
             if t.query_row("SELECT count(*) FROM people", [], |r| r.get::<_, i64>(0))? > PEOPLE {
                 return fail(422, "too_many_people", "The list is full. Remove somebody first.");
             }
-            t.execute("INSERT OR IGNORE INTO people_names VALUES(?1,?2,?3)", params![util::new_id(), email, first_word(&email)])?;
+            t.execute("INSERT OR IGNORE INTO people_names(id,email,name) VALUES(?1,?2,?3)", params![util::new_id(), email, first_word(&email)])?;
             t.execute("DELETE FROM people_spaces WHERE email=?1", [&email])?;
             for s in spaces.iter().filter(|_| !owner) {
                 t.execute("INSERT OR IGNORE INTO people_spaces VALUES(?1,?2)", [&email, s])?;
@@ -235,11 +339,13 @@ impl Access {
             let mut c = lock(&self.con);
             let t = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
             by.may(&t)?;
+            // What the others read after the name stays with it, and the rest of the address goes away.
+            let mark = read(&t, &email)?.map(|p| everybody(&t).map(|all| all.get(&p.id).and_then(|k| k.mark.clone()))).transpose()?.flatten();
             let there = t.execute("DELETE FROM people WHERE email=?1", [&email])? > 0;
             for table in ["people_spaces", "people_sessions", "people_accounts"] {
                 t.execute(&format!("DELETE FROM {table} WHERE email=?1"), [&email])?;
             }
-            t.execute("UPDATE people_names SET email=NULL WHERE email=?1", [&email])?;
+            t.execute("UPDATE people_names SET email=NULL, mark=?2 WHERE email=?1", params![email, mark])?;
             if there {
                 by.keep_an_owner(&t)?;
             }
@@ -287,15 +393,31 @@ impl Access {
         if let Some(name) = name.filter(|n| plain(n).is_some()) {
             t.execute("UPDATE people_names SET name=?2 WHERE email=?1", [email, &shown(name, Some(email))])?;
         }
+        // From here on they may write something with it.
+        t.execute("INSERT OR IGNORE INTO people_called(id,name) SELECT id,name FROM people_names WHERE email=?1 AND name<>''", [email])?;
+        t.execute(
+            "DELETE FROM people_called WHERE id=(SELECT id FROM people_names WHERE email=?1) AND n>(SELECT min(n) FROM people_called x WHERE x.id=people_called.id)
+             AND n NOT IN (SELECT n FROM people_called x WHERE x.id=people_called.id ORDER BY n DESC LIMIT ?2)",
+            params![email, CALLED],
+        )?;
         let s = util::random(32);
         t.execute("DELETE FROM people_sessions WHERE expires<?1", [util::now_s()])?;
         t.execute("INSERT INTO people_sessions VALUES(?1,?2,?3)", params![util::sha(&s), email, util::now_s() + SESSION_DAYS * 86400])?;
         t.commit()?;
         Ok(Opened::In(s))
     }
-    /// The name on a card, also of somebody who is not on the list any more. `None`: there is none that can be shown.
-    pub fn name_of(&self, id: &str) -> Res<Option<String>> {
-        Ok(lock(&self.con).query_row("SELECT name FROM people_names WHERE id=?1 AND name<>''", [id], |r| r.get(0)).optional()?)
+    /// Everybody who is or was on the list, by id, as the others know them. Worked out again only when something in the file changed.
+    pub fn known(&self) -> Res<Arc<HashMap<String, Known>>> {
+        let c = lock(&self.con);
+        // The first one goes up when another program writes, such as `boardlings key new`, and the second one when this one does.
+        let mark: (i64, i64) = c.query_row("SELECT (SELECT data_version FROM pragma_data_version), total_changes()", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let mut kept = lock(&self.everybody);
+        if let Some((_, all)) = kept.as_ref().filter(|k| k.0 == mark) {
+            return Ok(all.clone());
+        }
+        let all = Arc::new(everybody(&c)?);
+        *kept = Some((mark, all.clone()));
+        Ok(all)
     }
     /// Who holds this session, as the list is now: what an owner changes is true for the next request.
     pub fn session_person(&self, s: &str) -> Res<Option<Person>> {

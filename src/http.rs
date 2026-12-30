@@ -174,18 +174,23 @@ impl App {
         v
     }
     /// Says who did each thing in `v`: who made, changed, proved and put away a card, who wrote a comment and who is in a line of the history.
-    /// `you` to that person, and a name to the others. Somebody is only ever named to whoever sees something they did, and only by that name.
+    /// `you` to that person, and to the others a name and what they are here. The name is one that the person chose, and the board puts more
+    /// after it when it could be of somebody else: see `Known`. Somebody is only ever named to whoever sees something they did, and only so.
     /// Without accounts nobody is told apart, so all of it is as it was before them.
     fn sign(&self, v: &mut Value, sees: &Sees) {
         let me = sees.person.as_ref().map(|p| p.id.as_str());
-        let mut names: HashMap<String, Option<String>> = HashMap::new();
+        let mut known = None;
         let mut person = |id: &str| -> Option<Value> {
             if me == Some(id) {
                 return Some(json!({ "kind": "you" }));
             }
             // A name that cannot be read now is as good as not known. An id never takes its place.
-            let name = names.entry(id.into()).or_insert_with(|| self.access.name_of(id).ok().flatten());
-            name.as_ref().map(|n| json!({ "kind": "person", "name": n }))
+            let k = known.get_or_insert_with(|| self.access.known().unwrap_or_default()).get(id)?;
+            let mut who = json!({ "kind": "person", "role": k.role });
+            if let Some(name) = &k.name {
+                who["name"] = json!(name);
+            }
+            Some(who)
         };
         for (key, all) in v.as_object_mut().into_iter().flatten() {
             let all: Vec<&mut Value> = match all {
