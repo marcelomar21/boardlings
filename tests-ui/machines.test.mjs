@@ -109,6 +109,31 @@ test("several machines: names, search, projects by machine, and one that stops a
   for (const x of [p, small]) assert.deepEqual(x.problems, []);
 });
 
+test("an agent of another machine: its conversation, readable names, its machine, and no nickname of an account", async (t) => {
+  const t3 = await fake(), nickname = "corner_desk", b = await board({ demo: false, t3: t3.origin }), p = await browser.page();
+  t.after(async () => { await p.close(); await b.close(); await t3.close(); });
+  const as = (it, kind, model) => Object.assign(it, { providerInstanceId: `${kind}_${nickname}`, model });
+  as(t3.threads[0], "codex", "gpt-5.1-codex"); as(t3.machines[0].threads[1], "claudeAgent", "claude-opus-5-6"); as(t3.machines[1].threads[0], "", "claude-opus-5-6");
+  await connect(b);
+  await p.go(b.url);
+  await p.until("all the cards", () => document.querySelectorAll(".card").length === 5);
+  const agent = (title) => p.run((title) => { const e = [...document.querySelectorAll(".agent")].find((a) => a.querySelector(".agent-name").textContent === title); return [...[".agent-step", ".agent-machine"].map((s) => e.querySelector(s).textContent), e.getAttribute("aria-label")]; }, title);
+  assert.deepEqual(await agent("Rewire the lamp"), ["Claude · Opus 5.6", ATTIC, `Rewire the lamp, ${ATTIC}, Working. Show only this conversation. Claude · Opus 5.6`]);
+  assert.deepEqual((await agent("Oil the hinges")).slice(0, 2), ["Agent · Opus 5.6", BARN]);
+  assert.deepEqual((await agent("Prune the roses")).slice(0, 2), ["Codex · GPT-5.1 Codex", "This computer"]);
+  await p.click(".card-open", "Rewire the lamp");
+  await p.has("#drawer .facts", "Opus 5.6");
+  await p.has("#drawer .facts", ATTIC);
+  assert.ok(!(await p.run(() => document.documentElement.outerHTML)).includes(nickname));
+  await p.key("Escape");
+  await p.type("#search", "opus 5.6 attic");
+  await p.until("by model and machine", () => [...document.querySelectorAll(".card h3")].map((x) => x.textContent).join() === "Rewire the lamp");
+  // The list of agents is narrow, and the name of a machine may be long.
+  const wide = () => [...document.querySelectorAll(".agent")].filter((a) => a.scrollWidth > a.clientWidth || [...a.querySelectorAll(".agent-text *")].some((e) => e.getBoundingClientRect().right > a.getBoundingClientRect().right + 1)).map((a) => a.textContent);
+  assert.deepEqual(await p.run(wide), []);
+  assert.deepEqual(p.problems, []);
+});
+
 test("another address: said first, and the old access given back before the new one begins", async (t) => {
   const old = await fakeT3([thread("a", "Prune the roses", "running")]), other = await fakeT3([thread("z", "Mow the lawn", "running")]);
   const b = await board({ demo: false, t3: old.origin }), p = await browser.page({ width: 390, height: 844, touch: true });
