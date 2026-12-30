@@ -301,7 +301,7 @@ async fn there_is_a_limit_to_what_others_may_bring() {
     let f = t3_code().await;
     let many = |n: usize| (0..n).map(|n| thread(&format!("n{n}"), "running", json!({}))).collect::<Vec<_>>();
     f.far("m-big", "Big", far(many(900), &[]));
-    f.far("m-heavy", "Heavy", far((0..120).map(|n| thread(&format!("h{n}"), "running", json!({ "title": "heavy", "bulk": "x".repeat(75_000) }))).collect(), &[]));
+    f.far("m-heavy", "Heavy", far((0..250).map(|n| thread(&format!("h{n}"), "running", json!({ "title": "heavy", "bulk": "x".repeat(36_000) }))).collect(), &[]));
     for n in 0..18 {
         f.far(&format!("m-{n:02}"), &format!("Shed {n}"), far(vec![], &[]));
     }
@@ -335,6 +335,18 @@ async fn a_name_is_only_text() {
     names.sort();
     assert_eq!((names[0], names[1]), ("", "<img src=x onerror=alert(1)>"));
     assert!(names[2].starts_with("Long ") && names[2].chars().count() == 60 && !names[2].chars().any(char::is_control) && !names[2].contains('\u{202e}'), "{:?}", names[2]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_cannot_pass_for_one_of_another_machine() {
+    let f = three().await;
+    let b = connected(&f).await;
+    studio(&b);
+    until(&b, "names", |b| !card(b, "attic chat")["project"].is_null()).await;
+    send(&b, Some("Attic"), "attic-lamp", "studio").await;
+    f.set(|f| f.threads.push(thread("trick", "running", json!({ "title": "trick", "projectId": "m-attic\u{1f}p2" }))));
+    let s = until(&b, "the trick", |b| !card(b, "trick").is_null()).await;
+    assert_eq!((card(&s, "trick")["space"].as_str(), card(&s, "attic chat")["space"].as_str()), (Some("main"), Some("studio")));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1256,13 +1256,16 @@ impl Reader {
             rows.retain(|r| seen.insert(r["threadId"].as_str().map(String::from)));
             rows.truncate(FAR_ROWS);
         }
+        // Such an id could be read as a project of another machine: see `project_key`.
+        let odd = |id: &str| id.contains(char::is_control);
+        rows.iter_mut().filter(|r| r["projectId"].as_str().is_some_and(odd)).for_each(|r| r["projectId"] = Value::Null);
         let new = rows.iter().filter_map(|r| r["projectId"].as_str()).any(|p| !self.projects.contains_key(p));
         if new && self.asked_projects.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
             self.asked_projects = Some(Instant::now());
             // Names are a nicety: the board works without them.
             if let Ok(Some(l)) = self.list(s, TOOLS[1], "projects", self.about(json!({}))).await {
                 let name = |p: &Value| Some((first(p, &["id", "projectId"])?, first(p, &["title", "name"])?));
-                self.projects = l.iter().filter_map(name).collect();
+                self.projects = l.iter().filter_map(name).filter(|p| !odd(&p.0)).collect();
             }
         }
         Ok(rows)
