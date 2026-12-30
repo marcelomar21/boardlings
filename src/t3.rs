@@ -840,13 +840,15 @@ impl T3 {
             };
             // Whatever is looked for after this connection is not the first look any more.
             first = false;
-            let began = Instant::now();
+            let mut began = Instant::now();
             let reader = reader.get_or_insert_with(|| Reader::new(&o, self.config.owner, None));
             let got = if util::now_s() >= s.expires {
                 Err(Trouble::Expired)
             } else {
                 let read = async {
                     self.who(reader, &s, &o, turn).await?;
+                    // The list of machines is asked for once, and may be slow. It says nothing of how long a reading takes.
+                    (began, reader.line.opening) = (Instant::now(), Duration::ZERO);
                     reader.read(&s).await
                 };
                 match self.during(turn, read).await {

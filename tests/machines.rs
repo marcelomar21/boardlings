@@ -220,6 +220,19 @@ async fn what_is_at_rest_stays_with_its_machine_in_contact_or_not() {
     assert!(card(&s, "attic rest").get("resting").is_none() && card(&s, "attic rest")["lostSince"].is_null());
 }
 
+/// The list of machines is asked for once, right after the approval. Its time is not the time of a reading, which the rest is ten times of.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_list_of_machines_does_not_slow_the_readings() {
+    let f = three().await;
+    f.set(|f| f.links_slow = Duration::from_secs(2));
+    let b = connected_with(&f, Setup { slowest: Some(60_000), machines: Some(60_000), ..Default::default() }).await;
+    until(&b, "the first reading", |b| !card(b, "near chat").is_null()).await;
+    let t = Instant::now();
+    f.set(|f| f.threads.push(thread("b", "running", json!({ "title": "near news" }))));
+    until(&b, "the second one", |b| !card(b, "near news").is_null()).await;
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed()); // it was 20 seconds at least
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_an_answer_takes_a_machine_out() {
     let f = three().await;
