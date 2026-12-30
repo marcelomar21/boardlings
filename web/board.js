@@ -106,6 +106,36 @@ function steady(cards, list) {
   if (order.some((x, i) => x !== cards[i])) waits = true;
   return order;
 }
+/** A click is lost when its card changes place between the press and the release. So meanwhile no card does, and only what they say is new. */
+function refill() {
+  waits = true;
+  for (const [id, r] of nodes.columns) for (const el of [...r.list.children]) { const card = S.cards.get(el.dataset.id); if (card?.column === id) cardNode(card); }
+}
+const HOLD = 5000; // a press that says nothing more for this long has ended somewhere else
+let hold = null;
+const press = (id, ms) => { S.pressed = id; clearTimeout(hold); hold = setTimeout(letGo, ms); };
+/** The press ended, or nobody knows of it any more: what waited for it takes its place. */
+export function letGo() {
+  if (!S.pressed) return;
+  clearTimeout(hold);
+  S.pressed = null;
+  act.late();
+  if (waits) render();
+}
+function presses() {
+  const it = (fn) => (event) => { if (S.pressed && event.isPrimary) fn(event); };
+  addEventListener("pointerdown", (event) => {
+    if (!event.isPrimary) return;
+    const card = event.button === 0 && event.target.closest("#columns .card");
+    if (card) press(card.dataset.id, HOLD); else letGo();
+  });
+  addEventListener("pointermove", it((event) => { if (event.buttons) press(S.pressed, HOLD); else letGo(); })); // it was released outside the window
+  addEventListener("pointerup", it(() => press(S.pressed, 350))); // its click comes right after, if there is one
+  addEventListener("click", letGo, true); // before the button hears of it, so the button works with what is new
+  addEventListener("pointercancel", it(letGo));
+  addEventListener("blur", letGo);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) letGo(); });
+}
 /** The person may have left that card: whatever waited takes its place. After the click that is on its way. */
 function release() { setTimeout(() => { if (waits) render(); }, 0); }
 /** The conversations that stopped and that nobody closed, the last to stop first. They are in a drawer, web/resting.js, and in no column. */
@@ -263,6 +293,7 @@ export function show(id) {
   for (const [key, r] of nodes.columns) r.tab.setAttribute("aria-current", String(key === id));
 }
 function renderColumns() {
+  if (S.pressed) return refill();
   const els = [], on = document.activeElement?.closest(".card")?.dataset.id;
   waits = false;
   for (const column of COLUMNS) {
@@ -521,10 +552,7 @@ export function mount(actions) {
   columns.addEventListener("keydown", walk);
   columns.addEventListener("focusout", release);
   for (const name of ["pointerdown", "keydown", "focusin"]) addEventListener(name, () => { touched = Date.now(); }, true);
-  let lift = null;
-  columns.addEventListener("pointerdown", (event) => { clearTimeout(lift); S.pressed = event.target.closest(".card")?.dataset.id ?? null; });
-  // A finger that lifts makes its click a moment later.
-  for (const name of ["pointerup", "pointercancel"]) addEventListener(name, () => { if (S.pressed) lift = setTimeout(() => { S.pressed = null; release(); }, 350); });
+  presses();
   byId("drawer").addEventListener("close", () => { S.opened = null; release(); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); }); // the day may have changed meanwhile
   byId("search").addEventListener("input", (event) => { S.search = event.target.value; render(); });

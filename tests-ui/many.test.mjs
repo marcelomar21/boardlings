@@ -240,9 +240,11 @@ test("a click that began before the news opens the card it began on", async (t) 
   const at = await p.spot(".card-open", "Second"), mouse = (type) => p.cdp("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: 1 });
   await mouse("mousePressed");
   await add(b, [{ title: "Late", due: day(-1) }]);
-  await becomes(p, ["First", "Second", "Late", "Third"]);
+  await sleep(300);
+  assert.deepEqual(await order(p), ["First", "Second", "Third"]);
   await mouse("mouseReleased");
   await p.until("the card", () => document.getElementById("drawer").open && document.getElementById("field-title").value === "Second");
+  await becomes(p, ["First", "Second", "Late", "Third"]);
 });
 
 test("the card in use stays on the page, however many are more urgent", async (t) => {

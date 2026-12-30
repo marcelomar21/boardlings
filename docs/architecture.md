@@ -54,6 +54,8 @@ Inside each one the oldest card goes first. No card is hidden by this. Today is 
 
 A card does not move while the person is on it: under a finger, open in the panel, or with the keyboard on it and in sight. What was above it stays above, what is new goes below, and the page scrolls as much as it takes for the card to stay under the eyes. When the person leaves it, or does nothing for two minutes, everything goes to its place. A change that the person makes on the page moves the card at once.
 
+From the press of a finger or of the mouse button on a card to its release, no card changes place, in any column: a browser loses the click when what was pressed moves meanwhile. What the cards say goes on being new. The events that would add, move or take away a card wait in line, and are played when the click arrives, before it is dealt with. The wait also ends when the press is cancelled, the window loses the focus, the mouse comes back without its button down, or nothing is heard of the press for five seconds.
+
 ## Cards for agents
 
 The person or an agent says that a card is for an agent. The space says what such a card has to answer. `rules.rs` puts both together when a card is read, and nothing of it is stored: a draft is stored in `next` like any other card, and shows in `you` while an answer is missing. So a change of the rules reaches every card at once, and open pages hear a `reset`. The same goes for the cards that only the person can settle.
