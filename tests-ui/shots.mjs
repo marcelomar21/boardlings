@@ -55,6 +55,20 @@ await builder("PATCH", "/api/cards/" + made[0], { nextStep: "Print a draft", due
 await builder("POST", `/api/cards/${made[0]}/work`, { step: "Drawing the letters" });
 await later.ask("POST", `/api/cards/${made[3]}/comments`, { text: "It took two coats." });
 for (const id of made.slice(3)) await later.ask("POST", `/api/cards/${id}/archive`);
+// Areas, and agents with a name.
+const parts = await board({ demo: false });
+for (const [name, color, state] of [["Shop window", "teal", "The first coat is dry, the second goes on tomorrow"], ["Menu", "amber", "Two soups to go"], ["Workshop", "purple", "Waiting for the key"], ["Garden", "green", ""], ["Old website", "slate", ""]]) await parts.ask("POST", "/api/areas", { name, color, state });
+const [painter, writer] = [parts.agent("painter"), parts.agent("writer")];
+for (const x of [{ name: "Bia", role: "Signs and paint", figure: "bell", key: "painter" }, { name: "Rui", role: "Words and prices", figure: "goblet", key: "writer" }, { name: "Nina", role: "Plants", figure: "spool", conversation: "Water the ferns" }]) await parts.ask("POST", "/api/agents", x);
+const placed = [];
+for (const c of [
+  { title: "Paint the frame", area: "shop-window", column: "next" }, { title: "List the soups", area: "menu", column: "next" }, { title: "Pick a color for the door", area: "shop-window", column: "you" }, { title: "Approve the prices", area: "menu", column: "you" },
+  { title: "Call the bank", column: "you" }, { title: "Sharpen the saws", area: "workshop", column: "next" }, { title: "Move the domain", area: "old-website", column: "you" },
+]) placed.push((await parts.ask("POST", "/api/cards", c)).id);
+await parts.ask("PATCH", "/api/areas/old-website", { archived: true });
+await painter("POST", `/api/cards/${placed[0]}/work`, { step: "First coat" });
+await writer("POST", `/api/cards/${placed[1]}/work`, { step: "Asking the kitchen" });
+const list = (name) => [(p) => p.click("#settings"), (p) => p.click(".drawer .actions .button", name)];
 const pick = (name) => async (p) => { await p.click(".space-pick", name); await cards(p); };
 const wrong = [];
 async function shoot(name, b, how, steps = []) {
@@ -104,6 +118,13 @@ try {
     await shoot(`later-finish-card-${look}`, later, page, [cards, tab("working"), (p) => p.click(".stamp")]);
     await shoot(`later-done-${look}`, later, page, [cards, tab("done")]);
     await shoot(`later-archive-panel-${look}`, later, page, [cards, tab("done"), (p) => p.click(".stored-open"), (p) => p.click(".stored summary", "Paint the back wall")]);
+    await shoot(`areas-board-${look}`, parts, page, [cards, tab("you")]);
+    await shoot(`areas-working-${look}`, parts, page, [cards, tab("working")]);
+    await shoot(`areas-chosen-${look}`, parts, page, [cards, tab("you"), (p) => p.click(".area-pick", "Shop window")]);
+    await shoot(`areas-panel-${look}`, parts, page, [cards, ...list("Areas"), (p) => p.click(".stored summary", "Shop window")]);
+    await shoot(`areas-open-card-${look}`, parts, page, [cards, tab("you"), (p) => p.click(".card-open", "Pick a color"), (p) => p.click(".extra > summary")]);
+    await shoot(`agents-panel-${look}`, parts, page, [cards, ...list("Agents with a name"), (p) => p.click(".stored summary", "Bia")]);
+    await shoot(`areas-portuguese-panel-${look}`, parts, { ...page, language: "pt-BR" }, [cards, ...list("Frentes"), (p) => p.click(".fold > summary", "Nova frente")]);
     if (dark) return;
     await shoot(`t3-not-found-${look}`, demo, page, [panel]);
     await shoot(`empty-${look}`, empty, page);
@@ -118,7 +139,7 @@ try {
   if (!only) await rest();
 } finally {
   await browser.close();
-  await Promise.all([demo, empty, linked, found, locked, shared, work, later].map((b) => b.close()));
+  await Promise.all([demo, empty, linked, found, locked, shared, work, later, parts].map((b) => b.close()));
   await t3.close();
 }
 console.log(wrong.length ? wrong.join("\n") : "The console was clean in every picture.");

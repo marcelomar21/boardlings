@@ -3,6 +3,7 @@
 import { h, icon, memory, safeUrl } from "/util.js";
 import { t, day, list } from "/strings.js";
 import { S, COLUMNS, spaceName, asksOf, askName } from "/board.js";
+import { areaNamed, areaOptions } from "/areas.js";
 
 const button = (key, fn, extra = "") => h("button", { type: "button", class: "button " + extra, text: t(key), on: { click: fn } });
 export function field(name, labelKey, control, { hint, optional } = {}) {
@@ -47,6 +48,23 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
   const controls = { title, note, column, nextStep, waitingFor, due, assignee, tags, project, link, proof, ...(space && { space }) };
   const where = () => (space ? space.value : home);
 
+  // ---- its area ----
+  const area = h("select", {}), areaMark = h("span", { class: "mark", data: { ask: "area" } }), areaField = labeled("area", t("fieldArea"), area, { extra: areaMark });
+  const areaAsked = () => forAgent() && asksOf(where()).some((x) => x.id === "area");
+  let drawnAreas = null;
+  /** Where the space has none, there is nothing to choose and nothing to see. */
+  function drawAreas(now = area.value) {
+    const options = areaOptions(where(), now), key = JSON.stringify([where(), options.map((x) => [x.value, x.text])]);
+    if (key !== drawnAreas) { drawnAreas = key; area.replaceChildren(...options); }
+    area.value = now;
+    if (area.selectedIndex < 0) area.value = "";
+    areaField.hidden = options.length < 2;
+    // Next to the questions when the space asks for it, and with the optional ones when it does not.
+    const home = areaAsked() ? areaSpot : areaRest;
+    if (areaField.parentNode !== home) home.append(areaField);
+  }
+  const areaSpot = h("div", { class: "area-spot" }), areaRest = h("div", { class: "area-spot" });
+
   // ---- who it is for ----
   const choice = (value, name, hint) => h("label", { class: "choice" }, h("input", { type: "radio", name: names, value }), h("span", {}, h("strong", { text: t(name) }), h("span", { class: "hint", text: t(hint) })));
   const who = h("fieldset", { class: "audience" }, h("legend", { text: t("whoFor") }), choice("you", "forMe", "forMeHint"), choice("agent", "forAgent", "forAgentHint"));
@@ -57,7 +75,7 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
   const asks = h("div", { class: "asks" }), answers = new Map(); // id → its text area
   let drawnAsks = null;
   function drawAsks() {
-    const list = asksOf(where()), key = JSON.stringify([list, forAgent(), fresh]);
+    const list = asksOf(where()).filter((x) => x.id !== "area"), key = JSON.stringify([list, forAgent(), fresh]);
     if (key === drawnAsks) return;
     drawnAsks = key;
     // On a card, an answer to something that is not asked any more is still there to be read.
@@ -80,7 +98,7 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
   // As the server counts it: a card that never said who it is for lacks nothing, also when an agent made it.
   let from = {}; // the card as the form shows it
   const asked = () => forAgent() && (fresh || from.for === "agent" || audience(from) === "you");
-  const lacking = () => (asked() ? asksOf(where()).filter((x) => !answers.get(x.id)?.value.trim()) : []);
+  const lacking = () => (asked() ? asksOf(where()).filter((x) => (x.id === "area" ? !area.value : !answers.get(x.id)?.value.trim())) : []);
 
   // ---- the parts that open when wanted ----
   const summary = h("span", { class: "hint" }), more = h("details", { class: "fold extra" }, h("summary", {}, t("more"), summary));
@@ -92,23 +110,23 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
   const say = (el, value) => { if (el.textContent !== value) el.textContent = value; }; // a screen reader hears it only when it changes
   /** Shows what goes with what was typed so far. */
   function follow() {
-    drawAsks();
+    drawAreas(); drawAsks();
     const agent = forAgent(), lacks = lacking(), over = column.value === "done";
     // An answer already written stays in sight, and goes with the card, whoever it is for.
     asks.hidden = !agent && ![...answers.values()].some((x) => x.value.trim()) && !asks.contains(document.activeElement);
     columnField.hidden = fresh && agent;
     waitField.hidden = columnField.hidden || column.value !== "waiting";
     proofField.hidden = columnField.hidden || !over || !(proves() || proof.value.trim() || card?.proof);
-    for (const mark of asks.querySelectorAll(".mark")) {
+    for (const mark of [...asks.querySelectorAll(".mark"), areaMark]) {
       const lack = lacks.some((x) => x.id === mark.dataset.ask), key = lack ? "missingMark" : "readyMark";
       if (mark.dataset.key !== key) { mark.dataset.key = key; mark.dataset.lack = String(lack); mark.replaceChildren(icon(lack ? "draft" : "done"), h("span", { text: t(key) })); }
-      mark.hidden = !asked() || over;
+      mark.hidden = !asked() || over || (mark === areaMark && !areaAsked());
     }
     status.hidden = !agent || over || !["you", "next"].includes(column.value);
     status.dataset.lack = String(!!lacks.length);
     say(status, status.hidden ? "" : lacks.length ? t("stillMissing", { what: list(lacks.map((x) => x.name)) }) : fresh || card.missing ? t("allThere") : "");
     say(go, t(!fresh ? "save" : !agent ? "add" : lacks.length ? "addDraft" : "addQueue"));
-    say(summary, [due.value && t("dueOn", { day: day(due.value) }), assignee.value.trim(), ...split(tags.value), project.value.trim()].filter(Boolean).join(" · "));
+    say(summary, [area.value && !areaAsked() && areaNamed(where(), area.value).name, due.value && t("dueOn", { day: day(due.value) }), assignee.value.trim(), ...split(tags.value), project.value.trim()].filter(Boolean).join(" · "));
   }
 
   // ---- values, as the API takes them ----
@@ -117,6 +135,7 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
     for (const key in controls) controls[key].value = key === "tags" ? (from.tags || []).join(", ") : from[key] || "";
     if (space && !space.value) space.value = last?.id || "";
     setFor(audience(from));
+    drawAreas(from.area || "");
     answers.clear();
     for (const [id, value] of Object.entries(from.brief || {})) { const area = h("textarea", { rows: 2, maxlength: 2000 }); area.value = value; area.dataset.name = askName(id, where()); answers.set(id, area); }
     drawnAsks = null;
@@ -124,10 +143,12 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
   }
   const read = () => ({
     title: words(title.value), note: note.value.trim(), column: fresh && forAgent() ? "next" : column.value, project: project.value.trim() || null, link: link.value.trim() || null,
-    for: forAgent() ? "agent" : "you", due: due.value || null, nextStep: words(nextStep.value) || null, waitingFor: (!waitField.hidden && words(waitingFor.value)) || null, assignee: words(assignee.value) || null, proof: (!proofField.hidden && words(proof.value)) || null,
+    for: forAgent() ? "agent" : "you", due: due.value || null, nextStep: words(nextStep.value) || null, waitingFor: (!waitField.hidden && words(waitingFor.value)) || null, assignee: words(assignee.value) || null, proof: (!proofField.hidden && words(proof.value)) || null, area: area.value || null,
     tags: split(tags.value), brief: Object.fromEntries([...answers].filter(([, x]) => !fresh || x.value.trim()).map(([id, x]) => [id, x.value.trim()])), ...(space && { space: space.value }),
   });
-  const blank = { title: "", column: "next", for: memory.get("last-for") || "you", space: last?.id };
+  // With only one area on the screen, a new card is for that one. It can be changed.
+  const [on, inIt] = S.area ? S.area.split("/") : [];
+  const blank = { title: "", column: "next", for: memory.get("last-for") || "you", space: last?.id, ...(on && on === (last ? last.id : home) && { area: inIt }) };
   const kept = fresh ? takeText() : null;
   fill(card || { ...blank, ...kept });
   let start = read(); // what the form had when it opened, or was last filled
@@ -152,7 +173,7 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
     if (key) { if (more.contains(controls[name])) more.open = true; controls[name].focus(); }
     return !!key;
   };
-  more.append(h("div", { class: "form" }, !fresh && who, fresh && field("nextStep", "fieldNextStep", nextStep, { optional: true }), field("due", "fieldDue", due, { optional: true }), field("assignee", "fieldAssignee", assignee, { optional: true }),
+  more.append(h("div", { class: "form" }, !fresh && who, areaRest, fresh && field("nextStep", "fieldNextStep", nextStep, { optional: true }), field("due", "fieldDue", due, { optional: true }), field("assignee", "fieldAssignee", assignee, { optional: true }),
     field("tags", "fieldTags", tags, { optional: true, hint: "fieldTagsHint" }), field("project", "fieldProject", project, { optional: true }), field("link", "fieldLink", link, { optional: true, hint: "linkHint" })));
   const known = (id, values) => h("datalist", { id }, ...[...new Set(values.filter(Boolean))].sort().slice(0, 50).map((value) => h("option", { value }))), all = [...S.cards.values()];
   const typing = () => { follow(); if (fresh) keepText(empty(typed()) ? null : typed()); };
@@ -172,7 +193,7 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
       finally { go.disabled = false; }
     },
   } },
-    back, fresh && who, field("title", "fieldTitle", title), space && field("space", "fieldSpace", space), asks,
+    back, fresh && who, field("title", "fieldTitle", title), space && field("space", "fieldSpace", space), asks, areaSpot,
     !fresh && field("nextStep", "fieldNextStep", nextStep, { optional: true }), field("note", "fieldNote", note, { optional: true }), columnField, waitField, proofField, more,
     known("projects", all.map((x) => x.project)), known("people", [S.rules[where()]?.owner, ...all.flatMap((x) => [x.assignee, x.waitingFor])]), status, notice, foot);
   title.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); form.requestSubmit(); } });

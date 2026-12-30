@@ -128,6 +128,7 @@ async fn a_conversation_that_starts_again_is_the_same_agent() {
     let s = b.state().await;
     assert_eq!((agent(&s, "crew-rui-secret")["card"].as_str(), agent(&s, "crew-rui-secret")["state"].as_str(), find(&s, "t3-a")["agent"]["name"].as_str()), (Some("t3-a"), Some("working"), Some("Rui SECRET")));
     assert_eq!((s["agents"].as_array().unwrap().len(), agent(&s, "t3-a").is_null()), (2, true));
+    let mut live = Live::open(b.port, &format!("/api/live?since={}", s["seq"]), &format!("Authorization: Bearer {plain}\r\n")).await;
     // Another conversation with the same title takes over: the agent moves with it.
     f.set(|f| {
         f.threads[0]["status"] = json!("idle");
@@ -150,7 +151,6 @@ async fn a_conversation_that_starts_again_is_the_same_agent() {
     for r in [b.with_key(&plain, "GET", "/api/board", json!({})).await.body, b.with_key(&plain, "GET", "/api/agents", json!({})).await.body] {
         assert!(!r.contains("SECRET") && !r.contains("crew-"), "{r}");
     }
-    let mut live = Live::open(b.port, "/api/live?since=1", &format!("Authorization: Bearer {plain}\r\n")).await;
     f.set(|f| f.threads.clear());
     b.until("resting again", |s| agent(s, "crew-rui-secret")["state"] == "idle").await;
     ask(&b, "POST", "/api/cards", json!({ "title": "the last one" })).await;

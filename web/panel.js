@@ -6,9 +6,11 @@ import { cardForm, field } from "/form.js";
 import { rulesForm } from "/settings.js";
 import { comments, history } from "/talk.js";
 import { archive, proofOf, storable } from "/archive.js";
+import { areasPanel, anyArea, areaOf, areaOptions } from "/areas.js";
+import { crewPanel } from "/crew.js";
 import { S, many, current, spaceName, columnName, agentStateName, reasonName, pullLabel, linkName, stepOf, toast, cardEl, whyLines, missingNames } from "/board.js";
 
-let act = {}, view = null; // view: { kind: "card" | "new" | "finish" | "archive" | "t3" | "rules", id, ... }
+let act = {}, view = null; // view: { kind: "card" | "new" | "finish" | "archive" | "t3" | "rules" | "list", id, ... }
 const drawer = () => byId("drawer");
 const button = (key, fn, extra = "") => h("button", { type: "button", class: "button " + extra, text: t(key), on: { click: fn } });
 
@@ -35,8 +37,9 @@ function leave() {
 function facts(card) {
   const rows = [], add = (key, value) => { if (value) rows.push(h("dt", { text: t(key) }), h("dd", {}, value)); };
   add("fieldSpace", many() && spaceName(card.space));
+  add("fieldArea", card.readOnly && areaOf(card)?.name);
   if (card.readOnly) { add("fieldColumn", columnName(card.column)); add("fieldProject", card.project); }
-  if (card.agent) { add("agent", card.agent.name); add("model", card.agent.model); add("state", reasonName(card.reason) || agentStateName(card.agent.state)); add("step", stepOf(card)); }
+  if (card.agent) { add("agent", card.agent.name); add("fieldRole", S.agents.get(card.agent.id)?.role); add("model", card.agent.model); add("state", reasonName(card.reason) || agentStateName(card.agent.state)); add("step", stepOf(card)); }
   for (const pull of card.pulls || []) add("pull", externalLink(pull.url, {}, pullLabel(pull)));
   add("created", when(card.createdAt)); add("updated", when(card.updatedAt)); add("finished", card.doneAt && when(card.doneAt));
   return h("dl", { class: "facts" }, ...rows);
@@ -121,14 +124,24 @@ export function openArchive() {
 export function openSettings() {
   if (!S.spaces.length) return; // the board did not open yet
   const f = rulesForm(current() || memory.get("last-space"), async (space, changes) => { await act.changeRules(space, changes); f.settle(); shut(); toast(t("saved")); }, { explain, shut });
-  openWith({ kind: "rules", dirty: f.dirty, ask: f.ask }, t("spaceSettings"), f.form);
+  openWith({ kind: "rules", dirty: f.dirty, ask: f.ask }, t("spaceSettings"), h("div", { class: "actions" }, button("areas", () => (f.dirty() ? f.ask() : openAreas())), button("crew", () => (f.dirty() ? f.ask() : openCrew()))), f.form);
 }
+/** The areas, and the agents with a name: a list where each line opens. */
+function openList(title, panel) {
+  if (!S.spaces.length) return;
+  const list = panel(current() || memory.get("last-space"), act, { explain, shut });
+  openWith({ kind: "list", dirty: list.dirty, ask: list.ask, list }, t(title), list.el);
+  drawer().querySelector(".drawer-top button").focus();
+}
+export const openAreas = () => openList("areas", areasPanel);
+const openCrew = () => openList("crew", crewPanel);
 /** Something changed on the board. Text being typed is never replaced. */
 export function refresh() {
   if (!view || !drawer().open) return;
   if (view.kind === "t3") { drawPlaces(); return drawT3(); }
   if (view.kind === "new") return view.form.rules();
   if (view.kind === "archive") return view.drawer.refresh();
+  if (view.kind === "list") return view.list.refresh();
   if (view.kind === "finish" && S.cards.get(view.id)?.column === "done") return view.dirty() ? view.late() : shut();
   if (view.kind !== "card") return;
   const card = S.cards.get(view.id);
@@ -173,9 +186,9 @@ export function openT3() {
   drawPlaces();
   drawT3();
 }
-/** Which space each project goes to. Only where there is more than one. */
+/** Which space each project goes to, and which of its areas. Only where there is something to choose. */
 async function drawPlaces() {
-  const mine = view, box = byId("t3-places"), key = many() && ["connected", "lost"].includes(S.t3.state) ? JSON.stringify([S.spaces.map((x) => [x.id, x.name]), S.t3.state]) : null;
+  const mine = view, box = byId("t3-places"), some = S.spaces.some((x) => anyArea(x.id)), key = (many() || some) && ["connected", "lost"].includes(S.t3.state) ? JSON.stringify([S.spaces.map((x) => [x.id, x.name, some && (S.areas[x.id] || []).map((area) => [area.id, area.name, area.archived])]), S.t3.state]) : null;
   if (mine.places === key) return;
   mine.places = key;
   box.hidden = !key;
@@ -185,19 +198,32 @@ async function drawPlaces() {
   try { projects = await act.t3Projects(); } catch (error) { problem.textContent = explain(error); mine.places = null; }
   if (view !== mine || mine.places !== key && mine.places !== null) return;
   box.hidden = !projects.length && !problem.textContent;
-  box.replaceChildren(h("h3", { text: t("placesHead") }), h("p", { class: "hint", text: t("placesHint", { name: spaceName("main") }) }), ...projects.map((project, i) => {
+  box.replaceChildren(...[h("h3", { text: t("placesHead") }), many() && h("p", { class: "hint", text: t("placesHint", { name: spaceName("main") }) }), ...projects.map((project, i) => {
+    const area = h("select", { "aria-label": t("placeArea", { name: project.name }) });
+    const draw = () => { area.replaceChildren(...areaOptions(project.space, project.area)); area.value = project.area || ""; area.hidden = !anyArea(project.space) && !project.area; };
+    area.addEventListener("change", async () => {
+      problem.textContent = "";
+      area.disabled = true;
+      try { await act.t3Area(project.id, area.value || null); project.area = area.value || null; }
+      catch (error) { problem.textContent = explain(error); }
+      draw();
+      area.disabled = false;
+      area.focus();
+    });
+    draw();
+    if (!many()) { area.id = "place-" + i; area.removeAttribute("aria-label"); return h("div", { class: "place" }, h("label", { for: area.id, text: project.name }), area); }
     const pick = h("select", { id: "place-" + i }, ...S.spaces.map((x) => h("option", { value: x.id, text: spaceName(x.id) })));
     pick.value = project.space;
     pick.addEventListener("change", async () => {
       problem.textContent = "";
       pick.disabled = true;
-      try { await act.t3Send(project.id, pick.value); project.space = pick.value; }
+      try { await act.t3Send(project.id, pick.value); project.space = pick.value; project.area = null; draw(); }
       catch (error) { problem.textContent = explain(error); pick.value = project.space; }
       pick.disabled = false;
       pick.focus();
     });
-    return h("div", { class: "place" }, h("label", { for: pick.id, text: project.name }), pick);
-  }), problem);
+    return h("div", { class: "place" }, h("label", { for: pick.id, text: project.name }), pick, area);
+  }), problem].filter(Boolean));
 }
 async function run(work) {
   const box = byId("t3-now");

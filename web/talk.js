@@ -1,12 +1,11 @@
 // What was said about a card and what happened to it. All of it was written by somebody: it is shown as text and never as markup.
 import { h, icon } from "/util.js";
 import { t, day, when, list } from "/strings.js";
-import { askName, columnName } from "/board.js";
+import { agentNamed, askName, author as named, columnName } from "/board.js";
+import { areaNamed } from "/areas.js";
 
 const button = (key, fn, extra = "") => h("button", { type: "button", class: "button " + extra, text: t(key), on: { click: fn } });
-/** You, an agent by its name, or the board itself. */
-const author = (who) => (who?.kind === "you" ? t("byYou") : who?.kind === "agent" ? who.name : t("byBoard"));
-const signed = (line, ...more) => h("div", { class: "signed" }, h("strong", { text: author(line.who) }), h("time", { datetime: line.at, text: when(line.at) }), ...more);
+const signed = (card, line, ...more) => h("div", { class: "signed" }, h("strong", { text: named(line.who, card.space) }), h("time", { datetime: line.at, text: when(line.at) }), ...more);
 
 /**
  * The comments of a card. `read` brings them, `write` adds one and `erase` takes one out; without those two it is only for reading.
@@ -19,14 +18,14 @@ export function comments(card, { read, write, erase, explain }) {
   let shown = -1, turn = 0;
   const line = (x) => {
     const row = h("li", { data: { comment: x.id } }), words = h("p", { class: "note", text: x.text });
-    const bin = erase && h("button", { type: "button", class: "button square small", "aria-label": t("commentRemove", { name: author(x.who) }), title: t("remove"), on: { click: () => {
+    const bin = erase && h("button", { type: "button", class: "button square small", "aria-label": t("commentRemove", { name: named(x.who, card.space) }), title: t("remove"), on: { click: () => {
       const no = button("keep", () => { row.replaceChildren(...line(x).childNodes); row.querySelector("button").focus(); });
-      row.replaceChildren(signed(x), words, h("div", { class: "actions" }, h("p", { class: "question", role: "alert", text: t("commentRemoveAsk") }), button("remove", async () => {
+      row.replaceChildren(signed(card, x), words, h("div", { class: "actions" }, h("p", { class: "question", role: "alert", text: t("commentRemoveAsk") }), button("remove", async () => {
         try { await erase(x.id); await load(); (text.isConnected ? text : summary).focus(); } catch (error) { problem.textContent = explain(error); }
       }, "danger"), no));
       no.focus();
     } } }, icon("close"));
-    row.append(signed(x, bin), words);
+    row.append(signed(card, x, bin), words);
     return row;
   };
   async function load() {
@@ -75,7 +74,7 @@ export function comments(card, { read, write, erase, explain }) {
 
 const FIELDS = new Map([
   ["title", "fieldTitle"], ["note", "fieldNote"], ["column", "fieldColumn"], ["project", "fieldProject"], ["link", "fieldLink"], ["for", "whoFor"], ["due", "fieldDue"],
-  ["nextStep", "fieldNextStep"], ["waitingFor", "fieldWaitingFor"], ["assignee", "fieldAssignee"], ["tags", "fieldTags"], ["proof", "fieldProof"], ["agent", "agent"],
+  ["nextStep", "fieldNextStep"], ["waitingFor", "fieldWaitingFor"], ["assignee", "fieldAssignee"], ["tags", "fieldTags"], ["proof", "fieldProof"], ["agent", "agent"], ["area", "fieldArea"],
 ]);
 const PAGE = 20;
 /** One change in words. Long texts only say what they became. */
@@ -86,6 +85,8 @@ function change({ field, from, to }, space) {
     if (field === "column") return columnName(value);
     if (field === "for") return t(value === "agent" ? "forAgent" : "forMe");
     if (field === "due") return day(value);
+    if (field === "area") return areaNamed(space, value).name;
+    if (field === "agent") return agentNamed(value, space);
     return Array.isArray(value) ? list(value) : String(value);
   };
   const was = words(from), is = words(to);
@@ -98,7 +99,7 @@ export function history(card, { read, explain }) {
   const all = h("ol", { class: "said" }), none = h("p", { class: "quiet", hidden: true }), more = h("button", { type: "button", class: "button", hidden: true, on: { click: () => { limit += PAGE; draw(); } } });
   let lines = [], limit = PAGE, version = null, turn = 0;
   const draw = () => {
-    all.replaceChildren(...lines.slice(0, limit).map((x) => h("li", {}, signed(x), ...(WHAT[x.what] ? [h("p", { text: t(WHAT[x.what]) })] : (x.changes || []).map((c) => h("p", { text: change(c, card.space) }))))));
+    all.replaceChildren(...lines.slice(0, limit).map((x) => h("li", {}, signed(card, x), ...(WHAT[x.what] ? [h("p", { text: t(WHAT[x.what]) })] : (x.changes || []).map((c) => h("p", { text: change(c, card.space) }))))));
     more.hidden = lines.length <= limit;
     more.textContent = t("showMore", { n: Math.min(PAGE, lines.length - limit) });
     none.hidden = !!lines.length; none.textContent = t("historyNone");

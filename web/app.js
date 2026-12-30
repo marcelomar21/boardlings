@@ -1,7 +1,7 @@
 // Start here: ties the server, the board and the panel together, and carries out what the person asks.
 import { Source, RequestError, cardIn, inTheSpace } from "/data.js";
-import { S, current, here, showPick, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName, missingNames } from "/board.js";
-import { mountPanel, openCard, openNew, openT3, openSettings, openFinish, openArchive, refresh, explain } from "/panel.js";
+import { S, agentNamed, current, here, showPick, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName, missingNames } from "/board.js";
+import { mountPanel, openCard, openNew, openT3, openSettings, openFinish, openArchive, openAreas, refresh, explain } from "/panel.js";
 import { forgetText } from "/form.js";
 import { t } from "/strings.js";
 import { h, byId, memory } from "/util.js";
@@ -29,6 +29,7 @@ function apply(board) {
   S.agents = new Map((board.agents || []).map((agent) => [agent.id, agent]));
   S.spaces = board.spaces || [];
   S.rules = board.rules || {};
+  S.areas = board.areas || {};
   const wanted = S.loaded ? S.space : memory.get("space"), there = S.spaces.some((x) => x.id === wanted);
   if (S.loaded && wanted !== null && !there) toast(t("spaceGone"));
   S.space = there ? wanted : null;
@@ -113,6 +114,7 @@ function place(card, type, dropped) {
 }
 function receive(event) {
   if (event.type === "reset") return load();
+  if (event.type === "areas") { S.areas[event.space] = event.areas; render(); return refresh(); }
   const gone = event.id ?? (event.card || event.agent || {}).id;
   if (event.type === "archived") { const card = S.cards.get(gone); if (card) { S.away.add(gone); S.cards.delete(gone); if (here(card)) say(t("sayArchived", { title: card.title })); render(); } }
   else if (event.type === "removed") { const card = S.cards.get(gone); if (S.cards.delete(gone)) { if (here(card)) say(t("sayRemoved")); render(); } }
@@ -121,7 +123,7 @@ function receive(event) {
     if (event.agent) S.agents.set(event.agent.id, event.agent);
     if (event.t3) S.t3 = event.t3;
     if (event.card) place(event.card, event.type); else render();
-    if (event.comment && event.card && here(event.card) && event.comment.who.kind !== "you") say(t("sayComment", { name: event.comment.who.name, title: event.card.title }));
+    if (event.comment && event.card && here(event.card) && event.comment.who.kind !== "you") say(t("sayComment", { name: agentNamed(event.comment.who.name, event.card.space), title: event.card.title }));
   }
   refresh();
 }
@@ -131,7 +133,7 @@ const path = ({ own, space }, more = "") => inTheSpace("/api/cards/" + encodeURI
 /** It is done, with a way back to where it was. */
 const told = (card) => toast(t("completed", { title: card.title.slice(0, 60) }), { action: { name: t("undo"), run: () => actions.move(card.id, card.column) } });
 const actions = {
-  open: openCard, t3: openT3, archived: openArchive, reload: load,
+  open: openCard, t3: openT3, archived: openArchive, areas: openAreas, reload: load,
   /** `null` shows every space. */
   space(id) { S.space = id; memory.set("space", id ?? "all"); render(); showPick(); },
   async create({ space, ...values }) {
@@ -216,6 +218,15 @@ const actions = {
   async all(space) { const { archived } = await source.ask("POST", inTheSpace("/api/archive", space)); await load(); toast(t("archivedMany", { n: archived })); },
   async drop(card) { await source.ask("DELETE", path(card)); },
   async changeRules(space, changes) { S.rules[space] = await source.ask("PATCH", inTheSpace("/api/rules", space), changes); render(); },
+  async newArea(space, values) { await source.ask("POST", inTheSpace("/api/areas", space), values); await actions.readAreas(space); },
+  async changeArea(space, id, changes) { await source.ask("PATCH", inTheSpace("/api/areas/" + encodeURIComponent(id), space), changes); await actions.readAreas(space); },
+  async orderAreas(space, order) { await source.ask("PUT", inTheSpace("/api/areas", space), { order }); await actions.readAreas(space); },
+  /** After a write, without waiting for the live line. */
+  async readAreas(space) { S.areas[space] = (await source.ask("GET", inTheSpace("/api/areas", space))).areas; render(); },
+  crew(space) { return source.ask("GET", inTheSpace("/api/agents", space)); },
+  newAgent(space, values) { return source.ask("POST", inTheSpace("/api/agents", space), values); },
+  changeAgent(space, id, changes) { return source.ask("PATCH", inTheSpace("/api/agents/" + encodeURIComponent(id), space), changes); },
+  dropAgent(space, id) { return source.ask("DELETE", inTheSpace("/api/agents/" + encodeURIComponent(id), space)); },
   async demo(on) { try { await source.ask("POST", inTheSpace("/api/demo", current()), { on }); await load(); byId("board").focus(); } catch (error) { toast(explain(error), { bad: true }); } },
   async t3Find(origin) {
     const before = S.t3, answer = await source.ask("POST", "/api/t3/find", origin ? { origin } : {});
@@ -224,6 +235,7 @@ const actions = {
   },
   async t3Projects() { return (await source.ask("GET", "/api/t3/projects")).projects; },
   async t3Send(id, space) { return (await source.ask("POST", "/api/t3/projects", { id, space })).projects; },
+  async t3Area(id, area) { return (await source.ask("POST", "/api/t3/area", { id, area })).projects; },
   async t3Connect() { return source.ask("POST", "/api/t3/connect"); },
   async t3Disconnect() { const answer = await source.ask("POST", "/api/t3/disconnect"); await load(); return answer; },
 };

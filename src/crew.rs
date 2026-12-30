@@ -82,6 +82,10 @@ impl Member {
         if w.kind.is_empty() {
             w.kind = "agent".into();
         }
+        // Of a conversation the step only repeats the state, in English.
+        if self.conversation.is_some() {
+            w.step.clear();
+        }
     }
     /// For the person, who made it.
     fn json(&self) -> Value {

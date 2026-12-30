@@ -3,6 +3,7 @@ import { h, icon, byId, plain, reconcile, isLink, linkIn, safeUrl, externalLink 
 import { t, ago, when, day, list as listed } from "/strings.js";
 import { kindFor, create, wordmark } from "/characters.js";
 import { seat, mark, clearMark } from "/choreography.js";
+import { anyArea, areaOf, areaPicked, areaSaid, dot, inArea, mountAreas, renderAreas } from "/areas.js";
 
 export const COLUMNS = [
   { id: "you", name: "colYou", empty: "emptyYou" },
@@ -16,9 +17,10 @@ export const columnName = (id) => { const c = COLUMNS.find((x) => x.id === id); 
 export const S = {
   cards: new Map(), agents: new Map(), t3: { state: "not_found", origin: null, since: null, threads: 0, message: null },
   rules: {}, // what each space asks of its cards
+  areas: {}, // those of each space, also the ones put away
   spaces: [], space: null, // the space on the screen; null shows them all
   locked: false, loaded: false, line: "starting", skew: 0,
-  search: "", agent: null, view: "you", more: {},
+  search: "", agent: null, area: null, view: "you", more: {},
   away: new Set(), // cards that went to the archive while this page was open
   acting: new Set(), // cards in the middle of a gesture: their piece and stamp wait for it to end
 };
@@ -44,22 +46,30 @@ export const spaceName = (id) => S.spaces.find((x) => x.id === id)?.name || t("s
 export const current = () => (many() ? S.space : S.spaces[0]?.id ?? null);
 export const here = (x) => !many() || S.space === null || x.space === S.space;
 /** What the space asks of a card for an agent, in the language of the page unless somebody wrote it. */
-const ASKS = { context: ["askContext", "askContextLike"], deliver: ["askDeliver", "askDeliverLike"], check: ["askCheck", "askCheckLike"] };
+const ASKS = { context: ["askContext", "askContextLike"], deliver: ["askDeliver", "askDeliverLike"], check: ["askCheck", "askCheckLike"], area: ["fieldArea", "askAreaLike"] };
 export const KNOWN = Object.keys(ASKS);
 export const askNamed = (ask) => (ask.own || !ASKS[ask.id] ? ask : { ...ask, name: t(ASKS[ask.id][0]), example: t(ASKS[ask.id][1]) });
-export const asksOf = (space) => (S.rules[space]?.asks || []).map(askNamed);
+/** The area is asked only where there is one to choose. */
+export const asksOf = (space) => (S.rules[space]?.asks || []).filter((x) => x.id !== "area" || anyArea(space)).map(askNamed);
 /** The name of a question, even when the space does not ask it any more. */
 export const askName = (id, space) => (asksOf(space).find((x) => x.id === id) || askNamed({ id, name: id.replace(/-/g, " ") })).name;
 export const missingNames = (card) => listed((card.missing || []).map((id) => askName(id, card.space)));
+/** An agent signs with the name of its key. If the person gave it another one, that is the name to show. */
+export const agentNamed = (name, space) => [...S.agents.values()].find((x) => x.key === name && x.space === space)?.name || name;
+/** You, an agent by its name, or the board itself. */
+export const author = (who, space) => (who?.kind === "you" ? t("byYou") : who?.kind === "agent" ? agentNamed(who.name, space) : t("byBoard"));
+/** The piece the person chose, or the one that goes with the id. */
+const pieceOf = (agent) => S.agents.get(agent.id)?.figure || kindFor(agent.own);
 const demo = () => { const id = current(); return S.spaces.some((x) => x.demo && (id === null || x.id === id)); };
 
 // ---------- what matches ----------
 function matches(card) {
   if (!here(card)) return false;
   if (S.agent && !(card.agent && card.agent.id === S.agent)) return false;
+  if (!inArea(card)) return false;
   const words = plain(S.search).split(/\s+/).filter(Boolean);
   if (!words.length) return true;
-  const a = card.agent || {}, text = plain([card.title, card.note, card.project, a.name, a.model, a.step, card.nextStep, card.waitingFor, card.assignee, card.proof, ...(card.tags || []), ...Object.values(card.brief || {})].join(" "));
+  const a = card.agent || {}, text = plain([card.title, card.note, card.project, a.name, a.model, a.step, card.nextStep, card.waitingFor, card.assignee, card.proof, areaOf(card)?.name, ...(card.tags || []), ...Object.values(card.brief || {})].join(" "));
   return words.every((word) => text.includes(word));
 }
 const time = (iso) => Date.parse(iso) || 0;
@@ -114,7 +124,9 @@ function fillCard(node, card) {
   const step = stepOf(card), due = dueOf(card);
   if (step && card.column !== "done") parts.push(h("p", { class: "step", text: step }));
   if (card.nextStep && card.column !== "done") parts.push(h("p", { class: "step", text: t("nextIs", { step: card.nextStep }) }));
+  const area = areaOf(card);
   const small = [
+    area && h("li", { class: "in-area", title: t("areaIs", { name: area.name }) }, dot(area), h("span", { class: "sr", text: t("areaIs", { name: area.name }) }), h("span", { "aria-hidden": "true", text: area.name })),
     card.for === "agent" && card.column === "next" && h("li", {}, icon("working"), h("span", { text: t("forAgents") })),
     due && h("li", { class: "due", data: { late: String(due.late) } }, icon(due.late ? "failed" : "day"), h("span", { text: due.text })),
     card.assignee && h("li", { title: t("inCharge", { name: card.assignee }) }, icon("person"), h("span", { class: "sr", text: t("inCharge", { name: card.assignee }) }), h("span", { "aria-hidden": "true", text: card.assignee })),
@@ -157,10 +169,10 @@ function cardNode(card) {
   // The agent sits on the card while the card is live. Its pose is the state the server sent.
   const present = card.agent && ["you", "working", "waiting"].includes(card.column);
   if (!present) { if (!acting) unseat(r); }
-  else if (r.owner !== card.agent.id) {
+  else if (r.owner !== card.agent.id + pieceOf(card.agent)) {
     unseat(r);
-    r.owner = card.agent.id;
-    r.character = create(kindFor(card.agent.own), { size: pieceSize() });
+    r.owner = card.agent.id + pieceOf(card.agent);
+    r.character = create(pieceOf(card.agent), { size: pieceSize() });
     quiet(r.character);
     seat(r.el, r.character);
   }
@@ -169,7 +181,7 @@ function cardNode(card) {
     const stamp = r.el.dataset.blOutcome;
     if (card.column === "done") { if (stamp !== "done") mark(r.el, "done"); } else if (stamp === "done") clearMark(r.el);
   }
-  const sig = JSON.stringify([card, many() && S.space === null && spaceName(card.space), dueOf(card), card.missing && missingNames(card), waitOf(card)]);
+  const sig = JSON.stringify([card, many() && S.space === null && spaceName(card.space), dueOf(card), card.missing && missingNames(card), waitOf(card), areaOf(card)?.name, areaOf(card)?.color]);
   if (sig !== r.sig) { r.sig = sig; fillCard(r.body, card); }
   r.el.dataset.column = card.column;
   r.el.classList.toggle("movable", !card.readOnly);
@@ -222,7 +234,7 @@ function renderColumns() {
     r.count.setAttribute("role", "img");
     r.tabCount.dataset.zero = String(!cards.length);
     r.empty.hidden = !!cards.length;
-    r.empty.textContent = t(S.search.trim() || S.agent ? "emptySearch" : column.empty);
+    r.empty.textContent = t(S.search.trim() || S.agent || S.area ? "emptySearch" : column.empty);
     r.more.hidden = cards.length <= limit;
     r.more.textContent = t("showMore", { n: Math.min(PAGE, cards.length - limit) });
     els.push(r.el);
@@ -244,22 +256,24 @@ function renderAgents() {
   const list = [...S.agents.values()].filter(here).sort((a, b) => rank(a) - rank(b) || String(a.name).localeCompare(b.name) || (a.id < b.id ? -1 : 1));
   const els = list.map((agent) => {
     let r = nodes.agents.get(agent.id);
+    if (r && r.kind !== pieceOf(agent)) { r.kind = pieceOf(agent); const next = create(r.kind, { size: 28 }); quiet(next); r.character.replaceWith(next); r.character = next; }
     if (!r) {
-      const character = create(kindFor(agent.own), { size: 28 });
+      const kind = pieceOf(agent), character = create(kind, { size: 28 });
       quiet(character);
-      const name = h("span", { class: "agent-name" }), state = h("span", { class: "agent-state" }), step = h("span", { class: "agent-step" });
-      const button = h("button", { type: "button", class: "agent", data: { agent: agent.id }, on: { click: () => { S.agent = S.agent === agent.id ? null : agent.id; render(); } } }, character, h("span", { class: "agent-text" }, name, state, step));
-      nodes.agents.set(agent.id, (r = { el: h("li", {}, button), button, character, name, state, step, drawn: null }));
+      const name = h("span", { class: "agent-name" }), role = h("span", { class: "agent-role", hidden: true }), state = h("span", { class: "agent-state" }), step = h("span", { class: "agent-step" });
+      const button = h("button", { type: "button", class: "agent", data: { agent: agent.id }, on: { click: () => { S.agent = S.agent === agent.id ? null : agent.id; render(); } } }, character, h("span", { class: "agent-text" }, h("span", { class: "agent-who" }, name, role), state, step));
+      nodes.agents.set(agent.id, (r = { el: h("li", {}, button), button, character, kind, name, role, state, step, drawn: null }));
     }
     const state = agentState(agent.state), now = standing(agent), key = now.sign + now.text;
     r.character.dataset.state = state;
     r.button.classList.toggle("alert", now.alert);
     r.name.textContent = agent.name;
+    r.role.textContent = agent.role || ""; r.role.hidden = !agent.role;
     if (r.drawn !== key) { r.drawn = key; r.state.replaceChildren(icon(now.sign), h("span", { text: now.text })); }
     const card = S.cards.get(agent.card), step = card && card.source === "t3" ? card.title : agent.step || ""; // several conversations share a name: the title tells them apart
     r.step.textContent = step;
     r.button.setAttribute("aria-pressed", String(S.agent === agent.id));
-    r.button.setAttribute("aria-label", t("agentFilter", { name: agent.name, state: now.text }) + (step ? " " + step : ""));
+    r.button.setAttribute("aria-label", t("agentFilter", { name: agent.role ? agent.name + ", " + agent.role : agent.name, state: now.text }) + (step ? " " + step : ""));
     return r.el;
   });
   reconcile(byId("agent-list"), els);
@@ -336,10 +350,10 @@ function renderBar() {
   });
 }
 function renderFilter() {
-  const known = S.agent && S.agents.get(S.agent), agent = known && here(known) ? known : null, el = byId("filter");
+  const known = S.agent && S.agents.get(S.agent), agent = known && here(known) ? known : null, el = byId("filter"), area = areaPicked().found;
   if (S.agent && !agent) S.agent = null;
-  el.hidden = !agent;
-  once("filter", agent ? agent.id + agent.name : "", () => el.replaceChildren(...(agent ? [h("span", { text: t("agentFiltered", { name: agent.name }) }), h("button", { type: "button", class: "button", text: t("showAll"), on: { click: () => { S.agent = null; render(); byId("board").focus(); } } })] : [])));
+  el.hidden = !agent && !area;
+  once("filter", agent || area ? JSON.stringify([agent && agent.id + agent.name, area, area && author(area.stateBy, area.space)]) : "", () => el.replaceChildren(...(agent || area ? [area && areaSaid(area), agent && h("span", { text: t("agentFiltered", { name: agent.name }) }), h("button", { type: "button", class: "button", text: t("showAll"), on: { click: () => { S.agent = S.area = null; render(); byId("board").focus(); } } })].filter(Boolean) : [])));
 }
 
 // ---------- all of it ----------
@@ -348,7 +362,7 @@ export function render() {
   const active = document.activeElement, card = active && active.closest(".card"), id = card && card.dataset.id, part = id && active.dataset.part;
   const before = new Map();
   if (S.glide) for (const [key, r] of nodes.cards) { const rect = seen(r.el); if (rect) before.set(key, [rect, r.el.parentNode]); }
-  renderFilter(); renderTop(); renderBar(); renderAgents(); renderColumns();
+  renderFilter(); renderTop(); renderBar(); renderAreas(); renderAgents(); renderColumns();
   // Neighbours make room. Only for cards that stayed in their column; the one that moved is carried by the choreography.
   for (const [key, [rect, parent]] of before) {
     const el = cardEl(key);
@@ -407,6 +421,7 @@ function walk(event) {
 
 export function mount(actions) {
   act = actions;
+  mountAreas(actions);
   byId("brand").replaceChildren(wordmark({ height: 27 }));
   byId("theme").append(icon("theme"));
   byId("settings").append(icon("rules"));

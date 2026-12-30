@@ -89,6 +89,18 @@ const en = {
   saveFirst: "Save what you changed first.", awayElsewhere: "This card went to the archive. Bring it back to change it.", errArchiveFull: "The archive is full. Delete some of its cards first.",
   sayArchived: "Archived: {title}", sayBrought: "Back from the archive: {title}",
 
+  areas: "Areas", fieldArea: "Area", areaNone: "No area", areaAway: "{name} (put away)", areaIs: "Area: {name}", areaFilter: "Area {name}. Show only its cards.", areaFiltered: "Only {name}", areaNoState: "No word yet on how it is going",
+  areasHint: "The parts of your work. A card can say which one it belongs to, and each one says in a line how it is going.", areasNone: "No areas yet.", areaNew: "New area", areasAway: "Put away",
+  fieldName: "Name", fieldState: "How it is going", fieldStateHint: "One short line. Agents can write it too.", fieldColor: "Color", colorAny: "The next one", needName: "Write a name.", addLine: "Add",
+  colorBlue: "Blue", colorTeal: "Teal", colorGreen: "Green", colorOlive: "Olive", colorAmber: "Amber", colorPurple: "Purple", colorPlum: "Plum", colorSlate: "Slate",
+  moveUp: "Move {name} up", moveDown: "Move {name} down", putAway: "Put away", askAreaLike: "One of the areas of this space.", placeArea: "Area of {name}",
+  crew: "Agents with a name", crewHint: "They stay on the board even with nothing to do, and are the same when their conversation starts again.", crewNone: "No agent has a name yet.", crewNew: "New agent", crewRemove: "Remove", crewRemoveAsk: "Remove this name? Its cards, its key and its conversation stay.",
+  fieldRole: "Role", fieldRoleHint: "What it takes care of, in a few words.", fieldFigure: "Piece", fieldLinked: "Whose work is it?", linkNone: "Nobody yet", linkKey: "An agent with a key", linkTalk: "A conversation in T3 Code",
+  fieldKey: "Key", noKeys: "This space has no agent key. Create one in a terminal with: boardlings key new <name>", fieldTalk: "Conversation", fieldTalkHint: "Its title or its id. With the title, a new conversation of the same title is the same agent.",
+  ownName: "It may change its own name and role", ownNameHint: "Without this, only you change them.", linkedKey: "key {name}", linkedTalk: "conversation {name}", linkedNone: "not linked yet",
+  figurePeg: "Peg", figurePawn: "Pawn", figureSpool: "Spool", figureBell: "Bell", figureSkittle: "Skittle", figureStack: "Stack", figureBead: "Bead", figureCone: "Cone", figureBarrel: "Barrel", figureGoblet: "Goblet", figureFinial: "Finial",
+  errAreaName: "There is already an area with this name. It may be put away.", errAreaAway: "This area was put away. Choose another one, or bring it back.", errAgentName: "Another agent already has this name.", errLinkTaken: "Another agent already has this key or this conversation.", errKeyGone: "This key does not exist any more.", errMost: "A space has up to 30 of these.", errGone: "It does not exist any more.",
+
   agent: "Agent", model: "Model", state: "State", created: "Created", updated: "Updated", finished: "Finished",
   saved: "Saved.", added: "Added.", removed: "Deleted.", completed: "Done: {title}", undo: "Undo",
 
@@ -258,6 +270,18 @@ const pt = {
   archiveAll: "Guardar tudo que está feito", archiveAllAsk: { one: "Guardar no arquivo o {n} cartão que está feito?", other: "Guardar no arquivo os {n} cartões que estão feitos?" }, archivedMany: { one: "{n} cartão foi para o arquivo.", other: "{n} cartões foram para o arquivo." }, notNow: "Agora não",
   saveFirst: "Salve antes o que você mudou.", awayElsewhere: "Este cartão foi para o arquivo. Traga-o de volta para mudar.", errArchiveFull: "O arquivo está cheio. Apague alguns cartões dele primeiro.",
   sayArchived: "Guardado no arquivo: {title}", sayBrought: "De volta do arquivo: {title}",
+
+  areas: "Frentes", fieldArea: "Frente", areaNone: "Sem frente", areaAway: "{name} (guardada)", areaIs: "Frente: {name}", areaFilter: "Frente {name}. Mostrar só os cartões dela.", areaFiltered: "Só {name}", areaNoState: "Ninguém disse ainda como vai",
+  areasHint: "As partes do seu trabalho. Um cartão pode dizer de qual delas é, e cada uma diz em uma linha como vai.", areasNone: "Nenhuma frente ainda.", areaNew: "Nova frente", areasAway: "Guardadas",
+  fieldName: "Nome", fieldState: "Como vai", fieldStateHint: "Uma linha curta. Os agentes também podem escrever.", fieldColor: "Cor", colorAny: "A próxima", needName: "Escreva um nome.", addLine: "Criar",
+  colorBlue: "Azul", colorTeal: "Turquesa", colorGreen: "Verde", colorOlive: "Oliva", colorAmber: "Âmbar", colorPurple: "Roxo", colorPlum: "Ameixa", colorSlate: "Ardósia",
+  moveUp: "Subir {name}", moveDown: "Descer {name}", putAway: "Guardar", askAreaLike: "Uma das frentes deste espaço.", placeArea: "Frente de {name}",
+  crew: "Agentes com nome", crewHint: "Eles ficam no painel mesmo sem nada para fazer, e continuam os mesmos quando a conversa recomeça.", crewNone: "Nenhum agente tem nome ainda.", crewNew: "Novo agente", crewRemove: "Tirar", crewRemoveAsk: "Tirar este nome? Os cartões, a chave e a conversa ficam.",
+  fieldRole: "Papel", fieldRoleHint: "Do que ele cuida, em poucas palavras.", fieldFigure: "Boneco", fieldLinked: "De quem é o trabalho?", linkNone: "De ninguém ainda", linkKey: "De um agente com chave", linkTalk: "De uma conversa do T3 Code",
+  fieldKey: "Chave", noKeys: "Este espaço não tem chave de agente. Crie uma no terminal com: boardlings key new <nome>", fieldTalk: "Conversa", fieldTalkHint: "O título ou o id. Pelo título, uma conversa nova com o mesmo título é o mesmo agente.",
+  ownName: "Ele pode mudar o próprio nome e papel", ownNameHint: "Sem isto, só você muda.", linkedKey: "chave {name}", linkedTalk: "conversa {name}", linkedNone: "ainda sem ligação",
+  figurePeg: "Pino", figurePawn: "Peão", figureSpool: "Carretel", figureBell: "Sino", figureSkittle: "Pino de boliche", figureStack: "Pilha", figureBead: "Conta", figureCone: "Cone", figureBarrel: "Barril", figureGoblet: "Taça", figureFinial: "Pináculo",
+  errAreaName: "Já existe uma frente com este nome. Ela pode estar guardada.", errAreaAway: "Esta frente foi guardada. Escolha outra, ou traga-a de volta.", errAgentName: "Outro agente já tem este nome.", errLinkTaken: "Outro agente já tem esta chave ou esta conversa.", errKeyGone: "Esta chave não existe mais.", errMost: "Um espaço tem até 30 destes.", errGone: "Isto não existe mais.",
 
   agent: "Agente", model: "Modelo", state: "Estado", created: "Criado", updated: "Atualizado", finished: "Concluído",
   saved: "Salvo.", added: "Criado.", removed: "Apagado.", completed: "Feito: {title}", undo: "Desfazer",

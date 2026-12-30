@@ -3,6 +3,7 @@ import { h, icon } from "/util.js";
 import { t } from "/strings.js";
 import { S, KNOWN, many, spaceName, askNamed } from "/board.js";
 import { field } from "/form.js";
+import { anyArea } from "/areas.js";
 
 const button = (key, fn, extra = "") => h("button", { type: "button", class: "button " + extra, text: t(key), on: { click: fn } });
 const MOST = 6; // as many as the server takes
@@ -43,6 +44,7 @@ export function rulesForm(first, submit, { explain, shut }) {
   function fill() {
     const now = S.rules[space()] || { asks: [] };
     for (const id of KNOWN) boxes[id].checked = now.asks.some((x) => x.id === id);
+    place();
     own.replaceChildren();
     for (const ask of now.asks) if (ask.own) add(ask);
     owner.value = now.owner || ""; tag.value = now.personTag || ""; proof.checked = !!now.proof;
@@ -59,8 +61,11 @@ export function rulesForm(first, submit, { explain, shut }) {
   let was = space();
   // One space at a time: what was changed in the first is not carried to the second, nor lost without a word.
   pick && pick.addEventListener("change", () => { if (dirty()) { pick.value = was; return ask(); } was = pick.value; fill(); });
-  fill();
   const check = (id) => { const words = askNamed({ id }); return h("label", { class: "check" }, boxes[id], h("span", {}, h("strong", { text: words.name }), h("span", { class: "hint", text: t("exampleIs", { example: words.example }) }))); };
+  const known = Object.fromEntries(KNOWN.map((id) => [id, check(id)]));
+  /** A space without an area has no reason to ask for one. */
+  function place() { if (anyArea(space()) || boxes.area.checked) own.before(known.area); else known.area.remove(); }
+  fill();
   const form = h("form", { class: "form", novalidate: true, on: {
     input: () => { if (foot.firstChild !== go) foot.replaceChildren(go); follow(); },
     submit: async (event) => {
@@ -78,9 +83,10 @@ export function rulesForm(first, submit, { explain, shut }) {
     },
   } },
     pick && field("space", "fieldSpace", pick),
-    h("fieldset", { class: "group" }, h("legend", { text: t("settingsAsk") }), h("p", { class: "hint", text: t("settingsAskHint") }), ...KNOWN.map(check), own, problem, h("div", {}, plus)),
+    h("fieldset", { class: "group" }, h("legend", { text: t("settingsAsk") }), h("p", { class: "hint", text: t("settingsAskHint") }), ...KNOWN.filter((id) => id !== "area").map((id) => known[id]), own, problem, h("div", {}, plus)),
     h("fieldset", { class: "group" }, h("legend", { text: t("settingsYou") }), h("p", { class: "hint", text: t("settingsYouHint") }), field("owner", "fieldOwner", owner, { optional: true }), field("personTag", "fieldPersonTag", tag, { optional: true })),
     h("fieldset", { class: "group" }, h("legend", { text: t("settingsDone") }), h("label", { class: "check" }, proof, h("span", {}, h("strong", { text: t("settingsProof") }), h("span", { class: "hint", text: t("settingsProofHint") })))),
     notice, foot);
+  place();
   return { form, dirty, ask, settle() { start = read(); } };
 }

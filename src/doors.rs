@@ -82,7 +82,9 @@ pub fn projects(a: &App) -> Res<Value> {
         rules.insert(s.id.clone(), s.store.area_projects()?);
     }
     for p in v["projects"].as_array_mut().into_iter().flatten() {
-        p["area"] = json!(rules.get(p["space"].as_str().unwrap_or(MAIN)).and_then(|r| r.get(p["id"].as_str()?)));
+        if let Some(area) = rules.get(p["space"].as_str().unwrap_or(MAIN)).and_then(|r| r.get(p["id"].as_str()?)) {
+            p["area"] = json!(area);
+        }
     }
     Ok(v)
 }
