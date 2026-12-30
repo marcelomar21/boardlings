@@ -81,7 +81,7 @@ const time = (iso) => Date.parse(iso) || 0;
 function cardsIn(column) {
   const list = [...S.cards.values()].filter((card) => card.column === column && matches(card));
   if (column === "done") return list.sort((a, b) => time(b.doneAt || b.updatedAt) - time(a.doneAt || a.updatedAt));
-  const day = today(), rank = new Map(list.map((card) => [card, column === "you" ? urgency(card, day) : ""])), order = (a, b) => (rank.get(a) === rank.get(b) ? 0 : rank.get(a) < rank.get(b) ? -1 : 1);
+  const day = today(), rank = new Map(list.map((card) => [card, column === "you" ? urgency(card, day) : company(card)])), order = (a, b) => (rank.get(a) === rank.get(b) ? 0 : rank.get(a) < rank.get(b) ? -1 : 1);
   return list.sort((a, b) => order(a, b) || !!a.lostSince - !!b.lostSince || time(a.createdAt) - time(b.createdAt) || (a.id < b.id ? -1 : 1)); // steady: progress never reshuffles a column
 }
 /** The place of a card in Needs you, as a text to sort by: a date that passed or is today, an agent that stopped to ask, a date to
@@ -93,6 +93,13 @@ function urgency(card, day) {
   if (card.reason === "input" && !card.lostSince) return "1"; // without contact with its machine, nobody would hear the answer
   if (card.due) return "2 " + card.due;
   return card.why === "only_you" ? "3" : "4";
+}
+/** Who works, and who stopped a moment ago and may go on: web/app.js says for how long. Out of reach, nobody knows. */
+export const works = (x, state) => !x.lostSince && (state === "working" || !!x.stays);
+/** In Working, who works goes first. There and in Waiting, a card with an agent goes before one without. */
+function company(card) {
+  if (card.column === "working" && works(card, card.agent?.state)) return "0";
+  return card.column === "next" || card.agent ? "1" : "2";
 }
 const AWAY = 120000;
 let touched = 0; // when the person last did something here
@@ -301,12 +308,12 @@ export function show(id) {
 }
 function renderColumns() {
   if (S.pressed) return refill();
-  const els = [], on = document.activeElement?.closest(".card")?.dataset.id;
+  const els = [], on = document.activeElement?.closest(".card")?.dataset.id, moving = ["you", "working", "waiting"]; // where news changes the order
   waits = false;
   for (const column of COLUMNS) {
-    const r = columnNode(column), sorted = cardsIn(column.id), cards = column.id === "you" ? steady(sorted, r.list) : sorted;
+    const r = columnNode(column), sorted = cardsIn(column.id), cards = moving.includes(column.id) ? steady(sorted, r.list) : sorted;
     // A card with the keyboard on it stays on the page, however many go before it.
-    const limit = Math.max(S.more[column.id] || (column.id === "done" ? FEW : PAGE), column.id === "you" ? cards.findIndex((x) => x.id === on) + 1 : 0);
+    const limit = Math.max(S.more[column.id] || (column.id === "done" ? FEW : PAGE), moving.includes(column.id) ? cards.findIndex((x) => x.id === on) + 1 : 0);
     // A card on a trip is out of the flow, and the choreography keeps its place with a slot just before it.
     reconcile(r.list, cards.slice(0, limit).map(cardNode).flatMap((el) => (el.previousSibling?.className === "bl-slot" ? [el.previousSibling, el] : [el])));
     r.list.hidden = !cards.length;
@@ -326,7 +333,8 @@ function renderColumns() {
 }
 
 // ---------- agents ----------
-const ORDER = { waiting: 1, working: 2, idle: 3, away: 4 };
+const ORDER = { working: 1, waiting: 2, idle: 3, away: 4 };
+const SMALL = 28, LARGE = 64; // who works is the one to look at
 /** What the list says about an agent: the same words, icon and color as its card. */
 function standing(agent) {
   const card = S.cards.get(agent.card), state = agentState(agent.state);
@@ -338,18 +346,26 @@ function standing(agent) {
 const conversationOf = (agent) => { const card = S.cards.get(agent.card); return card && card.source === "t3" ? card.title : null; };
 const calledAs = (agent) => conversationOf(agent) ?? String(agent.name);
 function renderAgents() {
-  const rank = (agent) => { const s = standing(agent); return s.alert ? 0 : s.last ? 5 : ORDER[s.sign]; };
-  const list = [...S.agents.values()].filter(here).sort((a, b) => rank(a) - rank(b) || calledAs(a).localeCompare(calledAs(b)) || (a.id < b.id ? -1 : 1));
+  const busy = (agent) => { const s = standing(agent); return works(agent, agent.state) && !s.alert && !s.last; };
+  const rank = (agent) => { const s = standing(agent); return s.alert ? 0 : s.last ? 5 : busy(agent) ? ORDER.working : ORDER[s.sign]; };
+  const called = (agent) => nodes.agents.get(agent.id)?.called ?? calledAs(agent); // another title does not change its place
+  const list = [...S.agents.values()].filter(here).sort((a, b) => rank(a) - rank(b) || called(a).localeCompare(called(b)) || (a.id < b.id ? -1 : 1)), focused = document.activeElement;
   const els = list.map((agent) => {
     let r = nodes.agents.get(agent.id);
     if (!r) {
-      const character = create(kindFor(agent.own), { size: 28 });
-      quiet(character);
       const name = h("span", { class: "agent-name" }), state = h("span", { class: "agent-state" }), place = h("span", { class: "agent-machine" }), step = h("span", { class: "agent-step" });
-      const button = h("button", { type: "button", class: "agent", data: { agent: agent.id }, on: { click: () => { S.agent = S.agent === agent.id ? null : agent.id; render(); } } }, character, h("span", { class: "agent-text" }, name, state, step));
-      nodes.agents.set(agent.id, (r = { el: h("li", {}, button), button, character, name, state, place, step, drawn: null }));
+      const button = h("button", { type: "button", class: "agent", data: { agent: agent.id }, on: { click: () => { S.agent = S.agent === agent.id ? null : agent.id; render(); } } }, h("span", { class: "agent-text" }, name, state, step));
+      nodes.agents.set(agent.id, (r = { el: h("li", {}, button), button, character: null, size: 0, called: calledAs(agent), name, state, place, step, drawn: null }));
     }
-    const state = agentState(agent.state), now = standing(agent), on = S.cards.get(agent.card), machine = on && machineOf(on), key = now.sign + now.text;
+    const state = agentState(agent.state), now = standing(agent), on = S.cards.get(agent.card), machine = on && machineOf(on), key = now.sign + now.text, size = busy(agent) ? LARGE : SMALL;
+    if (r.size !== size) {
+      r.size = size;
+      r.character?.remove();
+      r.character = create(kindFor(agent.own), { size });
+      quiet(r.character);
+      r.button.prepend(r.character);
+      r.el.classList.toggle("busy", size === LARGE);
+    }
     r.character.dataset.state = state;
     r.button.classList.toggle("alert", now.alert);
     const title = conversationOf(agent), name = title ?? agent.name;
@@ -365,6 +381,7 @@ function renderAgents() {
     return r.el;
   });
   reconcile(byId("agent-list"), els);
+  if (focused !== document.activeElement && focused.isConnected) focused.focus({ preventScroll: true }); // changing place takes the keyboard off it
   for (const [id] of nodes.agents) if (!S.agents.has(id)) nodes.agents.delete(id);
   byId("agents-none").hidden = !!list.length;
   byId("agents").classList.toggle("none", !list.length);

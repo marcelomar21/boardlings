@@ -32,7 +32,7 @@ The state is in the pose and in a mark, never in colour alone.
 ```js
 import { KINDS, kindFor, create, react, wordmark } from "./characters.js";
 
-const piece = create(kindFor(agent.id), { size: 96 }); // 28 in a list, 96 on a card
+const piece = create(kindFor(agent.id), { size: 96 }); // 28 in a list, 64 there while it works, 96 on a card
 piece.dataset.state = agent.state;                     // idle | working | waiting | away
 piece.setAttribute("aria-label", `${agent.name}, ${agent.state}`);
 ```
