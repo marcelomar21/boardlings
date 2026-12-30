@@ -1,4 +1,6 @@
-use boardlings::{access::Access, access::MAIN, client, client::Origin, http, net, paths, shell, spaces, spaces::Spaces, store::Fail, t3, util};
+// They panic when whoever reads leaves early. `out!` and `err!`, in src/util.rs, do not.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+use boardlings::{access::Access, access::MAIN, client, client::Origin, err, http, net, out, paths, shell, spaces, spaces::Spaces, store::Fail, t3, util};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -56,6 +58,12 @@ struct Options {
     space: Option<String>,
     words: Vec<String>,
 }
+impl Options {
+    /// Opens a board, instead of doing one thing and ending.
+    fn serves(&self) -> bool {
+        self.words.is_empty() || self.words == ["demo"]
+    }
+}
 fn read(args: impl Iterator<Item = String>) -> Out<Options> {
     let mut o = Options::default();
     let mut args = args;
@@ -89,22 +97,29 @@ fn read(args: impl Iterator<Item = String>) -> Out<Options> {
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> ExitCode {
+    let mut serves = false;
     let done = match read(std::env::args().skip(1)) {
-        Ok(o) => run(o).await,
+        Ok(o) => {
+            serves = o.serves();
+            run(o).await
+        }
         Err(e) => Err(e),
     };
     match done {
+        Ok(()) if !serves && util::lost() => {
+            err!("Could not write the whole answer.");
+            ExitCode::FAILURE
+        }
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{e}");
+            err!("{e}");
             ExitCode::FAILURE
         }
     }
 }
 async fn run(o: Options) -> Out<()> {
     let words: Vec<&str> = o.words.iter().map(String::as_str).collect();
-    let serves = matches!(words.as_slice(), [] | ["demo"]);
-    if !serves && (o.host.is_some() || o.public.is_some() || o.port.is_some() || o.no_open || o.require_key || o.new_key)
+    if !o.serves() && (o.host.is_some() || o.public.is_some() || o.port.is_some() || o.no_open || o.require_key || o.new_key)
         || (o.purge && words != ["uninstall"])
         || ((o.with_t3 || o.space.is_some()) && !matches!(words.as_slice(), ["key", "new", _]))
     {
@@ -118,19 +133,19 @@ async fn run(o: Options) -> Out<()> {
         ["key", "new", name] => {
             let (access, space) = (access()?, o.space.as_deref().unwrap_or(MAIN));
             let key = access.new_key(name, o.with_t3, space).map_err(say)?;
-            println!("{key}");
+            out!("{key}");
             let spaces = access.spaces().map_err(say)?;
             if let Some(s) = spaces.iter().find(|s| s.id == space).filter(|_| spaces.len() > 1) {
-                eprintln!("This agent opens only the space {}.", s.title());
+                err!("This agent opens only the space {}.", s.title());
             }
-            eprintln!("{}", if o.with_t3 { "This agent sees the whole board, with the T3 Code conversations." } else { "This agent does not see the T3 Code cards. To allow it, make a key with --with-t3." });
-            eprintln!("Keep this key now: it is not shown again.\nMCP address: <board address>/mcp, with the header Authorization: Bearer <key>");
+            err!("{}", if o.with_t3 { "This agent sees the whole board, with the T3 Code conversations." } else { "This agent does not see the T3 Code cards. To allow it, make a key with --with-t3." });
+            err!("Keep this key now: it is not shown again.\nMCP address: <board address>/mcp, with the header Authorization: Bearer <key>");
             Ok(())
         }
         ["key", "list"] => {
             for k in access()?.keys().map_err(say)? {
                 let space = if k.space == MAIN { String::new() } else { format!("  space {}", k.space) };
-                println!("{}  created {}{space}{}", k.name, k.created, if k.t3 { "  sees T3 Code" } else { "" });
+                out!("{}  created {}{space}{}", k.name, k.created, if k.t3 { "  sees T3 Code" } else { "" });
             }
             Ok(())
         }
@@ -138,34 +153,34 @@ async fn run(o: Options) -> Out<()> {
             if !access()?.revoke(name).map_err(say)? {
                 return Err(format!("There is no key named {name}."));
             }
-            println!("The key {name} no longer works.");
+            out!("The key {name} no longer works.");
             Ok(())
         }
         ["space", "new", name] => {
             let id = spaces::create(&folder()?, &access()?, name).map_err(say)?;
-            println!("Created the space {}. Its id is {id}.", name.trim());
-            println!("Create a key for an agent in it with: boardlings key new <name> --space {id}");
+            out!("Created the space {}. Its id is {id}.", name.trim());
+            out!("Create a key for an agent in it with: boardlings key new <name> --space {id}");
             Ok(())
         }
         ["space", "list"] => {
             for s in access()?.spaces().map_err(say)? {
-                println!("{}  {}", s.id, s.title());
+                out!("{}  {}", s.id, s.title());
             }
             Ok(())
         }
         ["space", "rename", id, name] => {
             access()?.rename_space(id, name).map_err(say)?;
-            println!("The space {id} is now called {}.", name.trim());
+            out!("The space {id} is now called {}.", name.trim());
             Ok(())
         }
         ["space", "delete", id] => delete_space(id).await,
         ["uninstall"] => uninstall(o.purge).await,
         ["help"] => {
-            println!("{HELP}");
+            out!("{HELP}");
             Ok(())
         }
         ["version"] => {
-            println!("boardlings {}", env!("CARGO_PKG_VERSION"));
+            out!("boardlings {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         _ => Err("Unknown command. See boardlings --help.".into()),
@@ -188,14 +203,14 @@ async fn delete_space(id: &str) -> Out<()> {
     }
     let keys = access.keys().map_err(say)?.iter().filter(|k| k.space == id).count();
     let cards = boardlings::store::Store::open_existing(&d.join(paths::space_file(id))).ok().and_then(|s| s.count(None).ok()).map_or("its cards".into(), |n| format!("its {n} cards"));
-    eprintln!("This deletes the space {}, {cards} and its {keys} agent keys. It cannot be undone.\nIts T3 Code projects go back to the main space.\nType {id} to delete it:", s.title());
+    err!("This deletes the space {}, {cards} and its {keys} agent keys. It cannot be undone.\nIts T3 Code projects go back to the main space.\nType {id} to delete it:", s.title());
     let mut said = String::new();
     std::io::stdin().read_line(&mut said).map_err(io("Could not read the answer"))?;
     if said.trim() != id {
         return Err("Nothing was deleted.".into());
     }
     access.delete_space(id).map_err(say)?;
-    println!("Deleted the space {}.", s.title());
+    out!("Deleted the space {}.", s.title());
     // Windows does not delete a file that a running board has open. The board lets go of it in a second.
     for _ in 0..25 {
         if spaces::clean(&d, &access).map_err(say)? {
@@ -203,32 +218,32 @@ async fn delete_space(id: &str) -> Out<()> {
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    println!("Its file is still in use. Boardlings deletes it the next time it starts.");
+    out!("Its file is still in use. Boardlings deletes it the next time it starts.");
     Ok(())
 }
 
 fn status() -> Out<()> {
     let d = paths::data_dir()?;
     match paths::running(&d) {
-        Some(r) => println!("Board: running at {}", r.url),
-        None => println!("Board: not running"),
+        Some(r) => out!("Board: running at {}", r.url),
+        None => out!("Board: not running"),
     }
     match t3::stored(&d.join(paths::TOKEN)) {
-        Some((origin, expires)) if expires > util::now_s() => println!("T3 Code: connected to {origin}, read only, until {}", &util::iso(expires)[..10]),
-        Some(_) => println!("T3 Code: the connection expired; connect again on the board"),
-        None => println!("T3 Code: not connected"),
+        Some((origin, expires)) if expires > util::now_s() => out!("T3 Code: connected to {origin}, read only, until {}", &util::iso(expires)[..10]),
+        Some(_) => out!("T3 Code: the connection expired; connect again on the board"),
+        None => out!("T3 Code: not connected"),
     }
     // Looking must not create anything.
     if d.join(paths::DATABASE).exists() {
         let access = access()?;
         let spaces = access.spaces().map_err(say)?;
         if spaces.len() > 1 {
-            println!("Spaces: {}", spaces.iter().map(|s| format!("{} ({})", s.title(), s.id)).collect::<Vec<_>>().join(", "));
+            out!("Spaces: {}", spaces.iter().map(|s| format!("{} ({})", s.title(), s.id)).collect::<Vec<_>>().join(", "));
         }
         let names: Vec<String> = access.keys().map_err(say)?.into_iter().map(|k| if k.t3 { format!("{} (sees T3 Code)", k.name) } else { k.name }).collect();
-        println!("Agent keys: {}", if names.is_empty() { "none".into() } else { names.join(", ") });
+        out!("Agent keys: {}", if names.is_empty() { "none".into() } else { names.join(", ") });
     }
-    println!("Data: {}", d.display());
+    out!("Data: {}", d.display());
     Ok(())
 }
 async fn disconnect() -> Out<()> {
@@ -238,7 +253,7 @@ async fn disconnect() -> Out<()> {
         // A running board notices that the file is gone and clears its screen by itself.
         spaces::forget_t3(&d, &access()?).map_err(say)?;
     }
-    println!(
+    out!(
         "{}",
         match r {
             None => "T3 Code was not connected.",
@@ -259,7 +274,7 @@ async fn uninstall(purge: bool) -> Out<()> {
     }
     if purge && d.exists() {
         if t3::disconnect_file(&d.join(paths::TOKEN)).await.map_err(io("Could not delete the token file"))? == Some(false) {
-            println!("T3 Code did not answer: revoke Boardlings there, under Settings, Sharing & access.");
+            out!("T3 Code did not answer: revoke Boardlings there, under Settings, Sharing & access.");
         }
         let gone = io("Could not delete your data");
         for f in std::fs::read_dir(&d).map_err(&gone)? {
@@ -270,12 +285,12 @@ async fn uninstall(purge: bool) -> Out<()> {
         }
         // Only when empty: anything else in there is not ours.
         match std::fs::remove_dir(&d) {
-            Ok(()) => println!("Deleted your data: {}", d.display()),
-            Err(_) => println!("Deleted your data. The folder has other files, so it stays: {}", d.display()),
+            Ok(()) => out!("Deleted your data: {}", d.display()),
+            Err(_) => out!("Deleted your data. The folder has other files, so it stays: {}", d.display()),
         }
     } else if d.exists() {
         // The program is about to go, so it cannot be the one to do this later.
-        println!("Your data stays in {}. To delete it too, delete that folder.", d.display());
+        out!("Your data stays in {}. To delete it too, delete that folder.", d.display());
     }
     // Windows does not delete a running program, but it lets it be moved away.
     #[cfg(windows)]
@@ -283,7 +298,7 @@ async fn uninstall(purge: bool) -> Out<()> {
     #[cfg(not(windows))]
     let gone = std::fs::remove_file(&exe);
     match gone {
-        Ok(()) => println!("Deleted the program: {}", exe.display()),
+        Ok(()) => out!("Deleted the program: {}", exe.display()),
         Err(e) => return Err(format!("Could not delete the program ({e}). Delete it by hand: {}", exe.display())),
     }
     #[cfg(not(windows))]
@@ -298,7 +313,7 @@ fn clean_shell() -> Out<()> {
     let mut wrong = vec![];
     for f in shell::files(&home, folder("ZDOTDIR"), folder("XDG_CONFIG_HOME")) {
         match shell::clean(&f) {
-            Some(Ok(said)) => println!("{said}"),
+            Some(Ok(said)) => out!("{said}"),
             Some(Err(e)) => wrong.push(e),
             None => {}
         }
@@ -353,7 +368,7 @@ async fn serve(o: Options, example: bool) -> Out<()> {
                     let (all, key) = (unmet.join(" "), if o.new_key { " The access key was not replaced." } else { "" });
                     return Err(format!("Boardlings is already running at {}, without {all}.{key} Stop it first, then start it with {all}.", r.url));
                 }
-                println!("Boardlings is already running at {}", r.url);
+                out!("Boardlings is already running at {}", r.url);
                 if !o.no_open {
                     open_browser(&r.url);
                 }
@@ -423,33 +438,33 @@ async fn serve(o: Options, example: bool) -> Out<()> {
     if let Some(d) = &folder {
         paths::write_running(d, &paths::Running { url: url.clone(), port, host: o.host.clone(), public: o.public.clone(), locked }).map_err(io("Could not write to the data folder"))?;
     }
-    println!("Boardlings is running at {url}");
+    out!("Boardlings is running at {url}");
     if let Some(p) = &o.public {
-        println!("Through your proxy: https://{p}");
-        println!("The proxy has to pass on the Host it received, unchanged.");
+        out!("Through your proxy: https://{p}");
+        out!("The proxy has to pass on the Host it received, unchanged.");
     } else if let Some(h) = &extra {
         let any = h.parse::<IpAddr>().is_ok_and(|ip| ip.is_unspecified());
         if any {
-            println!("Other devices reach it at this computer's address, port {port}.");
+            out!("Other devices reach it at this computer's address, port {port}.");
         } else {
-            println!("Other devices: http://{}:{port}", if h.contains(':') { format!("[{h}]") } else { h.clone() });
+            out!("Other devices: http://{}:{port}", if h.contains(':') { format!("[{h}]") } else { h.clone() });
         }
     }
     match key {
-        Some(k) => println!("Access key (shown only now): {k}"),
-        None if locked => println!("It asks for the access key you already have. Lost it? Start with --new-access-key."),
+        Some(k) => out!("Access key (shown only now): {k}"),
+        None if locked => out!("It asks for the access key you already have. Lost it? Start with --new-access-key."),
         None => {}
     }
     if o.new_key {
-        println!("The old key and the sessions opened with it no longer work.");
+        out!("The old key and the sessions opened with it no longer work.");
         if !locked {
-            println!("This board does not ask for a key now. It does with --require-key, --host or --public-url.");
+            out!("This board does not ask for a key now. It does with --require-key, --host or --public-url.");
         }
     }
     if extra.is_some() {
-        println!("What reaches this computer from another one is not encrypted. Use it only on a network you trust.");
+        out!("What reaches this computer from another one is not encrypted. Use it only on a network you trust.");
     }
-    println!("Press Ctrl+C to stop.");
+    out!("Press Ctrl+C to stop.");
     if !o.no_open {
         open_browser(&url);
     }

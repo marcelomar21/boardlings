@@ -26,7 +26,7 @@ Each space has its own cards, agents, events and example. The first one is `main
 
 ## Reading
 
-- `GET /health` → `{ "ok": true, "version": "0.2.0" }`
+- `GET /health` → `{ "ok": true, "version": "0.2.1" }`
 - `GET /api/board` → `{ seq, now, demo, locked, cards[], agents[], t3 }`. `locked`: this board asks for the access key, so the page offers to sign out
 - `GET /api/live?since=<seq>` → server-sent events. `event: change`, `id: <seq>`, `data`: Event. Missed too much: `event: reload`. The page closes its line five seconds after its tab is hidden, and asks for what it missed when it is seen again. Comment every 20 s. Honors `Last-Event-ID`.
 
@@ -43,7 +43,7 @@ Cards with `source: "t3"` are mirrors: `readOnly` is true and any write returns 
 
 ### Agent
 `{ id, name, kind, model, state: "working" | "waiting" | "idle" | "away", step, card: id | null, seenAt, said? }`.
-One per live conversation. `said` comes when the step is a sentence of the board and not of the agent: `{ code: "finished", title, example?: true }`, where `example` means a title of the example, or `{ code: "silent" }`. `kind` is the provider instance (for example `codex`), empty when T3 Code did not say it. The page picks the character from `id`.
+One per live conversation. `said` comes when the step is a sentence of the board and not of the agent: `{ code: "finished", title, example?: true }`, where `example` means a title of the example, or `{ code: "silent" }`. `name` is ready to show: `Claude`, `Codex`. `kind` is the provider instance as T3 Code says it, often with the nickname of an account (`codex`, `claudeAgent_corner_desk`), and empty when T3 Code did not say it: do not show it. `model` is the id of the model; the page shows `claude-opus-5-6` as `Opus 5.6`. The page picks the character from `id`.
 
 ### Event
 `{ seq, at, type, card?: Card, before?: { column }, agent?: Agent, t3?: T3, id? }`

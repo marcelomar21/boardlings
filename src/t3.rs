@@ -470,7 +470,7 @@ impl T3 {
         let now = util::now_s();
         cards.extend(i.machines.values().flat_map(|m| m.shown(now)));
         let counts = self.deal(cards).unwrap_or_else(|e| {
-            eprintln!("could not store the T3 Code conversations: {}", e.1);
+            crate::err!("could not store the T3 Code conversations: {}", e.1);
             i.counts.clone()
         });
         self.set(i, Link::Connected, counts, None);
@@ -510,7 +510,7 @@ impl T3 {
         i.forget_machines();
         self.keep_seen(i);
         if let Some(Err(_)) = self.config.token.as_ref().map(|p| paths::remove(p)) {
-            eprintln!("could not delete the T3 Code token file in the data folder; delete it by hand");
+            crate::err!("could not delete the T3 Code token file in the data folder; delete it by hand");
         }
         i.saved.take()
     }
@@ -519,7 +519,7 @@ impl T3 {
     fn keep_seen(&self, i: &Inner) {
         let seen: BTreeMap<&str, &str> = i.machines.iter().filter_map(|(id, m)| Some((id.as_str(), m.seen.as_deref()?))).collect();
         if let Err(e) = self.access.keep_seen(&seen) {
-            eprintln!("could not store when each machine last answered: {}", e.2);
+            crate::err!("could not store when each machine last answered: {}", e.2);
         }
     }
     fn purge(&self) -> Res<()> {
@@ -766,7 +766,7 @@ impl T3 {
         }
         // Real work replaces the example.
         if self.spaces.each(|s| s.demo.set(false)).is_err() {
-            eprintln!("could not turn the example off");
+            crate::err!("could not turn the example off");
         }
         self.wake.notify_one();
         Ok(())
@@ -903,7 +903,7 @@ impl T3 {
         }
         if i.me.as_ref() != Some(&l.me) {
             self.name(i, &l.me).map_err(|e| {
-                eprintln!("could not store the machine of T3 Code: {}", e.1);
+                crate::err!("could not store the machine of T3 Code: {}", e.1);
                 Trouble::Strange
             })?;
         }
@@ -1145,7 +1145,7 @@ impl T3 {
 }
 /// A space in trouble does not keep the board from opening.
 fn only_log(e: Fail) -> Res<()> {
-    eprintln!("T3 Code cards in a space: {}", e.2);
+    crate::err!("T3 Code cards in a space: {}", e.2);
     Ok(())
 }
 fn read_saved(p: &Path) -> Option<Saved> {
@@ -1358,14 +1358,29 @@ fn is_live(status: &str) -> bool {
 fn plural(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
-fn known_name(kind: &str) -> String {
-    match kind {
+/// T3 Code says `<type>_<nickname of the account>`, or only the type. The nickname is private, so it never gets into the name:
+/// that is only what comes before the first character that is not a letter or a number.
+pub(crate) fn known_name(instance: &str) -> String {
+    let kind = instance.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("");
+    match kind.to_ascii_lowercase().as_str() {
         "codex" => "Codex".into(),
-        "claude" | "claudeAgent" => "Claude".into(),
+        "claude" | "claudeagent" => "Claude".into(),
         "cursor" => "Cursor".into(),
         "opencode" => "OpenCode".into(),
         "" => "Agent".into(),
-        k => clip(k, 60),
+        // `someNewAgent` becomes `Some New`.
+        _ => {
+            let word: Vec<char> = kind.strip_suffix("Agent").filter(|k| !k.is_empty()).unwrap_or(kind).chars().collect();
+            let mut name: String = word[0].to_uppercase().collect();
+            for (i, c) in word.iter().enumerate().skip(1) {
+                // A capital starts a word after a small letter, or before one: `GPTHelper` is `GPT Helper`.
+                if c.is_uppercase() && (word[i - 1].is_lowercase() || word.get(i + 1).is_some_and(|n| n.is_lowercase())) {
+                    name.push(' ');
+                }
+                name.push(*c);
+            }
+            clip(&name, 24)
+        }
     }
 }
 /// Turns conversations into cards. Reads field by field: a missing or unknown one never breaks the rest.

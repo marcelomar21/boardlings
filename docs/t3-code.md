@@ -11,9 +11,12 @@ Three tools, and no other: `t3_thread_list` (every project, every 3 seconds), `t
 ## Connecting
 
 1. If your `t3` program has the `mcp` command, Boardlings runs `t3 mcp url --json` and uses that address. Otherwise, or if nobody answers there, it tries `http://localhost:3773`. You can also paste [another address](#another-address). `BOARDLINGS_T3_ORIGIN` replaces both.
-2. **Connect** opens the approval page of T3 Code. Choose **Read only**.
+2. **Connect** opens the approval page of T3 Code.
 3. If that browser has never used T3 Code, the page asks for a code. Create it in T3 Code, under Settings, Sharing & access, or with `t3 auth pairing create --scope orchestration:read`. Boardlings never creates it for you.
-4. Boardlings asks for `orchestration:read` and nothing else. If the approval gives more, it refuses the access and gives it back at once.
+4. Right before you approve, check that **Read only** is still chosen. The choice can change after you type the code.
+5. Boardlings asks for `orchestration:read` and nothing else. If the approval gives more, it refuses the access and gives it back at once. Connect again and check it before you approve. If T3 Code did not take the access back, the board says so: revoke it there, under Settings, Sharing & access.
+
+If the browser blocks the new tab, the board shows a button that opens the approval page.
 
 The sign-in uses PKCE (S256) and a `state` that works once, for ten minutes. T3 Code returns to `http://127.0.0.1`, on the port of the board, or to the address given with `--public-url`. Every address T3 Code announces (registration, approval, token, revocation and the tools) has to be at the same place where it was found: same scheme, same name, same port. No redirection is ever followed.
 
