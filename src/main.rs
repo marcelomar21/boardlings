@@ -28,6 +28,7 @@ Works with T3 Code. Not affiliated with or endorsed by T3 Code.
       --person-tag <tag>        with this tag and the owner in charge, a card waits for the owner, never for an agent
       --ask <what>              what a card for an agent has to say: context, deliver, check, or \"Name: example\";
                                 once for each. For all of these, none takes the rule away
+      --proof <on or off>       ask for a link or a sentence when a card is done
   boardlings uninstall          delete the program; --purge also deletes your data
 
 Options for boardlings and boardlings demo:
@@ -64,6 +65,7 @@ struct Options {
     owner: Option<String>,
     person_tag: Option<String>,
     asks: Vec<String>,
+    proof: Option<bool>,
     words: Vec<String>,
 }
 fn read(args: impl Iterator<Item = String>) -> Out<Options> {
@@ -87,6 +89,13 @@ fn read(args: impl Iterator<Item = String>) -> Out<Options> {
             "--space" => o.space = Some(value("the id of a space")?),
             "--owner" => o.owner = Some(value("a name")?),
             "--person-tag" => o.person_tag = Some(value("a tag")?),
+            "--proof" => {
+                o.proof = Some(match value("on or off")?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("--proof is on or off.".into()),
+                })
+            }
             "--ask" => o.asks.push(value("something to ask")?),
             "--help" | "-h" => o.words = vec!["help".into()],
             "--version" | "-V" => o.words = vec!["version".into()],
@@ -120,7 +129,7 @@ async fn run(o: Options) -> Out<()> {
     if !serves && (o.host.is_some() || o.public.is_some() || o.port.is_some() || o.no_open || o.require_key || o.new_key)
         || (o.purge && words != ["uninstall"])
         || ((o.with_t3 || o.space.is_some()) && !matches!(words.as_slice(), ["key", "new", _]))
-        || ((o.owner.is_some() || o.person_tag.is_some() || !o.asks.is_empty()) && !matches!(words.as_slice(), ["space", "set", _]))
+        || ((o.owner.is_some() || o.person_tag.is_some() || o.proof.is_some() || !o.asks.is_empty()) && !matches!(words.as_slice(), ["space", "set", _]))
     {
         return Err("This option does not go with this command. See boardlings --help.".into());
     }
@@ -225,6 +234,9 @@ fn rules_asked(o: &Options) -> Value {
     if let Some(v) = &o.person_tag {
         c.insert("personTag".into(), some(v));
     }
+    if let Some(v) = o.proof {
+        c.insert("proof".into(), json!(v));
+    }
     if !o.asks.is_empty() {
         let ask = |a: &String| match a.split_once(':') {
             Some((name, example)) => json!({ "name": name, "example": example }),
@@ -241,6 +253,7 @@ fn print_rules(r: &Rules) {
     println!("Tag for a person: {}", v["personTag"].as_str().unwrap_or("none"));
     let asks = r.asks();
     println!("A card for an agent has to say: {}", if asks.is_empty() { "only its title".into() } else { asks.iter().map(|a| a.name()).collect::<Vec<_>>().join(", ") });
+    println!("Proof when a card is done: {}", if r.proof { "on" } else { "off" });
 }
 async fn delete_space(id: &str) -> Out<()> {
     let (d, access) = (folder()?, access()?);

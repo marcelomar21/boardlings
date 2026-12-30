@@ -51,6 +51,8 @@ pub struct Rules {
     person_tag: Option<String>,
     /// `None`: nobody chose yet.
     asks: Option<Vec<Ask>>,
+    /// Finishing a card takes a link or a sentence that shows it.
+    pub proof: bool,
 }
 fn same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
@@ -68,7 +70,7 @@ impl Rules {
         self.asks.is_some()
     }
     pub fn json(&self) -> Value {
-        json!({ "owner": self.owner, "personTag": self.person_tag, "asks": self.asks().iter().map(Ask::json).collect::<Vec<_>>() })
+        json!({ "owner": self.owner, "personTag": self.person_tag, "asks": self.asks().iter().map(Ask::json).collect::<Vec<_>>(), "proof": self.proof })
     }
     /// Changes the fields that were sent.
     pub fn change(&mut self, body: &Value) -> Res<()> {
@@ -78,6 +80,7 @@ impl Rules {
                 "owner" => self.owner = Some(squeeze(v, "The name", NAME)?).filter(|s| !s.is_empty()),
                 "personTag" => self.person_tag = tag(v)?,
                 "asks" => self.asks = Some(asks(v, &self.asks())?),
+                "proof" => self.proof = v.as_bool().ok_or(Fail(422, "bad_field", "proof is true or false.".into()))?,
                 _ => return Err(Fail(422, "unknown_field", format!("{} cannot be written.", clip(k, 40)))),
             }
         }

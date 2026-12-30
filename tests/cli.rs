@@ -200,16 +200,16 @@ async fn the_rules_of_a_space_change_under_a_running_board() {
     let t = Temp::new();
     let r = start(&t.0, &[]);
     let page = [("X-Boardlings", "1"), ("Content-Type", "application/json")];
-    assert_eq!(run(&t.0, &["space", "show", "main"]).1, "Owner: none\nTag for a person: none\nA card for an agent has to say: What to deliver\n");
+    assert_eq!(run(&t.0, &["space", "show", "main"]).1, "Owner: none\nTag for a person: none\nA card for an agent has to say: What to deliver\nProof when a card is done: off\n");
     let c = raw(r.1, "POST", "/api/cards", &page, Some(&json!({ "title": "Sign", "tags": ["needs-ana"], "assignee": "Ana" }).to_string())).await.json();
     assert_eq!(c["column"], "next");
-    let (ok, said) = run(&t.0, &["space", "set", "main", "--owner", "Ana", "--person-tag", "needs-ana", "--ask", "context", "--ask", "Budget: Up to 200"]);
-    assert_eq!((ok, said.as_str()), (true, "Owner: Ana\nTag for a person: needs-ana\nA card for an agent has to say: Context, Budget\n"));
+    let (ok, said) = run(&t.0, &["space", "set", "main", "--owner", "Ana", "--person-tag", "needs-ana", "--ask", "context", "--ask", "Budget: Up to 200", "--proof", "on"]);
+    assert_eq!((ok, said.as_str()), (true, "Owner: Ana\nTag for a person: needs-ana\nA card for an agent has to say: Context, Budget\nProof when a card is done: on\n"));
     let b = raw(r.1, "GET", "/api/board", &[], None).await.json();
     let c = b["cards"].as_array().unwrap().iter().find(|x| x["id"] == c["id"]).unwrap();
     assert_eq!((c["why"].as_str(), b["rules"]["asks"][1]["example"].as_str()), (Some("only_you"), Some("Up to 200")));
     // What is not named stays.
-    assert!(run(&t.0, &["space", "set", "main", "--ask", "none"]).1.ends_with("Owner: Ana\nTag for a person: needs-ana\nA card for an agent has to say: only its title\n"));
+    assert!(run(&t.0, &["space", "set", "main", "--ask", "none"]).1.ends_with("Owner: Ana\nTag for a person: needs-ana\nA card for an agent has to say: only its title\nProof when a card is done: on\n"));
     assert!(run(&t.0, &["space", "set", "main", "--owner", "none"]).1.contains("Owner: none\nTag for a person: needs-ana"));
     for (args, why) in [
         (&["space", "set", "main"][..], ""),
@@ -217,6 +217,7 @@ async fn the_rules_of_a_space_change_under_a_running_board() {
         (&["space", "show", "nowhere"], "no space"),
         (&["space", "set", "main", "--person-tag", "a,b"], ""),
         (&["space", "set", "main", "--owner"], "--owner needs a name"),
+        (&["space", "set", "main", "--proof", "maybe"], "on or off"),
         (&["status", "--owner", "Ana"], "does not go with"),
     ] {
         let (ok, said) = run(&t.0, args);
@@ -359,6 +360,16 @@ async fn the_fields_of_a_card_survive_the_previous_version() {
     ask(&r, "POST", "/api/cards", full("Waits", json!({ "waitingFor": "Bia" }))).await;
     ask(&r, "POST", "/api/cards", full("Only Ana", json!({ "assignee": "Ana", "tags": ["needs-ana"] }))).await;
     ask(&r, "POST", "/api/cards", json!({ "title": "Draft", "for": "agent" })).await;
+    let mut ids = std::collections::HashMap::new();
+    for title in ["Put away", "Put away and reopened", "Commented", "Deleted there"] {
+        let c = ask(&r, "POST", "/api/cards", json!({ "title": title, "column": "done", "proof": "Seen on the wall" })).await;
+        let id = c["id"].as_str().unwrap().to_string();
+        ask(&r, "POST", &format!("/api/cards/{id}/comments"), json!({ "text": format!("About {title}") })).await;
+        if title.starts_with("Put") {
+            ask(&r, "POST", &format!("/api/cards/{id}/archive"), json!({})).await;
+        }
+        ids.insert(title, id);
+    }
     let new = cards(&r, "main").await;
     assert_eq!((by(&new, "Only Ana")["why"].as_str(), by(&new, "Draft")["missing"][0].as_str()), (Some("only_you"), Some("deliver")));
     drop(r);
@@ -366,7 +377,10 @@ async fn the_fields_of_a_card_survive_the_previous_version() {
     // There, the board opens and works. It does not know the new fields, so a draft looks like any other card.
     let r = start_with(&old, &t.0, &[]);
     let there = cards(&r, "main").await;
-    assert_eq!(there.as_array().unwrap().len(), new.as_array().unwrap().len());
+    assert_eq!(there.as_array().unwrap().len(), new.as_array().unwrap().len() + 2, "what was in the archive shows in Done");
+    ask(&r, "PATCH", &format!("/api/cards/{}", ids["Put away and reopened"]), json!({ "column": "next" })).await;
+    ask(&r, "PATCH", &format!("/api/cards/{}", ids["Commented"]), json!({ "note": "Edited there" })).await;
+    ask(&r, "DELETE", &format!("/api/cards/{}", ids["Deleted there"]), json!({})).await;
     for (title, column) in [("Full", "next"), ("Waits", "waiting"), ("Only Ana", "next"), ("Draft", "next")] {
         let c = by(&there, title);
         assert!(c["column"] == column && c.get("due").is_none() && c.get("brief").is_none(), "{c}");
@@ -391,6 +405,21 @@ async fn the_fields_of_a_card_survive_the_previous_version() {
         assert_eq!(by(&now, title), by(&new, title));
     }
     assert_eq!(by(&now, "Added there")["column"], "next");
+    let c = by(&now, "Commented");
+    assert_eq!((c["comments"].as_i64(), c["proof"].as_str()), (Some(1), Some("Seen on the wall")));
+    let said = raw(r.1, "GET", &format!("/api/cards/{}/comments", ids["Commented"]), &[], None).await.json();
+    assert_eq!(said["comments"][0]["text"], "About Commented");
+    let c = by(&now, "Put away and reopened");
+    assert!(c["column"] == "next" && c.get("proof").is_none() && c.get("archived").is_none(), "{c}");
+    let kept = raw(r.1, "GET", "/api/archive", &[], None).await.json();
+    assert_eq!((kept["total"].as_i64(), kept["cards"][0]["title"].as_str()), (Some(1), Some("Put away")));
+    drop(r);
+    // What was deleted there left nothing behind.
+    let c = rusqlite::Connection::open(t.0.join(paths::DATABASE)).unwrap();
+    for table in ["comments", "history"] {
+        assert_eq!(c.query_row(&format!("SELECT count(*) FROM {table} WHERE card=?1"), [&ids["Deleted there"]], |r| r.get::<_, i64>(0)).unwrap(), 0, "{table}");
+    }
+    let r = start(&t.0, &[]);
     assert_eq!(cards(&r, "studio").await, before[1]);
 }
 

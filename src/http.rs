@@ -11,7 +11,7 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode, Ur
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use include_dir::{include_dir, Dir};
 use serde_json::{json, Value};
@@ -282,6 +282,38 @@ async fn stop_work(Extension(scope): In, Extension(who): Extension<Actor>, Exten
     let s = scope.one()?;
     reach(s, &sees, &id)?;
     Ok(Json(s.store.stop_work(&who, &id)?).into_response())
+}
+async fn comments(Extension(scope): In, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
+    let s = scope.one()?;
+    reach(s, &sees, &id)?;
+    Ok(Json(json!({ "comments": s.store.comments(&id)? })))
+}
+async fn comment(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
+    let s = scope.one()?;
+    reach(s, &sees, &id)?;
+    Ok((StatusCode::CREATED, Json(s.store.comment(&who, &id, &b)?)).into_response())
+}
+async fn delete_comment(Extension(scope): In, Path((id, n)): Path<(String, i64)>) -> Res<Json<Value>> {
+    scope.one()?.store.delete_comment(&id, n)?;
+    Ok(Json(json!({ "ok": true })))
+}
+async fn history(Extension(scope): In, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
+    let s = scope.one()?;
+    reach(s, &sees, &id)?;
+    Ok(Json(json!({ "history": s.store.history(&id)? })))
+}
+async fn archived(Extension(scope): In, Query(q): Q) -> Res<Json<Value>> {
+    let after = q.get("after").map_or(Ok(0), |a| a.parse()).map_err(|_| Fail(422, "bad_field", "after is a number.".into()))?;
+    Ok(Json(scope.one()?.store.archived(q.get("search").map_or("", String::as_str), after)?))
+}
+async fn archive_done(Extension(scope): In, Extension(who): Extension<Actor>) -> Res<Json<Value>> {
+    Ok(Json(json!({ "archived": scope.one()?.store.archive_done(&who)? })))
+}
+async fn archive(Extension(scope): In, Extension(who): Extension<Actor>, Path(id): Path<String>) -> Res<Json<Value>> {
+    Ok(Json(json!(scope.one()?.store.archive(&who, &id)?)))
+}
+async fn unarchive(Extension(scope): In, Extension(who): Extension<Actor>, Path(id): Path<String>) -> Res<Json<Value>> {
+    Ok(Json(json!(scope.one()?.store.unarchive(&who, &id)?)))
 }
 async fn queue(Extension(scope): In) -> Res<Json<Value>> {
     Ok(Json(json!({ "now": crate::util::now(), "cards": scope.one()?.store.queue()? })))
@@ -579,6 +611,10 @@ fn trusted(a: &App, m: &Method, path: &str, h: &HeaderMap) -> Res<()> {
     }
     Ok(())
 }
+/// What only the person changes: the rules, the archive, and what others wrote.
+fn persons(path: &str) -> bool {
+    ["/api/rules", "/api/archive"].contains(&path) || path.starts_with("/api/cards/") && (path.ends_with("/archive") || path.contains("/comments/"))
+}
 async fn guard(State(a): S, mut req: Request<Body>, next: Next) -> Response {
     let (m, path, h) = (req.method().clone(), req.uri().path().to_string(), req.headers());
     // `http://name/path` on the request line would sidestep the Host check.
@@ -602,7 +638,7 @@ async fn guard(State(a): S, mut req: Request<Body>, next: Next) -> Response {
         // Before anything else a route could say: what a key hears about a space of others is always the same.
         let scope = |sees: &Sees| if board { a.scope(sees, asked.map_err(|_| no_space())?.as_deref()).map(Some) } else { Ok(None) };
         match a.caller(h).and_then(|(who, sees)| scope(&sees).map(|s| (who, sees, s))) {
-            Ok((Actor::Agent(_), ..)) if path.starts_with("/api/t3") || ["/api/demo", "/api/leave"].contains(&path.as_str()) || (writes && path == "/api/rules") => {
+            Ok((Actor::Agent(_), ..)) if path.starts_with("/api/t3") || ["/api/demo", "/api/leave"].contains(&path.as_str()) || (writes && persons(&path)) => {
                 return Fail(403, "person_only", "Only the person can do this, on the board.".into()).into_response()
             }
             Ok((who, sees, scope)) => {
@@ -669,6 +705,11 @@ pub fn routes(a: Arc<App>) -> Router {
         .route("/api/cards", post(create))
         .route("/api/cards/{id}", patch(edit).delete(remove))
         .route("/api/cards/{id}/work", post(work).delete(stop_work))
+        .route("/api/cards/{id}/comments", get(comments).post(comment))
+        .route("/api/cards/{id}/comments/{n}", delete(delete_comment))
+        .route("/api/cards/{id}/history", get(history))
+        .route("/api/cards/{id}/archive", post(archive).delete(unarchive))
+        .route("/api/archive", get(archived).post(archive_done))
         .route("/api/queue", get(queue))
         .route("/api/queue/take", post(take))
         .route("/api/rules", get(rules).patch(change_rules))

@@ -390,3 +390,172 @@ fn an_agent_that_goes_silent_gives_the_card_back_to_the_queue() {
     assert_eq!(s.queue().unwrap().len(), 1);
     assert!(s.take(&Actor::Agent("other".into()), None, &json!(null)).unwrap().is_some());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn comments_have_an_author_and_leave_the_version_alone() {
+    let d = desk().await;
+    let c = d.add(Way::Page, json!({ "title": "Sign" })).await;
+    let path = format!("/api/cards/{}/comments", id(&c));
+    let seq = d.b.state().await["seq"].as_i64().unwrap();
+    let mut l = Live::open(d.b.port, &format!("/api/live?since={seq}"), "").await;
+    let one = d.b.send("POST", &path, json!({ "text": "  <b>Which</b> size?\n" })).await;
+    assert_eq!((one.status, one.json()["who"].clone(), one.json()["text"].as_str()), (201, json!({ "kind": "you" }), Some("<b>Which</b> size?")));
+    assert!(l.until("commented").await.contains("Which"));
+    d.b.with_key(&d.key, "POST", &path, json!({ "text": "A3" })).await;
+    let two = d.mcp("comment_add", json!({ "id": id(&c), "text": "A3, on matte paper" })).await["structuredContent"].clone();
+    assert_eq!((&two["who"], boardlings::util::seconds_of(two["at"].as_str().unwrap()).is_some()), (&json!({ "kind": "agent", "name": "builder" }), true));
+    let read = d.mcp("card_read", json!({ "id": id(&c) })).await["structuredContent"].clone();
+    assert_eq!(read["comments"].as_array().unwrap().iter().map(|c| c["text"].as_str().unwrap()).collect::<Vec<_>>(), ["<b>Which</b> size?", "A3", "A3, on matte paper"]);
+    assert_eq!(d.b.with_key(&d.key, "GET", &path, json!({})).await.json()["comments"], read["comments"]);
+    // Whoever was editing the card goes on.
+    let now = find(&d.b.state().await, id(&c)).clone();
+    assert_eq!((now["comments"].as_i64(), &now["version"]), (Some(3), &c["version"]));
+    assert_eq!(d.change(Way::Page, &c, json!({ "note": "x", "version": c["version"] })).await["comments"], 3);
+    for (bad, code) in [(json!({}), "no_text"), (json!({ "text": " " }), "no_text"), (json!({ "text": 1 }), "bad_field"), (json!({ "text": "x".repeat(4001) }), "too_long"), (json!({ "text": "x", "who": "Ana" }), "unknown_field")] {
+        assert_eq!(d.b.send("POST", &path, bad.clone()).await.json()["error"], code, "{bad}");
+    }
+    // The person takes one out, and it is gone from the events that quoted it too.
+    let gone = format!("{path}/{}", two["id"]);
+    assert_eq!(d.b.with_key(&d.key, "DELETE", &gone, json!({})).await.status, 403);
+    assert_eq!((d.b.send("DELETE", &gone, json!({})).await.status, d.b.send("DELETE", &gone, json!({})).await.status), (200, 404));
+    assert_eq!(find(&d.b.state().await, id(&c))["comments"], 2);
+    let again = Live::open(d.b.port, "/api/live?since=0", "").await.until("\"note\":\"x\"").await;
+    assert!(again.contains("Which") && !again.contains("matte"), "{again}");
+    // Nor does a comment of another card go by its number.
+    let other = d.add(Way::Page, json!({ "title": "Other" })).await;
+    assert_eq!(d.b.send("DELETE", &format!("/api/cards/{}/comments/{}", id(&other), one.json()["id"]), json!({})).await.status, 404);
+    // Everything goes with the card.
+    d.b.send("DELETE", &format!("/api/cards/{}", id(&c)), json!({})).await;
+    assert_eq!(d.b.get(&path).await.status, 404);
+    let file = rusqlite::Connection::open(d.b.dir.0.join("board.db")).unwrap();
+    for table in ["comments", "history"] {
+        assert_eq!(file.query_row(&format!("SELECT count(*) FROM {table} WHERE card=?1"), [id(&c)], |r| r.get::<_, i64>(0)).unwrap(), 0, "{table}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_history_says_who_changed_what() {
+    let d = anas().await;
+    let c = d.add(Way::Page, json!({ "title": "Sign", "for": "agent" })).await;
+    d.change(Way::Mcp, &c, json!({ "brief": { "deliver": "A sign" }, "due": "2027-01-02" })).await;
+    d.change(Way::Page, &c, json!({ "note": "x".repeat(900), "title": "Sign" })).await;
+    d.mcp("queue_take", json!({})).await;
+    d.mcp("work_start", json!({ "id": id(&c), "step": "Second step" })).await;
+    d.mcp("card_done", json!({ "id": id(&c), "proof": "https://example.com/sign" })).await;
+    let h = d.b.get(&format!("/api/cards/{}/history", id(&c))).await.json()["history"].clone();
+    let lines: Vec<String> = h
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| {
+            format!(
+                "{} {}: {}",
+                l["who"]["name"].as_str().unwrap_or(l["who"]["kind"].as_str().unwrap()),
+                l["what"].as_str().unwrap(),
+                l["changes"].as_array().unwrap().iter().map(|c| c["field"].as_str().unwrap()).collect::<Vec<_>>().join(" ")
+            )
+        })
+        .collect();
+    assert_eq!(lines, ["you created: ", "builder changed: brief.deliver column due", "you changed: note", "builder changed: agent column", "builder changed: agent column proof"]);
+    assert_eq!(h[1]["changes"][1], json!({ "field": "column", "from": "you", "to": "next" }), "as everyone saw it");
+    assert_eq!(h[2]["changes"][0]["to"].as_str().unwrap().chars().count(), 200, "what changed, and not a copy");
+    assert_eq!(h[3]["changes"][0], json!({ "field": "agent", "from": null, "to": "builder" }));
+    assert_eq!(d.b.with_key(&d.key, "GET", &format!("/api/cards/{}/history", id(&c)), json!({})).await.json()["history"], h);
+    // It does not grow for ever.
+    let s = Store::open(None).unwrap();
+    let c = s.create(&Actor::You, &json!({ "title": "0" })).unwrap();
+    for n in 1..320 {
+        s.edit(&Actor::You, &c.id, &json!({ "title": n.to_string() })).unwrap();
+    }
+    let h = s.history(&c.id).unwrap();
+    assert_eq!((h.len(), h[299]["changes"][0]["to"].as_str()), (300, Some("319")));
+    // An agent taken off for its silence was not anybody's doing.
+    s.work(&Actor::Agent("builder".into()), &c.id, &json!("x")).unwrap();
+    s.sweep(boardlings::util::now_s() + 21 * 60, &["builder".into()]).unwrap();
+    assert_eq!(s.history(&c.id).unwrap()[299]["who"], json!({ "kind": "board" }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn finishing_takes_proof_only_where_the_space_asks() {
+    let d = desk().await;
+    for way in WAYS {
+        let c = d.add(way, json!({ "title": "As before" })).await;
+        assert!(d.change(way, &c, json!({ "column": "done" })).await.get("proof").is_none(), "{way:?}");
+    }
+    assert_eq!(d.b.send("PATCH", "/api/rules", json!({ "proof": "yes" })).await.status, 422);
+    assert_eq!(d.b.send("PATCH", "/api/rules", json!({ "proof": true })).await.json()["proof"], true);
+    for way in WAYS {
+        let c = d.add(way, json!({ "title": "Sign" })).await;
+        let path = format!("/api/cards/{}", id(&c));
+        for body in [json!({ "column": "done" }), json!({ "column": "done", "proof": " " })] {
+            let said = match way {
+                Way::Page => d.b.send("PATCH", &path, body).await.body,
+                Way::Key => d.b.with_key(&d.key, "PATCH", &path, body).await.body,
+                Way::Mcp => {
+                    let mut args = json!({ "id": id(&c) });
+                    args["proof"] = body["proof"].as_str().unwrap_or("").into();
+                    d.mcp("card_done", args).await.to_string() + &d.mcp("card_update", json!({ "id": id(&c), "column": "done" })).await.to_string()
+                }
+            };
+            assert!(said.contains("needs_proof") && said.contains("link"), "{way:?}: {said}");
+        }
+        assert_eq!(place(find(&d.b.state().await, id(&c))), ("next", ""));
+        let done = d.change(way, &c, json!({ "column": "done", "proof": "It is on the door" })).await;
+        assert_eq!((place(&done), done["proof"].as_str()), (("done", ""), Some("It is on the door")));
+        // Still done, so nothing more to show. Taking the proof away is another matter.
+        d.change(way, &c, json!({ "note": "x" })).await;
+        assert_eq!(d.b.send("PATCH", &path, json!({ "proof": "" })).await.json()["error"], "needs_proof");
+        // Sent back and finished again: the old proof does not count.
+        assert!(d.change(way, &c, json!({ "column": "next" })).await.get("proof").is_none());
+        assert_eq!(d.b.send("PATCH", &path, json!({ "column": "done" })).await.json()["error"], "needs_proof");
+        assert_eq!(d.b.send("PATCH", &path, json!({ "proof": "early" })).await.json()["error"], "bad_proof");
+    }
+    assert_eq!(d.b.send("POST", "/api/cards", json!({ "title": "x", "column": "done" })).await.json()["error"], "needs_proof");
+    let tools = d.b.with_key(&d.key, "POST", "/mcp", json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await.json();
+    assert_eq!(tools["result"]["tools"][3]["inputSchema"]["required"], json!(["id", "proof"]));
+    // The example is there to be played with.
+    d.b.send("POST", "/api/demo", json!({ "on": true })).await;
+    assert_eq!(d.b.send("PATCH", "/api/cards/demo-2", json!({ "column": "done" })).await.status, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_archive_keeps_what_is_done_and_gives_it_back() {
+    let d = desk().await;
+    let done = d.add(Way::Page, json!({ "title": "Pintar o portão", "note": "Tinta azul", "column": "done", "tags": ["casa"] })).await;
+    let open = d.add(Way::Page, json!({ "title": "Open" })).await;
+    let path = |c: &Value| format!("/api/cards/{}/archive", id(c));
+    assert_eq!(d.b.send("POST", &path(&open), json!({})).await.json()["error"], "not_done");
+    for (method, path) in [("POST", path(&done)), ("DELETE", path(&done)), ("POST", "/api/archive".into())] {
+        assert_eq!(d.b.with_key(&d.key, method, &path, json!({})).await.status, 403, "{method} {path}");
+    }
+    let seq = d.b.state().await["seq"].as_i64().unwrap();
+    let mut l = Live::open(d.b.port, &format!("/api/live?since={seq}"), "").await;
+    let c = d.b.send("POST", &path(&done), json!({})).await.json();
+    assert!(c["archived"].is_string() && l.until("\"archived\"").await.contains(id(&done)));
+    assert_eq!(titles(&d.b.state().await), ["Open"]);
+    // It is read, and not changed, from where it is.
+    let r = d.b.send("PATCH", &format!("/api/cards/{}", id(&done)), json!({ "title": "x" })).await;
+    assert_eq!((r.status, r.json()["error"].as_str()), (409, Some("archived")));
+    assert_eq!(d.b.send("POST", &path(&done), json!({})).await.json()["error"], "archived");
+    let read = d.mcp("card_read", json!({ "id": id(&done) })).await["structuredContent"].clone();
+    assert_eq!(read["history"].as_array().unwrap().last().unwrap()["what"], "archived");
+    for (search, n) in [("", 1), ("PORTAO azul", 1), ("cas", 1), ("portao verde", 0)] {
+        assert_eq!(d.mcp("archive_read", json!({ "search": search })).await["structuredContent"]["total"], n, "{search}");
+    }
+    let c = d.b.send("DELETE", &path(&done), json!({})).await.json();
+    assert!(c.get("archived").is_none() && l.until("\"unarchived\"").await.contains("azul"));
+    assert_eq!(place(find(&d.b.state().await, id(&done))), ("done", ""));
+    // All at once, page by page, and only what is done.
+    for n in 0..60 {
+        d.add(Way::Page, json!({ "title": format!("Old {n}"), "column": "done" })).await;
+    }
+    assert_eq!(d.b.send("POST", "/api/archive", json!({})).await.json()["archived"], 61);
+    assert_eq!(titles(&d.b.state().await), ["Open"]);
+    let first = d.b.get("/api/archive?search=old").await.json();
+    assert_eq!((first["total"].as_i64(), first["cards"].as_array().unwrap().len(), first["cards"][0]["title"].as_str()), (Some(60), 50, Some("Old 59")));
+    assert_eq!(titles(&d.b.get("/api/archive?search=old&after=50").await.json()).len(), 10);
+    assert_eq!(d.b.get("/api/archive?after=x").await.status, 422);
+    // Deleting is the person's too, from there.
+    assert_eq!(d.b.send("DELETE", &format!("/api/cards/{}", id(&done)), json!({})).await.status, 200);
+    assert_eq!(d.b.get("/api/archive").await.json()["total"], 60);
+}
