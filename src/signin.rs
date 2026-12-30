@@ -425,7 +425,7 @@ pub(crate) async fn back(State(a): State<Arc<App>>, h: HeaderMap, Query(q): Quer
         Err(_) => ("You are not in", "inNot", "/enter#other", ("inAgain", "Try again")),
     };
     let (code, text) = (said.code(), said.sentence());
-    let page = format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{title} · Boardlings</title><link rel=\"stylesheet\" href=\"/base.css\"><link rel=\"stylesheet\" href=\"/enter.css\"><script type=\"module\" src=\"/back.js\" blocking=\"render\"></script><main><h1 data-t=\"{key}\">{title}</h1><p data-t=\"in_{code}\">{text}</p><p class=\"after\"><a class=\"button strong\" href=\"{go}\" data-t=\"{go_key}\">{go_text}</a></p></main></html>");
+    let page = format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{title} · Boardlings</title><link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\"><link rel=\"stylesheet\" href=\"/base.css\"><link rel=\"stylesheet\" href=\"/enter.css\"><script type=\"module\" src=\"/back.js\" blocking=\"render\"></script><main><h1 data-t=\"{key}\">{title}</h1><p data-t=\"in_{code}\">{text}</p><p class=\"after\"><a class=\"button strong\" href=\"{go}\" data-t=\"{go_key}\">{go_text}</a></p></main></html>");
     let status = StatusCode::from_u16(said.status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
     let mut r = (status, [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], Body::from(page)).into_response();
     if let Ok(session) = done {

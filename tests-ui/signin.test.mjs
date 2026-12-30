@@ -119,6 +119,10 @@ test("a provider that does not answer is said on the page, and whoever is in goe
   await inside.go(b.url);
   await inside.has("#me", ANA);
   provider.up = true;
+  b.front.full = true;
+  await outside.click("#account-go");
+  await outside.has("#account-problem", "Too many people");
+  b.front.full = false;
   await inside.close(); await outside.close();
 });
 test("the spare key waits behind the account", async () => {

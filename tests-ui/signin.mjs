@@ -34,7 +34,7 @@ export async function fakeProvider(accounts) {
           return `<p><a href="${back.href.replace(/&/g, "&amp;")}">${email}</a></p>`;
         };
         res.writeHead(200, { "content-type": "text/html" });
-        return res.end("<!doctype html><title>Accounts</title><h1>Choose an account</h1>" + accounts.map(link).join(""));
+        return res.end("<!doctype html><link rel='icon' href='data:,'><title>Accounts</title><h1>Choose an account</h1>" + accounts.map(link).join(""));
       }
       case "/token": {
         const f = Object.fromEntries(new URLSearchParams(body)), q = codes.get(f.code), now = Math.floor(Date.now() / 1000);
@@ -56,14 +56,15 @@ async function proxy(to) {
   const folder = mkdtempSync(join(tmpdir(), "boardlings-https-")), key = join(folder, "key.pem"), cert = join(folder, "cert.pem");
   const made = spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "2", "-subj", "/CN=board.localhost"], { encoding: "utf8" });
   if (made.status !== 0) throw new Error("openssl did not make a certificate: " + made.stderr);
-  const server = createSecure({ key: readFileSync(key), cert: readFileSync(cert) }, (req, res) => {
+  const front = {}, server = createSecure({ key: readFileSync(key), cert: readFileSync(cert) }, (req, res) => {
+    if (front.full && req.url === "/signin") { res.writeHead(429, { "content-type": "text/html" }); return res.end("<h1>429</h1>"); }
     const on = request({ agent: false, host: "127.0.0.1", port: to, method: req.method, path: req.url, headers: req.headers }, (answer) => { res.writeHead(answer.statusCode, answer.rawHeaders); answer.pipe(res); });
     on.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end(); });
     res.on("close", () => on.destroy());
     req.pipe(on);
   });
   rmSync(folder, { recursive: true, force: true });
-  return { url: "https://board.localhost:" + (await listen(server)), close: () => shut(server) };
+  return Object.assign(front, { url: "https://board.localhost:" + (await listen(server)), close: () => shut(server) });
 }
 
 /** A board that people enter with an account. `fill` runs before that, while it is still open. */
@@ -76,6 +77,7 @@ export async function signedBoard(provider, { fill = async () => {}, spareKey = 
   it.output = "";
   await it.start();
   it.url = front.url;
+  it.front = front; // `full`: the proxy holds back whoever wants to sign in
   it.close = async () => { await front.close(); await close(); };
   return it;
 }

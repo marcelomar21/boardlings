@@ -26,7 +26,7 @@ The board listens only on `127.0.0.1`, over plain http. The proxy runs on the sa
 - open a new connection for each request, or close idle ones in less than 5 seconds, as the board does.
 
 ```nginx
-limit_req_zone $binary_remote_addr zone=entry:1m rate=30r/m;
+limit_req_zone $binary_remote_addr zone=entry:1m rate=60r/m;
 
 server {
     listen 443 ssl;
@@ -42,7 +42,8 @@ server {
     }
     # Slows down whoever keeps knocking. The board has limits of its own, but only the proxy knows who is asking.
     location ~ ^/(enter|signin|signin/back)$ {
-        limit_req zone=entry burst=20 nodelay;
+        limit_req zone=entry burst=40 nodelay;
+        limit_req_status 429;
         proxy_pass http://127.0.0.1:4747;
         proxy_set_header Host $http_host;
     }

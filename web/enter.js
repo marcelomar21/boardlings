@@ -18,9 +18,9 @@ if (doors.includes("account")) {
       const answer = await fetch("/signin", {
         method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(30000),
         headers: { "X-Boardlings": "1", "Content-Type": "application/json" }, body: JSON.stringify({ choose: location.hash === "#other" }),
-      }), { url, error } = await answer.json();
+      }), { url, error } = await answer.json().catch(() => ({})); // a proxy that refuses does not answer in JSON
       if (answer.ok && /^https?:\/\//.test(url)) return location.assign(url);
-      wrong.textContent = t(error === "silent" ? "in_silent" : error === "busy" ? "in_crowded" : "errOther");
+      wrong.textContent = t(error === "silent" ? "in_silent" : error === "busy" || answer.status === 429 ? "in_crowded" : "errOther");
     } catch { wrong.textContent = t("err0"); }
     enter.disabled = false;
   });
