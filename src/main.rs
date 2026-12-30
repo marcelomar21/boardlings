@@ -449,6 +449,10 @@ fn leave_out(o: &Options) -> Out<()> {
     if o.machine.is_some() && !o.projects.iter().any(|p| p != "none") {
         return Err("--machine goes with --project. See boardlings --help.".into());
     }
+    // Most names have a space, and a name would leave nothing out. A project with such an id can be left out on the board.
+    if o.projects.iter().any(|p| p.contains(char::is_whitespace)) {
+        return Err("Use the id of the project, and not its name.".into());
+    }
     let access = access()?;
     if !o.titles.is_empty() || !o.projects.is_empty() || o.only_live.is_some() {
         let (none, machine) = (|l: &[String]| l.iter().any(|x| x == "none"), o.machine.as_deref().unwrap_or(""));

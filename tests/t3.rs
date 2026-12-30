@@ -487,6 +487,13 @@ async fn disconnecting_clears_both_sides() {
     assert_eq!(t3::disconnect_file(&token_file(&b)).await.unwrap(), Some(true));
     live.until("\"reset\"").await;
     b.until("found", |b| b["t3"]["state"] == "found" && b["cards"] == json!([])).await;
+
+    // The command empties the spaces by itself. The open page hears of it even when the board finds nothing left to take out.
+    let b = connected(&f).await;
+    let mut live = Live::open(b.port, &format!("/api/live?since={}", b.state().await["seq"]), "").await;
+    std::fs::remove_file(token_file(&b)).unwrap();
+    boardlings::spaces::forget_t3(token_file(&b).parent().unwrap(), &b.app.access).unwrap();
+    live.until("\"reset\"").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
