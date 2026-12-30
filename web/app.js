@@ -1,6 +1,6 @@
 // Start here: ties the server, the board and the panel together, and carries out what the person asks.
 import { Source, RequestError, cardIn, inTheSpace } from "/data.js";
-import { S, current, here, guest, showPick, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName, missingNames, letGo } from "/board.js";
+import { S, current, here, guest, showPick, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName, missingNames, works, letGo } from "/board.js";
 import { mountPanel, openCard, openNew, openT3, openSettings, openFinish, openArchive, openResting, refresh, explain } from "/panel.js";
 import { author } from "/talk.js";
 import { forgetText } from "/form.js";
@@ -30,6 +30,7 @@ async function leave(everywhere) {
 // ---------- reading ----------
 function apply(board) {
   late.length = 0; // it is all in here
+  for (const key of [...leaving.keys()]) settled(key);
   S.cards = new Map((board.cards || []).map((card) => [card.id, card]));
   S.agents = new Map((board.agents || []).map((agent) => [agent.id, agent]));
   S.spaces = board.spaces || [];
@@ -93,13 +94,14 @@ async function gesture(id, steps) {
 function place(card, type, dropped) {
   const old = S.cards.get(card.id);
   if (old && old.version > card.version) return;
+  settled("card " + card.id);
   const rested = old?.column === "resting"; // it was in the drawer, so it comes out from there, and nobody sent it back
   if (rested && type === "sent_back") type = "moved";
   const from = old && (dropped || seen(rested ? byId("resting") : cardEl(card.id))), moved = !!old && old.column !== card.column;
   const arrives = card.column === "working" && card.agent && !(old && old.agent && old.agent.id === card.agent.id);
   const free = !gestures.still() && !S.acting.has(card.id), acts = free && (!old || moved || type === "sent_back" || arrives);
   if (acts) S.acting.add(card.id);
-  S.glide = free && (!old || moved || card.column === "you"); // there a date or a rule changes the order too
+  S.glide = free && (!old || moved || card.column === "you" || old.stays || old.agent?.state !== card.agent?.state); // there a date or a rule changes the order too, and elsewhere who works
   S.cards.set(card.id, card);
   render();
   S.glide = false;
@@ -129,23 +131,56 @@ function moves({ type, card, id = card?.id }) {
   if (late.some((x) => (x.card?.id ?? x.id) === id)) return true;
   return type === "archived" || type === "removed" || (!!card && card.column !== S.cards.get(id)?.column);
 }
+const LINGER = 6000; // an agent that stops and goes on within this time does not make the cards dance
+const leaving = new Map(); // the news of who stopped, by card and by agent, until that time is over
+const settled = (key) => { clearTimeout(leaving.get(key)?.timer); leaving.delete(key); };
+const go = (key) => { const { event } = leaving.get(key); settled(key); receive({ ...event, over: true }); };
+function linger(key, event) {
+  const wait = leaving.get(key);
+  if (wait) wait.event = event; // the time counts from when it stopped, whatever else is new
+  else leaving.set(key, { event, timer: setTimeout(go, LINGER, key) });
+}
+/** Whose agent stopped says so at once, but keeps its place for a moment. Not when it needs the person, is done or cannot be reached. */
+function cardStays({ card, type, over }) {
+  const old = S.cards.get(card.id);
+  if (over || !old || old.column !== "working" || old.version > card.version || !works(old, old.agent?.state)) return false;
+  if (card.lostSince || ["you", "done"].includes(card.column) || (card.column === "working" && card.agent?.state === "working")) return false;
+  linger("card " + card.id, { type: type === "commented" ? "moved" : type, card });
+  S.cards.set(card.id, { ...card, column: "working", agent: card.agent || { ...old.agent, state: "idle" }, stays: card });
+  render();
+  return true;
+}
+/** The card as the server has it. The one on the page may still be keeping its place, and nothing that the person does starts from there. */
+const actual = (id) => { const card = S.cards.get(id); return card?.stays || card; };
+/** The same in the list of agents. Without `agent`, it is not there any more. */
+function agentStays({ agent, id = agent.id, type, over }) {
+  const old = S.agents.get(id);
+  if (over || !old || !works(old, old.state) || agent?.state === "working" || (!agent && !S.cards.has(old.card))) return false;
+  linger("agent " + id, { type, ...(agent ? { agent } : { id }) });
+  S.agents.set(id, { ...(agent || { ...old, state: "idle" }), stays: true });
+  return true;
+}
 function receive(event) {
   if (event.type === "reset") return load();
   if (S.pressed && moves(event)) return void late.push(event);
+  if (event.over && event.card && !S.cards.has(event.card.id)) return; // it left meanwhile
   const gone = event.id ?? (event.card || event.agent || {}).id;
   if (["archived", "unarchived", "removed"].includes(event.type)) S.stored++;
-  if (event.type === "archived") { const card = S.cards.get(gone); if (card) { S.away.add(gone); S.cards.delete(gone); if (here(card)) say(t("sayArchived", { title: card.title })); render(); } }
-  else if (event.type === "removed") { const card = S.cards.get(gone); if (S.cards.delete(gone)) { if (here(card)) say(t("sayRemoved")); render(); } }
-  else if (event.type === "agent_gone") { S.agents.delete(gone); render(); }
+  if (event.type === "archived") { const card = S.cards.get(gone); if (card) { settled("card " + gone); S.away.add(gone); S.cards.delete(gone); if (here(card)) say(t("sayArchived", { title: card.title })); render(); } }
+  else if (event.type === "removed") { const card = S.cards.get(gone); settled("card " + gone); if (S.cards.delete(gone)) { if (here(card)) say(t("sayRemoved")); render(); } }
+  else if (event.type === "agent_gone") { if (!agentStays(event)) { settled("agent " + gone); S.agents.delete(gone); } render(); }
   else {
-    if (event.agent) S.agents.set(event.agent.id, event.agent);
+    if (event.agent && !agentStays(event)) { settled("agent " + event.agent.id); S.agents.set(event.agent.id, event.agent); }
     if (event.t3) S.t3 = event.t3;
     if (event.leftOut) {
       const known = (S.left[event.space] || []).map((x) => x.door), more = event.leftOut.find((x) => !known.includes(x.door));
       S.left[event.space] = event.leftOut;
       if (more && here(event)) say(t("sayLeft", { name: more.door }));
     }
-    if (event.card) place(event.card, event.type); else render();
+    // An agent is in one place at a time: on another card, it does not come back to the one it left.
+    const who = event.card?.agent?.id;
+    if (who) for (const [key, { event: { card } }] of [...leaving]) if (card && card.id !== event.card.id && S.cards.get(card.id)?.agent?.id === who) go(key);
+    if (event.card) { if (!cardStays(event)) place(event.card, event.type); } else render();
     if (event.comment && event.card && here(event.card) && event.comment.who.kind !== "you") say(t("sayComment", { name: author(event.comment.who), title: event.card.title }));
   }
   refresh();
@@ -175,8 +210,9 @@ const actions = {
   async remove(id) { const card = S.cards.get(id); if (card) await source.ask("DELETE", path(card)); S.cards.delete(id); render(); },
   /** Where the space asks what shows that a card is done, the page asks before it moves anything. */
   async move(id, column, dropped) {
-    const card = S.cards.get(id);
-    if (!card || card.readOnly || card.column === column) return false;
+    const card = actual(id);
+    if (!card || card.readOnly || S.cards.get(id).column === column) return false;
+    if (card.column === column) { mine(card, "moved", dropped); return true; } // it was about to go there by itself
     if (column === "done" && S.rules[card.space]?.proof && card.source !== "demo") { openFinish(id); return false; }
     try { return await actions.put(id, column, { dropped }); }
     catch (error) {
@@ -187,7 +223,7 @@ const actions = {
   },
   /** `false`: somebody finished it first, and nothing was sent. */
   async finish(id, proof) {
-    const card = S.cards.get(id);
+    const card = actual(id);
     if (!card) throw new RequestError(404);
     if (card.column === "done") return false;
     await actions.put(id, "done", { proof });
@@ -196,7 +232,7 @@ const actions = {
   },
   /** Shows at once, and goes back if the server refuses. */
   async put(id, column, { dropped, proof }) {
-    const card = S.cards.get(id);
+    const card = actual(id);
     const guess = { ...card, why: undefined, missing: undefined, waitingFor: undefined, proof, column, doneAt: column === "done" ? new Date(Date.now() + S.skew).toISOString() : null };
     mine(guess, "moved", dropped);
     try {
@@ -213,7 +249,7 @@ const actions = {
     }
   },
   async toggleDone(id) {
-    const card = S.cards.get(id);
+    const card = actual(id);
     if (!card) return;
     const done = card.column !== "done";
     if (await actions.move(id, done ? "done" : "next") && done) told(card);
