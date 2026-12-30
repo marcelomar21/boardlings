@@ -197,6 +197,7 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
     await p.has("#bar", say.spaceBroken.replace("{name}", "Studio"));
     await check(p, "a space that did not open");
     await p.click('.space-pick[data-space="studio"]');
+    await sleep(1200); // the board looks at the list once a second
     assert.ok(b.command(["space", "delete", "studio"], "studio\n").includes("Deleted the space Studio."));
     await p.has(".toast", say.spaceGone);
     await check(p, "a space that was deleted");
