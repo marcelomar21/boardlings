@@ -3,7 +3,7 @@
 //!
 //! T3 Code answers for the other machines the person linked to it, so one connection shows them all. Each of those is read on its own
 //! (`follow`), so that one that is slow or gone holds up nobody.
-use crate::access::{machine_in, project_key, Access, MAIN};
+use crate::access::{machine_in, project_in, project_key, Access, MAIN};
 use crate::client::{self, Answer, Bad, Line, Origin, Owner, Silence};
 use crate::paths;
 use crate::said::Notice;
@@ -100,8 +100,8 @@ struct Machine {
     cards: Vec<Card>,
     /// By `project_key`.
     projects: BTreeMap<String, String>,
-    /// When it last answered.
-    seen: String,
+    /// When it last answered. `None`: never, that we know of.
+    seen: Option<String>,
     /// It answered since the program started.
     heard: bool,
     lost: bool,
@@ -110,14 +110,16 @@ struct Machine {
 }
 impl Machine {
     fn new(name: String) -> Self {
-        Self { name, cards: vec![], projects: BTreeMap::new(), seen: util::now(), heard: false, lost: false, expired: false }
+        Self { name, cards: vec![], projects: BTreeMap::new(), seen: None, heard: false, lost: false, expired: false }
     }
     /// The cards as they go to the board. Those of a machine without contact stay where they were, with nobody moving.
     fn shown(&self, now: i64) -> impl Iterator<Item = Card> + '_ {
         // It cannot say any more that a day went by since something ended.
         let old = move |c: &&Card| self.lost && c.done_at.as_deref().and_then(util::seconds_of).is_some_and(|s| now - s >= RECENT_S);
         self.cards.iter().filter(move |c| !old(c)).map(|c| {
-            let mut c = Card { machine: Some(self.name.clone()), lost_since: self.lost.then(|| self.seen.clone()), ..c.clone() };
+            // Only a machine that answered has cards, so the date of the card is for when the other one could not be kept.
+            let since = || self.seen.clone().unwrap_or_else(|| c.updated_at.clone());
+            let mut c = Card { machine: Some(self.name.clone()), lost_since: self.lost.then(since), ..c.clone() };
             if self.lost {
                 away(&mut c);
             }
@@ -134,7 +136,7 @@ fn away(c: &mut Card) {
 struct Links {
     me: String,
     all: Vec<Far>,
-    /// `false`: something in the list made no sense, or was left out, so whoever is missing may still be there.
+    /// `false`: something in the list made no sense, so whoever is missing may still be there.
     whole: bool,
 }
 struct Far {
@@ -151,6 +153,8 @@ struct Inner {
     projects: BTreeMap<String, String>,
     /// The machine T3 Code is connected at. An old T3 Code does not say: then it is `""`, home, or its address.
     me: Option<String>,
+    /// It could not be asked which machine that is, so `me` is only its address: see `T3::sure`.
+    unsure: bool,
     /// See `Access::home`.
     home: Option<String>,
     /// The cards of the machine T3 Code is connected at. `None` until its first answer: before that, nothing goes to the boards.
@@ -272,8 +276,8 @@ fn machine_id(v: &Value) -> Option<String> {
 fn links(v: &Value, now: i64) -> Option<Links> {
     let me = machine_id(&v["environmentId"])?;
     let rows = v["links"].as_array()?;
-    let none = |v: &Value| v.is_null() || v == &json!(0) || v == &json!(false) || v.as_array().is_some_and(Vec::is_empty);
-    let (mut all, mut whole) = (vec![], none(&v["notListed"]));
+    // The answer has no field for a list that was cut. `notListed` is not one: it is a sentence for agents, and always there.
+    let (mut all, mut whole) = (vec![], true);
     for r in rows {
         let Some(id) = machine_id(&r["environmentId"]) else {
             whole = false;
@@ -323,7 +327,7 @@ impl Inner {
     fn forget_machines(&mut self) {
         self.projects.clear();
         self.machines.clear();
-        (self.me, self.cards, self.left_out, self.listed) = (None, None, 0, false);
+        (self.me, self.unsure, self.cards, self.left_out, self.listed) = (None, false, None, 0, false);
     }
 }
 async fn revoke(o: &Origin, owner: Owner, path: &str, token: &str) -> bool {
@@ -339,7 +343,7 @@ impl T3 {
         let ready = match saved {
             // Nothing is known until the first answer, so nobody moves yet.
             Some(_) => spaces.each(|s| s.store.mirror_away(Source::T3)),
-            None => spaces.each(|s| s.store.purge(Source::T3)),
+            None => spaces.each(|s| s.store.purge(Source::T3)).and_then(|()| access.keep_seen(&BTreeMap::new())),
         };
         ready.or_else(only_log)?;
         // An earlier version, which puts everything in the main space, may have used this folder in between. What it left waits for
@@ -350,18 +354,19 @@ impl T3 {
         }
         let (home, me) = (access.home()?, saved.as_ref().map_or(Ok(None), |s| access.connected(&s.token))?);
         // What the other machines said the last time. Whoever does not answer now stays as it was, and one that was unlinked goes with the list.
-        let machines = Mutex::new(BTreeMap::new());
+        let (machines, seen) = (Mutex::new(BTreeMap::new()), access.seen()?);
         spaces
             .each(|s| {
                 for c in s.store.mirrored()? {
                     let key = c.t3_project.as_deref().map_or("", machine_in);
                     let id = if key.is_empty() { home.as_deref() } else { Some(key) };
                     // Without knowing who is connected, what is at home is taken for it.
-                    if let Some(id) = id.filter(|id| me.as_deref().map_or(!key.is_empty(), |me| me != *id)) {
+                    // A name that is an address is of the connected one: see `who`.
+                    if let Some(id) = id.filter(|id| !id.starts_with('@') && me.as_deref().map_or(!key.is_empty(), |me| me != *id)) {
                         let mut all = lock(&machines);
-                        let m = all.entry(id.to_string()).or_insert_with(|| Machine::new(c.machine.clone().unwrap_or_default()));
+                        let m = all.entry(id.to_string()).or_insert_with(|| Machine { seen: seen.get(id).cloned(), ..Machine::new(c.machine.clone().unwrap_or_default()) });
                         if let Some(since) = &c.lost_since {
-                            (m.seen, m.lost) = (since.clone(), true);
+                            (m.seen, m.lost) = (Some(since.clone()), true);
                         }
                         m.cards.push(c);
                     }
@@ -371,7 +376,7 @@ impl T3 {
             .or_else(only_log)?;
         let machines = machines.into_inner().unwrap_or_default();
         let status = Status { state: if saved.is_some() { Link::Connecting } else { Link::NotFound }, origin: origin.as_ref().map(Origin::to_string), since: Some(util::now()), threads: 0, message: None, code: None };
-        let inner = Inner { status, counts: HashMap::new(), projects: BTreeMap::new(), me, home, cards: None, machines, left_out: 0, listed: false, origin, saved, turn: 0, pending: HashMap::new() };
+        let inner = Inner { status, counts: HashMap::new(), projects: BTreeMap::new(), me, unsure: false, home, cards: None, machines, left_out: 0, listed: false, origin, saved, turn: 0, pending: HashMap::new() };
         Ok(Self { config, spaces, access, inner: Mutex::new(inner), wake: Notify::new(), turned: Notify::new() })
     }
     /// What a space may know: the number of conversations is its own. `None` counts them all.
@@ -503,12 +508,20 @@ impl T3 {
         i.turn += 1;
         self.turned.notify_waiters();
         i.forget_machines();
+        self.keep_seen(i);
         if let Some(Err(_)) = self.config.token.as_ref().map(|p| paths::remove(p)) {
             eprintln!("could not delete the T3 Code token file in the data folder; delete it by hand");
         }
         i.saved.take()
     }
 
+    /// Writes down when each machine last answered, for the next start.
+    fn keep_seen(&self, i: &Inner) {
+        let seen: BTreeMap<&str, &str> = i.machines.iter().filter_map(|(id, m)| Some((id.as_str(), m.seen.as_deref()?))).collect();
+        if let Err(e) = self.access.keep_seen(&seen) {
+            eprintln!("could not store when each machine last answered: {}", e.2);
+        }
+    }
     fn purge(&self) -> Res<()> {
         self.spaces.each(|s| s.store.purge(Source::T3))
     }
@@ -851,13 +864,24 @@ impl T3 {
             Err(t @ (Trouble::Refused | Trouble::Untrusted | Trouble::Stranger | Trouble::Unproven)) => return Err(t),
             // Nobody else has rules yet, so there is nothing to mistake. It says who it is when it can.
             Err(_) if o.local() && i.home.is_none() => String::new(),
-            Err(t) => return Err(t),
+            // The other machines do not hold up this one. What could go to a space of somebody else waits: see `sure`.
+            Err(_) => {
+                (i.me, i.unsure) = (Some(format!("@{o}")), true);
+                return Ok(());
+            }
         };
         if !me.is_empty() {
             self.access.inherit(&me).map_err(|_| Trouble::Strange)?;
         }
         i.me = Some(me);
         Ok(())
+    }
+    /// The conversations that may be shown before it is known whose they are: those of a project that no machine has a rule for, or that the
+    /// person placed since. Any of the others could end up in a space that is not its own.
+    fn sure(&self, cards: Vec<Card>) -> Vec<Card> {
+        let Ok(to) = self.access.projects() else { return vec![] };
+        let ruled: HashSet<&str> = to.keys().map(|k| project_in(k)).collect();
+        cards.into_iter().filter(|c| c.t3_project.as_deref().is_none_or(|p| to.contains_key(p) || !ruled.contains(project_in(p)))).collect()
     }
     /// Takes in the list of machines. The caller looks at `turn`.
     fn learn(&self, i: &mut Inner, l: Links) -> Result<(), Trouble> {
@@ -903,7 +927,8 @@ impl T3 {
     fn name(&self, i: &mut Inner, me: &str) -> Res<()> {
         let Some(s) = i.saved.clone() else { return Ok(()) };
         if let Some(address) = i.me.as_deref().filter(|m| m.starts_with('@')) {
-            self.access.rename_machine(address, me)?;
+            // The rules of the machine at home have no name in front.
+            self.access.rename_machine(address, if i.home.as_deref() == Some(me) { "" } else { me })?;
         }
         if Origin::parse(&s.origin).is_some_and(|o| o.local()) {
             self.access.move_home(me)?;
@@ -916,7 +941,7 @@ impl T3 {
             // What was read under the other name waits for the next answer.
             i.cards = None;
         }
-        i.me = Some(me.into());
+        (i.me, i.unsure) = (Some(me.into()), false);
         Ok(())
     }
     /// Keeps the list of the other machines, and a task for each one.
@@ -953,6 +978,10 @@ impl T3 {
                     // This T3 Code does not have other machines, or not any more.
                     Ok(None) => {
                         i.listed = true;
+                        if i.unsure {
+                            // That is an answer too. The next reading asks again who this is.
+                            (i.me, i.unsure) = (None, false);
+                        }
                         if !i.machines.is_empty() {
                             i.machines.clear();
                             self.show(&mut i);
@@ -1016,7 +1045,14 @@ impl T3 {
                 *fails = 0;
                 m.cards = of_machine(&key, to_cards(&rows, projects, util::now_s()));
                 m.projects = by_key(&key, projects);
-                (m.lost, m.heard, m.seen) = (false, true, util::now());
+                let now = Some(util::now());
+                // The page shows hours and minutes, so once a minute is enough to be exact there.
+                let minute = |t: &Option<String>| t.as_deref().and_then(|t| t.get(..16)).map(String::from);
+                let kept = minute(&m.seen) == minute(&now);
+                (m.lost, m.heard, m.seen) = (false, true, now);
+                if !kept {
+                    self.keep_seen(&i);
+                }
             }
             Err(t) => {
                 *fails += 1;
@@ -1040,7 +1076,8 @@ impl T3 {
             Ok(rows) => {
                 *fails = 0;
                 let key = i.me.as_deref().map(|me| i.key(me).to_string()).unwrap_or_default();
-                i.cards = Some(of_machine(&key, to_cards(&rows, projects, util::now_s())));
+                let cards = of_machine(&key, to_cards(&rows, projects, util::now_s()));
+                i.cards = Some(if i.unsure { self.sure(cards) } else { cards });
                 i.projects = by_key(&key, projects);
                 self.show(&mut i);
                 // A large T3 Code is read less often, so reading never takes more than a tenth of the time.

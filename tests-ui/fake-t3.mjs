@@ -4,10 +4,17 @@ import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 
 const SCOPE = "orchestration:read";
+// What T3 Code always says next to the linked machines, whatever they are.
+const NOT_LISTED = "This machine, \"Workshop\", is left out: you are already running on it. Any other machine not listed is not linked yet: call t3_environment_link with a hint from the user's words.";
+function link({ id, label, up, expiresAt }) {
+  const until = expiresAt || new Date(Date.now() + 30 * 864e5).toISOString(), status = Date.parse(until) <= Date.now() ? "expired" : up === false ? "unreachable" : "reachable";
+  return { environmentId: id, label, status, access: "read-only", expiresAt: until, lastError: status === "reachable" ? null : "It did not answer." };
+}
 export function thread(id, title, status, more = {}) {
   const now = new Date().toISOString();
   return {
     threadId: id, projectId: "p1", title, status, link: "http://127.0.0.1:3773/t/" + id, providerInstanceId: "workshop", model: "model-x", settled: false, settledAt: null,
+    createdBy: "user", creationSource: "web", latestRunId: null, runtimeMode: "full-access", interactionMode: "default", snoozed: false, snoozedUntil: null, itemCount: 1,
     pendingBackgroundTasks: [], waitingForInput: false, parentThreadId: null, relationshipToParent: null, linkedPullRequest: null, pullRequests: [],
     createdAt: new Date(Date.now() - 36e5).toISOString(), updatedAt: now, ...more,
   };
@@ -57,9 +64,9 @@ export async function fakeT3(threads = []) {
         if (far && !(machine && machine.up !== false)) return reply({ content: [{ type: "text", text: "This machine does not answer." }], isError: true });
         const list = machine ? machine.threads : t3.threads, projects = machine ? machine.projects : { p1: "corner-shop", p2: "print-room" };
         const data = {
-          t3_thread_list: () => ({ threads: list, nextCursor: null, total: list.length }),
+          t3_thread_list: () => ({ projectId: null, currentThreadId: null, threads: list, nextCursor: null, total: list.length }),
           t3_project_list: () => ({ projects: Object.entries(projects).map(([id, title]) => ({ id, title })), nextCursor: null }),
-          t3_environment_links: () => ({ environmentId: "made-up-near", links: t3.machines.map((x) => ({ environmentId: x.id, label: x.label, status: "connected", access: "read-only", expiresAt: x.expiresAt || null, lastError: null })) }),
+          t3_environment_links: () => ({ environmentId: "made-up-near", links: t3.machines.map(link), notListed: NOT_LISTED }),
         }[tool]();
         return reply({ content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data, isError: false });
       }

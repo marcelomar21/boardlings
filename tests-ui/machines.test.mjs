@@ -100,9 +100,12 @@ test("several machines: names, search, projects by machine, and one that stops a
   assert.ok(await small.run(() => { const d = document.getElementById("drawer"); return d.scrollWidth <= d.clientWidth && document.documentElement.scrollWidth <= innerWidth; }), "spills sideways");
 
   t3.machines[0].up = true;
-  t3.machines.pop();
+  t3.machines[1] = { id: "made-up-cellar", label: "Cellar", up: false };
   await p.within(60, "one back, one unlinked", () => !document.querySelector(".card.lost") && document.querySelectorAll(".card").length === 4 && !document.querySelector("#board").textContent.includes("Oil the hinges"));
   assert.equal(await p.run(() => document.querySelector('[data-column="you"] .count').textContent), "1");
+  // One that never answered has no last time to show.
+  await p.click("#t3-open");
+  await p.within(60, "no contact, and no time", () => [...document.querySelectorAll(".machine-state")].some((x) => /No contact$/.test(x.textContent)));
   for (const x of [p, small]) assert.deepEqual(x.problems, []);
 });
 

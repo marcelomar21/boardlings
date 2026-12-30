@@ -20,7 +20,7 @@ export const lostText = (card) => card.lostSince && t("machineLostSince", { when
 const STATE = { connected: ["done", "t3On"], connecting: ["waiting", "liveStarting"], expired: ["failed", "machineExpired"] };
 function stateLine({ state, since }) {
   const [sign, key] = STATE[state] || ["failed"];
-  return h("p", { class: "machine-state", data: { state } }, icon(sign), h("span", { text: key ? t(key) : t("machineLostSince", { when: lately(since, Date.now() + S.skew) }) }));
+  return h("p", { class: "machine-state", data: { state } }, icon(sign), h("span", { text: key || !since ? t(key || "machineLost") : t("machineLostSince", { when: lately(since, Date.now() + S.skew) }) }));
 }
 
 /** The machines, and which space each project goes to. Neither is there for whoever has one of each. `mine` is the open panel. */

@@ -236,6 +236,8 @@ impl Live {
 
 // ---- the made-up T3 Code ----
 pub const TOKEN: &str = "made-up.token-only-for-tests";
+/// What T3 Code always says next to the linked machines, whatever they are.
+const NOT_LISTED: &str = "This machine, \"Workshop\", is left out: you are already running on it. Any other machine not listed is not linked yet: call t3_environment_link with a hint from the user's words.";
 /// Another machine, linked to the made-up T3 Code.
 #[derive(Default, Clone)]
 pub struct Far {
@@ -253,7 +255,6 @@ pub struct Fake {
     pub me: Option<String>,
     /// What it says about the linked machines. Not every one of them has to answer.
     pub links: Vec<Value>,
-    pub not_listed: Value,
     pub links_fail: bool,
     pub far: HashMap<String, Far>,
     /// Sends whoever brings a token, a code or a secret to this place.
@@ -450,7 +451,7 @@ async fn tools(State(f): F, h: HeaderMap, Json(m): Json<Value>) -> Response {
             let at = args["cursor"].as_u64().unwrap_or(0) as usize;
             let rows: Vec<Value> = threads.iter().skip(at).take(f.page).cloned().collect();
             let next = (at + rows.len() < threads.len()).then_some(at + rows.len());
-            json!({ "threads": rows, "nextCursor": next, "total": threads.len() })
+            json!({ "projectId": null, "currentThreadId": null, "threads": rows, "nextCursor": next, "total": threads.len() })
         }
         "t3_project_list" => {
             let here = || vec![json!({ "id": "p1", "title": "corner-shop", "workspaceRoot": "/made/up/path" }), json!({ "id": "p2", "title": "side-garden" })];
@@ -459,7 +460,11 @@ async fn tools(State(f): F, h: HeaderMap, Json(m): Json<Value>) -> Response {
         "t3_environment_links" if f.links_fail => return bad("Try again later."),
         "t3_environment_links" if f.me.is_some() => {
             assert_eq!(args, json!({}));
-            json!({ "environmentId": f.me, "links": f.links, "notListed": f.not_listed })
+            let mut links = f.links.clone();
+            for l in links.iter_mut().filter(|l| l["environmentId"].as_str().and_then(|id| f.far.get(id)).is_some_and(|m| m.down)) {
+                (l["status"], l["lastError"]) = (json!("unreachable"), json!("It did not answer."));
+            }
+            json!({ "environmentId": f.me, "links": links, "notListed": NOT_LISTED })
         }
         "t3_environment_links" => return bad("There is no such tool."),
         _ => panic!("Boardlings called {name}"),
@@ -508,7 +513,7 @@ impl T3Code {
 }
 /// A linked machine as T3 Code lists it.
 pub fn link(id: &str, label: &str) -> Value {
-    json!({ "environmentId": id, "label": label, "status": "connected", "access": "read-only", "expiresAt": null, "lastError": null, "somethingNew": 1 })
+    json!({ "environmentId": id, "label": label, "status": "reachable", "access": "read-only", "expiresAt": util::iso(util::now_s() + 30 * 86400), "lastError": null, "somethingNew": 1 })
 }
 pub fn query(url: &str) -> HashMap<String, String> {
     let u: axum::http::Uri = url.parse().unwrap();
@@ -517,7 +522,7 @@ pub fn query(url: &str) -> HashMap<String, String> {
 /// A conversation as T3 Code lists it, with fields Boardlings does not know.
 pub fn thread(id: &str, status: &str, more: Value) -> Value {
     let mut t = json!({ "threadId": id, "projectId": "p1", "title": format!("Thread {id}"), "link": format!("http://127.0.0.1:3773/t/{id}"), "status": status, "providerInstanceId": "codex", "model": "model-x",
-        "settled": false, "settledAt": null, "pendingBackgroundTasks": [], "waitingForInput": false, "parentThreadId": null, "relationshipToParent": null, "linkedPullRequest": null, "pullRequests": [],
+        "createdBy": "user", "creationSource": "web", "latestRunId": null, "runtimeMode": "full-access", "interactionMode": "default", "snoozed": false, "snoozedUntil": null, "itemCount": 1, "settled": false, "settledAt": null, "pendingBackgroundTasks": [], "waitingForInput": false, "parentThreadId": null, "relationshipToParent": null, "linkedPullRequest": null, "pullRequests": [],
         "createdAt": util::iso(util::now_s() - 60), "updatedAt": util::iso(util::now_s()), "somethingNew": { "deep": [1] } });
     t.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
     t

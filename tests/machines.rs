@@ -149,6 +149,7 @@ async fn a_machine_in_trouble_holds_up_nobody() {
     let f = three().await;
     f.at("m-attic", |m| m.threads[0]["waitingForInput"] = json!(true));
     f.far("m-slow", "Slow", Far { slow: Duration::from_secs(40), ..Default::default() });
+    f.far("m-mute", "Mute", Far { down: true, ..Default::default() });
     let b = connected(&f).await;
     let s = until(&b, "three cards", |b| b["cards"].as_array().unwrap().len() == 3).await;
     assert_eq!(card(&s, "attic chat")["column"], "you");
@@ -180,12 +181,14 @@ async fn a_machine_in_trouble_holds_up_nobody() {
         until(&b, "back", |b| card(b, "attic chat")["lostSince"].is_null()).await;
     }
     // A link that ended says so, and nothing is asked any more until the person links it again.
-    f.set(|f| f.links[0]["expiresAt"] = json!(util::iso(util::now_s() - 60)));
+    f.set(|f| (f.links[0]["expiresAt"], f.links[0]["status"]) = (json!(util::iso(util::now_s() - 60)), json!("expired")));
     until(&b, "ended", |b| card(b, "attic chat")["lostSince"].is_string()).await;
     let l = b.get("/api/t3/projects").await.json();
     let states: Vec<_> = l["machines"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap_or("-"), m["state"].as_str().unwrap())).collect();
     assert_eq!(states[..3], [("-", "connected"), ("Attic", "expired"), ("Barn", "connected")]);
-    f.set(|f| f.links[0]["expiresAt"] = json!(util::iso(util::now_s() + 3600)));
+    let mute = l["machines"].as_array().unwrap().iter().find(|m| m["name"] == "Mute").unwrap();
+    assert_eq!((mute["state"].as_str(), mute["since"].is_null()), (Some("lost"), true), "it never answered, so nobody knows since when");
+    f.set(|f| (f.links[0]["expiresAt"], f.links[0]["status"]) = (json!(util::iso(util::now_s() + 3600)), json!("reachable")));
     until(&b, "linked again", |b| card(b, "attic chat")["lostSince"].is_null()).await;
 }
 
@@ -200,11 +203,8 @@ async fn only_an_answer_takes_a_machine_out() {
     };
     f.set(|f| f.links_fail = true);
     stays("the list did not come").await;
-    f.set(|f| (f.links_fail, f.not_listed) = (false, json!([{ "count": 1 }])));
     let links = f.on.lock().unwrap().links.clone();
-    f.set(|f| f.links.clear());
-    stays("the list is not whole").await;
-    f.set(|f| (f.links, f.not_listed) = (vec![json!({ "label": "who?" })], Value::Null));
+    f.set(|f| (f.links_fail, f.links) = (false, vec![json!({ "label": "who?" })]));
     stays("a link without an id").await;
     // T3 Code itself goes away and comes back.
     f.set(|f| (f.links, f.down) = (links.clone(), true));
@@ -214,9 +214,16 @@ async fn only_an_answer_takes_a_machine_out() {
     assert!(l["machines"].as_array().unwrap().iter().all(|m| m["state"] == "lost" && m["since"].is_string()), "{l}");
     f.set(|f| f.down = false);
     until(&b, "all back", |b| b["t3"]["state"] == "connected" && b["agents"].as_array().unwrap().iter().all(|a| a["state"] == "working")).await;
+    // Unlinked: the answer is good, and it is not in it.
     f.set(|f| f.links = vec![links[1].clone()]);
     let s = until(&b, "unlinked", |b| b["cards"].as_array().unwrap().len() == 2).await;
     assert_eq!(places(&s), ["barn chat@Barn>main", "near chat@->main"]);
+    assert_eq!(b.get("/api/t3/projects").await.json()["machines"].as_array().unwrap().len(), 2);
+    // The last one goes the same way.
+    f.set(|f| f.links.clear());
+    until(&b, "none linked", |b| places(b) == ["near chat@->main"]).await;
+    f.set(|f| f.links = links.clone());
+    until(&b, "linked again", |b| b["cards"].as_array().unwrap().len() == 3).await;
     // A T3 Code that goes back to a version without machines.
     f.set(|f| f.me = None);
     until(&b, "only this one", |b| places(b) == ["near chat@->main"]).await;
@@ -254,6 +261,9 @@ async fn a_restart_keeps_what_does_not_answer() {
     until(&b, "three cards", |b| b["cards"].as_array().unwrap().len() == 3).await;
     let dir = b.dir.clone();
     life.end().await;
+    // It answered until now, and does not when the board opens again.
+    let closed = util::now();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
     f.at("m-attic", |m| m.down = true);
     f.set(|f| f.links_fail = true);
     let b = board_in(dir.clone(), Setup { t3: Some(f.port), ..Default::default() }).await;
@@ -264,6 +274,8 @@ async fn a_restart_keeps_what_does_not_answer() {
     let s = until(&b, "one back, one lost", |b| card(b, "barn chat")["agent"]["state"] == "working" && card(b, "attic chat")["lostSince"].is_string()).await;
     assert_eq!(places(&s), ["attic chat@Attic>main", "barn chat@Barn>main", "near chat@->main"]);
     let since = card(&s, "attic chat")["lostSince"].clone();
+    let time = |t: &str| util::seconds_of(t).unwrap();
+    assert!(time(since.as_str().unwrap()) <= time(&closed), "the last answer, and not when the board opened: {since} {closed}");
     life.end().await;
     let b = board_in(dir.clone(), Setup { t3: Some(f.port), ..Default::default() }).await;
     let life = Life::of(&b);
@@ -277,6 +289,30 @@ async fn a_restart_keeps_what_does_not_answer() {
     });
     let b = board_in(dir, Setup { t3: Some(f.port), background: true, ..Default::default() }).await;
     until(&b, "only this one", |b| places(b) == ["near chat@->main"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_list_of_machines_this_one_is_still_read() {
+    let f = three().await;
+    f.set(|f| f.threads.push(thread("b", "running", json!({ "title": "near shop" }))));
+    let b = connected(&f).await;
+    studio(&b);
+    until(&b, "names", |b| b["cards"].as_array().unwrap().len() == 4 && !card(b, "near chat")["project"].is_null()).await;
+    send(&b, None, "side-garden", "studio").await;
+    assert_eq!(b.send("POST", "/api/t3/disconnect", json!({})).await.status, 200);
+    // Approved again, and now the list does not come.
+    f.set(|f| f.links_fail = true);
+    connect(&b, &f).await;
+    until(&b, "the one of a project without a rule", |b| places(b) == ["near shop@->main"]).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Whose rule is it? Until that is known, what may belong to another space goes nowhere.
+    assert_eq!(places(&all(&b).await), ["near shop@->main"]);
+    // What the person chooses now holds, and stays with this machine.
+    send(&b, None, "corner-shop", "studio").await;
+    f.set(|f| f.links_fail = false);
+    let s = until(&b, "everything in its place", |b| b["cards"].as_array().unwrap().len() == 4).await;
+    assert_eq!(places(&s), ["attic chat@Attic>main", "barn chat@Barn>main", "near chat@->studio", "near shop@->studio"]);
+    assert_eq!((card(&s, "near shop")["id"].as_str(), card(&s, "near chat")["id"].as_str()), (Some("t3-b"), Some("t3-a")), "as they always were");
 }
 
 #[tokio::test(flavor = "multi_thread")]
