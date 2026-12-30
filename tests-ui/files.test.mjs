@@ -51,22 +51,24 @@ test("a sentence is the same in both languages only when it is on this list", ()
   assert.deepEqual(Object.keys(en).filter((key) => JSON.stringify(en[key]) === JSON.stringify(pt[key])).sort(), alike.sort());
 });
 test("every sentence asked for exists, and none is left over", () => {
-  const all = pages.map(([, text]) => text).join("\n") + rust("http.rs"), known = new Set(Object.keys(en));
+  const all = pages.map(([, text]) => text).join("\n") + rust("http.rs") + rust("signin.rs"), known = new Set(Object.keys(en));
   // Where a key goes: t(), what builds buttons, fields, facts and questions from one, and the attributes of the pages.
   const asked = /(?:\bt\(|\bbutton\(|(?<!\.)\badd\(|(?<!\.)\bask\(|\bfield\("\w+", |\bbad\("[^"]+", .*\? |\b(?:hint|empty): |data-t(?:-label|-hint)?=)"(\w+)"/g;
-  for (const [, key] of all.matchAll(asked)) assert.ok(known.has(key) || ["err", "t3_"].includes(key), key + " does not exist");
+  for (const [, key] of all.matchAll(asked)) assert.ok(known.has(key) || ["err", "t3_", "in_"].includes(key), key + " does not exist");
   const lost = literals.filter(lostKey).map((x) => `${x.file}: "${x.text}"`);
   assert.ok(!lost.length, `${lost.join("\n")}\nNot in web/strings.js. If it is not the key of a sentence, allow it in NAMES, in tests-ui/files.test.mjs.`);
   for (const head of heads) for (const part of ["Head", "Text"]) assert.ok(known.has(head + part), head + part);
   for (const n of /STATUS = \[(.+)\]/.exec(files["said.js"])[1].split(", ")) assert.ok(known.has("err" + n), "err" + n);
-  const left = [...known].filter((key) => !new RegExp(`["']${key}["']`).test(all) && !/^(err\d+|t3_\w+|example)$/.test(key) && !heads.some((head) => [head + "Head", head + "Text"].includes(key)));
+  const left = [...known].filter((key) => !new RegExp(`["']${key}["']`).test(all) && !/^(err\d+|t3_\w+|in_\w+|example)$/.test(key) && !heads.some((head) => [head + "Head", head + "Text"].includes(key)));
   assert.deepEqual(left, []);
 });
 test("no text for the person outside web/strings.js", () => {
   for (const [name, text] of pages) if (name.endsWith(".html")) for (const x of markup(text)) assert.ok(x.key ? en[x.key] === x.text : FREE.has(x.text), `${name}: <${x.tag}> "${x.text}"`);
-  // The page T3 Code comes back to is written by the server.
-  const back = markup(/let page = format!\("(.+)"\);/.exec(rust("http.rs"))[1].replaceAll('\\"', '"')).filter((x) => x.tag !== "title");
-  assert.ok(back.length === 2 && back.every((x) => x.key), "src/http.rs");
+  // The pages T3 Code and an account come back to are written by the server.
+  for (const [file, texts] of [["http.rs", 2], ["signin.rs", 3]]) {
+    const back = markup(/let page = format!\(\s*"(.+)"\s*\);/.exec(rust(file))[1].replaceAll('\\"', '"')).filter((x) => x.tag !== "title");
+    assert.ok(back.length === texts && back.every((x) => x.key), "src/" + file);
+  }
   for (const [name, text] of Object.entries(files)) if (name.endsWith(".css")) assert.doesNotMatch(text, /content:\s*["'][^"']*\p{L}/u, name);
 
   const found = literals.filter(fixedText).map((x) => `${x.file}: "${x.text}", after ${x.before.slice(-50)}`);
@@ -83,9 +85,13 @@ test("code that only looks like a text is let through, and a text is not", () =>
   ]) assert.ok(stopped(source).includes(text), source);
 });
 test("whatever the server says by itself has a sentence on the page", () => {
-  const codes = [...rust("said.rs").matchAll(/\("(\w+)", "[^"]+"\)/g)].map((m) => "t3_" + m[1]);
-  assert.ok(codes.length > 10);
-  assert.deepEqual(Object.keys(en).filter((key) => key.startsWith("t3_")).sort(), codes.sort());
+  const [notices, entries] = rust("said.rs").split("pub enum Entry");
+  for (const [head, text, few] of [["t3_", notices, 10], ["in_", entries, 8]]) {
+    const codes = [...text.matchAll(/\("(\w+)", "([^"]+)"\)/g)];
+    assert.ok(codes.length > few);
+    assert.deepEqual(Object.keys(en).filter((key) => key.startsWith(head)).sort(), codes.map((m) => head + m[1]).sort());
+    if (head === "in_") for (const [, code, sentence] of codes) assert.equal(en[head + code], sentence);
+  }
   // The example, word for word.
   const demo = rust("demo.rs"), told = ["const CARDS", "const STORY"].flatMap((start) => [...demo.slice(demo.indexOf(start), demo.indexOf("\n];", demo.indexOf(start))).matchAll(/"((?:[^"\\]|\\.)*)"/g)]).map((m) => m[1].replace(/\\(.)/g, "$1")).filter((text) => text.includes(" "));
   assert.deepEqual([...new Set(told)].sort(), [...en.example].sort());
@@ -95,7 +101,7 @@ test("whatever the server says by itself has a sentence on the page", () => {
   assert.deepEqual([...said.matchAll(/^ {4}([A-Z]\w+)/gm)].map((m) => m[1]), ["Finished", "Silent"], "say it in web/said.js");
   // Refusals: a sentence of its own, or one of these, where the status says enough or the page never causes it.
   const own = [...files["said.js"].matchAll(/"(\d{3} \w+)": "/g)].map((m) => m[1]);
-  const status = ["400 bad_json", "400 not_json", "422 bad_field", "422 bad_column", "422 unknown_field", "422 no_step", "422 bad_name", "422 bad_arguments", "404 not_found", "409 name_taken", "409 main_space", "409 read_only", "409 stale", "409 done", "409 taken", "413 too_large", "429 too_many_tabs", "429 too_many_tries", "503 busy", "503 storage"];
+  const status = ["400 bad_json", "400 not_json", "422 bad_field", "422 bad_column", "422 unknown_field", "422 no_step", "422 bad_name", "422 bad_arguments", "404 not_found", "404 nobody", "409 name_taken", "409 main_space", "409 read_only", "409 stale", "409 done", "409 taken", "413 too_large", "429 too_many_tabs", "429 too_many_tries", "503 busy", "503 storage"];
   const sent = new Set(readdirSync(new URL("../src/", import.meta.url)).flatMap((f) => [...rust(f).matchAll(/\b(?:Fail|fail)\((\d{3}), "(\w+)"/g)].map((m) => m[1] + " " + m[2])).filter((x) => !/^40[13] /.test(x)));
   assert.deepEqual([...sent].filter((x) => !own.includes(x) && !status.includes(x)), [], "say it in web/said.js");
   assert.deepEqual([...own, ...status].filter((x) => !sent.has(x)), [], "the server does not send it any more");

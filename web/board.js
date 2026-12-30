@@ -17,6 +17,7 @@ export const columnName = (id) => { const c = COLUMNS.find((x) => x.id === id); 
 export const S = {
   cards: new Map(), agents: new Map(), t3: { state: "not_found", origin: null, since: null, threads: 0, message: null },
   spaces: [], space: null, // the space on the screen; null shows them all
+  me: null, signIn: false, // who entered with an account, and whether there is such a door
   locked: false, loaded: false, line: "starting", skew: 0,
   search: "", agent: null, view: "you", more: {},
   acting: new Set(), // cards in the middle of a gesture: their piece and stamp wait for it to end
@@ -41,6 +42,8 @@ export const spaceName = (id) => S.spaces.find((x) => x.id === id)?.name || t("s
 /** The only space on the screen. Null when they are all there. */
 export const current = () => (many() ? S.space : S.spaces[0]?.id ?? null);
 export const here = (x) => !many() || S.space === null || x.space === S.space;
+/** Opens only some spaces, and does not know that there are others. */
+export const guest = () => S.me?.role === "guest";
 const demo = () => { const id = current(); return S.spaces.some((x) => x.demo && (id === null || x.id === id)); };
 
 // ---------- what matches ----------
@@ -240,7 +243,7 @@ function renderSpaces() {
   el.hidden = !many();
   if (el.hidden) return;
   const needs = (id) => [...S.cards.values()].filter((card) => card.column === "you" && counts(card) && (id === null || card.space === id)).length;
-  const list = [{ id: null, name: t("everything") }, ...S.spaces.map(({ id }) => ({ id, name: spaceName(id) }))].map((x) => ({ ...x, n: needs(x.id), on: S.space === x.id }));
+  const list = [...(guest() ? [] : [{ id: null, name: t("everything") }]), ...S.spaces.map(({ id }) => ({ id, name: spaceName(id) }))].map((x) => ({ ...x, n: needs(x.id), on: S.space === x.id }));
   once("spaces", JSON.stringify(list), () => {
     const had = el.contains(document.activeElement) ? document.activeElement.dataset.space : null;
     el.replaceChildren(...list.map(({ id, name, n, on }) => h("button", {
@@ -255,6 +258,12 @@ function renderTop() {
   renderSpaces();
   byId("demo-tag").hidden = !demo();
   byId("leave").hidden = !S.locked;
+  byId("leave-all").hidden = !S.signIn;
+  byId("people").hidden = !S.signIn || guest();
+  byId("me").hidden = !S.me;
+  byId("me").textContent = S.me ? S.me.email : "";
+  byId("t3-open").hidden = guest();
+  byId("new").hidden = guest() && !S.spaces.length;
   once("line", S.line, () => {
     const [key, sign] = LINE[S.line] || LINE.error, el = byId("live");
     el.dataset.line = S.line;
@@ -274,6 +283,7 @@ function renderBar() {
   const shown = [...S.cards.values()].some(here), lost = S.spaces.find((x) => x.broken && here({ space: x.id }));
   if (S.stale) kind = "stale";
   else if (lost) kind = "broken";
+  else if (guest()) kind = S.loaded && !S.spaces.length ? "none" : null; // the others are for whoever can do something about them
   else if (S.t3.state === "expired") kind = "expired";
   else if (S.t3.state === "lost") kind = "lost";
   else if (demo() && current()) kind = off ? "demo" : "demo-other";
@@ -284,6 +294,7 @@ function renderBar() {
     const parts = {
       broken: () => [h("p", { text: t("spaceBroken", { name: spaceName(lost.id) }) }), button("retry", act.reload)],
       stale: () => [h("p", { text: t("staleBar") }), button("retry", act.reload)],
+      none: () => [h("p", { text: t("noSpaceBar") })],
       expired: () => [h("p", { text: t("expiredBar") }), button("t3ConnectAgain", act.t3, true)],
       lost: () => [h("p", { text: t("lostBar") }), button("details", act.t3)],
       demo: () => [h("p", { text: t("demoText") }), button("connectT3", act.t3, true), button("demoOff", () => act.demo(false))],

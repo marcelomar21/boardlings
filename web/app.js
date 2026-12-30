@@ -1,8 +1,9 @@
 // Start here: ties the server, the board and the panel together, and carries out what the person asks.
 import { Source, RequestError, cardIn, inTheSpace } from "/data.js";
-import { S, current, here, showPick, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName } from "/board.js";
+import { S, current, here, guest, showPick, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName } from "/board.js";
 import { mountPanel, openCard, openNew, openT3, refresh, explain } from "/panel.js";
 import { counts } from "/machines.js";
+import { mountPeople } from "/people.js";
 import { t } from "/strings.js";
 import { h, byId, memory } from "/util.js";
 import * as gestures from "/choreography.js";
@@ -11,15 +12,16 @@ import { toggle as toggleTheme } from "/theme.js";
 const source = new Source();
 let listening = false;
 
-async function leave() {
-  try { await source.ask("POST", "/api/leave"); }
+async function leave(everywhere) {
+  try { await source.ask("POST", "/api/leave", everywhere ? { everywhere } : {}); }
   catch (error) {
     // 401 may mean that we were already out. Look before saying so.
     const out = error.status === 401 && await source.ask("GET", "/api/board").then(() => false, (e) => e.status === 401);
     if (!out) return toast(t("signOutFailed"), { bad: true });
   }
   source.stop();
-  location.replace("/enter");
+  // Whoever comes next may have another account, and the provider would go on with this one without asking.
+  location.replace(S.signIn ? "/enter#other" : "/enter");
 }
 
 // ---------- reading ----------
@@ -27,11 +29,13 @@ function apply(board) {
   S.cards = new Map((board.cards || []).map((card) => [card.id, card]));
   S.agents = new Map((board.agents || []).map((agent) => [agent.id, agent]));
   S.spaces = board.spaces || [];
+  S.me = board.me || null;
+  S.signIn = !!board.signIn;
   const wanted = S.loaded ? S.space : memory.get("space"), there = S.spaces.some((x) => x.id === wanted);
-  if (S.loaded && wanted !== null && !there) toast(t("spaceGone"));
-  S.space = there ? wanted : null;
+  if (S.loaded && wanted !== null && !there) toast(t(guest() ? "spaceClosed" : "spaceGone"));
+  S.space = there ? wanted : guest() ? S.spaces[0]?.id ?? null : null;
   S.locked = !!board.locked;
-  if (board.t3) S.t3 = board.t3;
+  if (board.t3 || guest()) S.t3 = board.t3 || { state: "not_found", origin: null, since: null, threads: 0, message: null };
   S.skew = (Date.parse(board.now) || Date.now()) - Date.now();
   S.loaded = true;
 }
@@ -221,7 +225,9 @@ mountPanel(actions);
 dragging();
 byId("new").addEventListener("click", openNew);
 byId("t3-open").addEventListener("click", openT3);
-byId("leave").addEventListener("click", leave);
+byId("leave").addEventListener("click", () => leave(false));
+byId("leave-all").addEventListener("click", () => leave(true));
+mountPeople((method, path, body) => source.ask(method, path, body));
 byId("theme").addEventListener("click", (event) => toggleTheme(event.currentTarget));
 addEventListener("online", () => source.hurry());
 document.addEventListener("visibilitychange", () => source.hidden(document.hidden));

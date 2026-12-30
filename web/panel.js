@@ -15,7 +15,7 @@ export function explain(error) {
   return refusal(error);
 }
 
-function openWith(next, title, ...content) {
+export function openWith(next, title, ...content) {
   view = next;
   const close = h("button", { type: "button", class: "button square", "aria-label": t("close"), title: t("close"), on: { click: () => leave() } }, icon("close"));
   drawer().replaceChildren(h("header", { class: "drawer-top" }, h("h2", { id: "drawer-head", text: title }), close), h("div", { class: "drawer-body" }, ...content));

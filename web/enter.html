@@ -15,6 +15,14 @@
 <body>
 <main>
   <p class="brand"><img src="/favicon.svg" width="36" height="36" alt=""> Boardlings</p>
+  <section id="account" hidden>
+    <h1 data-t="inTitle">Sign in</h1>
+    <p data-t="inText">This board opens for the people on its list.</p>
+    <p class="problem" id="account-problem" role="alert"></p>
+    <button type="button" class="button strong" id="account-go" data-t="inGo">Continue with your account</button>
+    <button type="button" class="plain" id="use-key" data-t="inKey" hidden>Use the access key</button>
+  </section>
+  <section id="by-key">
   <h1 data-t="enterTitle">Enter the access key</h1>
   <p data-t="enterText">This board asks for a key, so that only people who have it can open it.</p>
   <form id="form" novalidate>
@@ -24,6 +32,7 @@
     <p class="problem" id="problem" role="alert"></p>
     <button class="button strong" id="go" data-t="enterGo">Open the board</button>
   </form>
+  </section>
 </main>
 </body>
 </html>

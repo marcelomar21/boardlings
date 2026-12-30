@@ -106,6 +106,8 @@
 .foot:not(:has(button:not([hidden]))) { display: none; }
 .plain { min-height: 36px; padding: 6px 10px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-size: 13.5px; text-decoration: underline; text-underline-offset: 3px; }
 .plain:hover { color: var(--ink); }
+.plain .icon { vertical-align: -2px; margin-right: 5px; }
+.me { color: var(--muted); font-size: 13.5px; margin-right: 6px; overflow-wrap: anywhere; }
 
 .stage { position: fixed; inset: 0; z-index: 50; pointer-events: none; overflow: hidden; }
 .copy { position: fixed; list-style: none; box-shadow: 0 16px 34px rgb(0 0 0 / .24); }
@@ -143,6 +145,15 @@
 .t3-status h3 { font-size: 17px; line-height: 1.35; }
 .t3-status .hint { margin-top: 4px; overflow-wrap: anywhere; }
 #t3-now[data-state="lost"] .t3-status > .icon, #t3-now[data-state="expired"] .t3-status > .icon { color: var(--accent); }
+.people { display: grid; gap: 10px; }
+.person { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.person-name { font-weight: 600; overflow-wrap: anywhere; }
+.person-name .tag { margin-left: 8px; }
+.checks { display: grid; gap: 2px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.checks legend { padding: 0; font-size: 13.5px; font-weight: 600; margin-bottom: 5px; }
+.check { display: flex; align-items: center; gap: 9px; min-height: 32px; }
+.check input { width: 18px; height: 18px; min-height: 0; flex: none; margin: 0; accent-color: var(--ink); }
+.check label { margin: 0; font-weight: 500; overflow-wrap: anywhere; }
 .places { display: grid; gap: 8px; }
 .places h3 { font-size: 15px; }
 .place { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: center; }

@@ -96,9 +96,31 @@ const en = {
   t3GoneHalf: "Disconnected here. T3 Code did not answer, so remove Boardlings there too: Settings → Sharing & access.",
   t3Legal: "Works with T3 Code. Not affiliated with or endorsed by T3 Code.",
 
+  inTitle: "Sign in", inText: "This board opens for the people on its list.", inGo: "Continue with your account", inKey: "Use the access key",
+  inWelcome: "Welcome", inNot: "You are not in", inOpen: "Open the board", inAgain: "Try again",
+  // How a sign-in ended: "in_" and the code in src/said.rs.
+  in_welcome: "You are in. The board opens by itself.",
+  in_old_link: "This sign-in was started in another browser, or more than ten minutes ago. Start again.",
+  in_denied: "The sign-in was not completed at your account.",
+  in_silent: "The service that checks accounts is not answering. Try again in a moment.",
+  in_refused: "The answer about your account could not be confirmed, so nobody was let in. Try again. If it goes on, tell an owner of this board.",
+  in_unverified: "Your account did not say that this email address is verified. Verify it there, then try again.",
+  in_not_listed: "This account is not on the list of this board. Ask an owner to add your email address, or use another account.",
+  in_crowded: "Too many people are signing in at once. Wait a moment and try again.",
+  in_failed: "Something went wrong. Try again.",
+
   enterTitle: "Enter the access key", enterText: "This board asks for a key, so that only people who have it can open it.",
   enterLabel: "Access key", enterHint: "It was shown once in the terminal. Lost it? Start Boardlings with --new-access-key.", enterGo: "Open the board",
   enterEmpty: "Type the key.", enterWrong: "That key did not work.", enterSlow: "Too many tries. Wait a minute.",
+
+  signOutAll: "Sign out of all devices", spaceClosed: "This space is not open to you any more.", noSpaceBar: "No space of this board is open to you now. Ask an owner.",
+  people: "People", peopleHint: "An owner opens everything and changes this list. A guest opens only the spaces you choose, and does not know that there are others.",
+  peopleOwner: "Owner. Opens everything.", peopleGuest: "Guest. Opens: {names}", peopleGuestT3: "Guest. Opens: {names}, with the T3 Code cards", peopleNothing: "nothing", peopleYou: "You",
+  peopleNew: "Add a person", peopleAdd: "Add", peopleAdded: "Added. They can sign in now.", peopleChange: "Change", peopleRemove: "Remove", peopleGone: "Removed, and signed out of every device.",
+  peopleRemoveAsk: "Remove {email}? Their open boards close at once.", peopleRemoveMe: "Remove yourself, {email}? This board closes for you at once.",
+  peopleSpaces: "Spaces this person opens", peopleT3: "Also show the T3 Code cards of these spaces", peopleFull: "The list is full. Remove somebody first.",
+  email: "Email address", role: "Role", roleGuest: "Guest", roleOwner: "Owner", cancel: "Cancel",
+  badEmail: "Type a whole email address, such as ana@example.com.", needSpace: "Choose at least one space.", lastOwner: "This is the last owner. Make somebody else an owner first.",
 
   untitled: "Untitled", stepFinished: "Finished: {title}", stepSilent: "No signal for 20 minutes",
 
@@ -239,9 +261,30 @@ const pt = {
   t3GoneHalf: "Desconectado aqui. O T3 Code não respondeu, então remova o Boardlings lá também: Settings → Sharing & access.",
   t3Legal: "Funciona com o T3 Code. Sem vínculo com o T3 Code nem endosso dele.",
 
+  inTitle: "Entre", inText: "Este painel abre para as pessoas da lista dele.", inGo: "Continuar com sua conta", inKey: "Usar a chave de acesso",
+  inWelcome: "Boas-vindas", inNot: "Você não entrou", inOpen: "Abrir o painel", inAgain: "Tentar de novo",
+  in_welcome: "Você entrou. O painel abre sozinho.",
+  in_old_link: "Esta entrada começou em outro navegador, ou há mais de dez minutos. Comece de novo.",
+  in_denied: "A entrada não foi concluída na sua conta.",
+  in_silent: "O serviço que confere as contas não está respondendo. Tente de novo daqui a pouco.",
+  in_refused: "A resposta sobre sua conta não pôde ser confirmada, então ninguém entrou. Tente de novo. Se continuar, avise um dono deste painel.",
+  in_unverified: "Sua conta não disse que este e-mail foi verificado. Verifique lá e tente de novo.",
+  in_not_listed: "Esta conta não está na lista deste painel. Peça a um dono para incluir seu e-mail, ou use outra conta.",
+  in_crowded: "Há gente demais entrando ao mesmo tempo. Espere um momento e tente de novo.",
+  in_failed: "Algo deu errado. Tente de novo.",
+
   enterTitle: "Digite a chave de acesso", enterText: "Este painel pede uma chave: só quem tem a chave pode abrir.",
   enterLabel: "Chave de acesso", enterHint: "Ela apareceu uma vez no terminal. Perdeu? Abra o Boardlings com --new-access-key.", enterGo: "Abrir o painel",
   enterEmpty: "Digite a chave.", enterWrong: "Essa chave não funcionou.", enterSlow: "Tentativas demais. Espere um minuto.",
+
+  signOutAll: "Sair de todos os aparelhos", spaceClosed: "Este espaço não está mais aberto para você.", noSpaceBar: "Nenhum espaço deste painel está aberto para você agora. Fale com um dono.",
+  people: "Pessoas", peopleHint: "Um dono abre tudo e muda esta lista. Um convidado abre só os espaços que você escolher, e não sabe que há outros.",
+  peopleOwner: "Dono. Abre tudo.", peopleGuest: "Convidado. Abre: {names}", peopleGuestT3: "Convidado. Abre: {names}, com os cartões do T3 Code", peopleNothing: "nada", peopleYou: "Você",
+  peopleNew: "Incluir uma pessoa", peopleAdd: "Incluir", peopleAdded: "Pronto. Essa pessoa já pode entrar.", peopleChange: "Mudar", peopleRemove: "Tirar", peopleGone: "Essa pessoa saiu da lista e de todos os aparelhos.",
+  peopleRemoveAsk: "Tirar {email}? Os painéis abertos dessa pessoa fecham na hora.", peopleRemoveMe: "Tirar você, {email}? Este painel fecha para você na hora.",
+  peopleSpaces: "Espaços que esta pessoa abre", peopleT3: "Mostrar também os cartões do T3 Code desses espaços", peopleFull: "A lista está cheia. Tire alguém primeiro.",
+  email: "E-mail", role: "Papel", roleGuest: "Convidado", roleOwner: "Dono", cancel: "Cancelar",
+  badEmail: "Digite o e-mail inteiro, como ana@example.com.", needSpace: "Escolha pelo menos um espaço.", lastOwner: "Este é o último dono. Escolha outro dono primeiro.",
 
   untitled: "Sem título", stepFinished: "Concluiu: {title}", stepSilent: "Sem sinal há 20 minutos",
 

@@ -390,7 +390,7 @@ fn at_home(a: &App, h: &HeaderMap) -> bool {
     let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
     a.hosts.public.as_ref().is_some_and(|p| p.eq_ignore_ascii_case(host))
 }
-pub async fn start(State(a): State<Arc<App>>, h: HeaderMap, Input(b): Input) -> Response {
+pub(crate) async fn start(State(a): State<Arc<App>>, h: HeaderMap, Input(b): Input) -> Response {
     let Some(s) = &a.signin else { return no_door().into_response() };
     // The way back only works at the name of the board, so that is where the sign-in has to begin.
     if !at_home(&a, &h) {
@@ -405,7 +405,7 @@ pub async fn start(State(a): State<Arc<App>>, h: HeaderMap, Input(b): Input) -> 
         Err(e) => Fail(e.status(), e.code(), e.sentence().into()).into_response(),
     }
 }
-pub async fn back(State(a): State<Arc<App>>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+pub(crate) async fn back(State(a): State<Arc<App>>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
     let Some(s) = a.signin.as_ref().filter(|_| at_home(&a, &h)) else { return no_door().into_response() };
     let cookies = h.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';'));
     let cookie = cookies.filter_map(|p| p.trim().split_once('=')).find(|c| c.0 == COOKIE).map(|c| c.1);
@@ -420,15 +420,16 @@ pub async fn back(State(a): State<Arc<App>>, h: HeaderMap, Query(q): Query<HashM
     let said = done.as_ref().err().copied().unwrap_or(Entry::Welcome);
     // Always to the board, and never to a place that came with the request. It is this page that goes there, and not a redirection: the
     // browser would still see the other site behind it, and would keep the session, which is Strict, to itself.
-    let (title, key, next, go, word) = match done {
-        Ok(_) => ("Welcome", "inWelcome", "<meta http-equiv=\"refresh\" content=\"0;url=/\">", "/", ("inOpen", "Open the board")),
-        Err(_) => ("You are not in", "inNot", "", "/enter#other", ("inAgain", "Try again")),
+    let (title, key, go, (go_key, go_text)) = match done {
+        Ok(_) => ("Welcome", "inWelcome", "/", ("inOpen", "Open the board")),
+        Err(_) => ("You are not in", "inNot", "/enter#other", ("inAgain", "Try again")),
     };
-    let (code, text, (go_key, go_text)) = (said.code(), said.sentence(), word);
-    let page = format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">{next}<title>{title} · Boardlings</title><link rel=\"stylesheet\" href=\"/base.css\"><link rel=\"stylesheet\" href=\"/enter.css\"><script type=\"module\" src=\"/back.js\" blocking=\"render\"></script><main><h1 data-t=\"{key}\">{title}</h1><p data-t=\"in_{code}\">{text}</p><p class=\"after\"><a class=\"button strong\" href=\"{go}\" data-t=\"{go_key}\">{go_text}</a></p></main></html>");
+    let (code, text) = (said.code(), said.sentence());
+    let page = format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{title} · Boardlings</title><link rel=\"stylesheet\" href=\"/base.css\"><link rel=\"stylesheet\" href=\"/enter.css\"><script type=\"module\" src=\"/back.js\" blocking=\"render\"></script><main><h1 data-t=\"{key}\">{title}</h1><p data-t=\"in_{code}\">{text}</p><p class=\"after\"><a class=\"button strong\" href=\"{go}\" data-t=\"{go_key}\">{go_text}</a></p></main></html>");
     let status = StatusCode::from_u16(said.status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
     let mut r = (status, [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], Body::from(page)).into_response();
     if let Ok(session) = done {
+        r.headers_mut().insert(header::REFRESH, HeaderValue::from_static("0;url=/"));
         a.set_cookie(&mut r, &session, SESSION_DAYS * 86400);
     }
     // Good for one try, whatever came of it.
@@ -441,10 +442,10 @@ fn list(a: &App, sees: &Sees) -> Res<Json<Value>> {
     let all: Vec<Value> = a.access.people()?.into_iter().map(|p| json!({ "email": p.email, "role": p.role(), "t3": p.t3, "spaces": p.spaces, "created": p.created })).collect();
     Ok(Json(json!({ "people": all, "me": sees.person.as_ref().map(|p| &p.email), "signIn": a.signin.is_some() })))
 }
-pub async fn people(State(a): State<Arc<App>>, Extension(sees): Extension<Sees>) -> Res<Json<Value>> {
+pub(crate) async fn people(State(a): State<Arc<App>>, Extension(sees): Extension<Sees>) -> Res<Json<Value>> {
     list(&a, &sees)
 }
-pub async fn set_person(State(a): State<Arc<App>>, Extension(sees): Extension<Sees>, Input(b): Input) -> Res<Json<Value>> {
+pub(crate) async fn set_person(State(a): State<Arc<App>>, Extension(sees): Extension<Sees>, Input(b): Input) -> Res<Json<Value>> {
     let bad = || Fail(422, "bad_field", "Send { \"email\": address, \"role\": \"owner\" or \"guest\", \"spaces\": [space], \"t3\": true or false }.".into());
     let owner = match b["role"].as_str() {
         Some("owner") => true,
@@ -460,7 +461,7 @@ pub async fn set_person(State(a): State<Arc<App>>, Extension(sees): Extension<Se
     a.access.set_person(b["email"].as_str().ok_or_else(bad)?, owner, t3, &spaces, true)?;
     list(&a, &sees)
 }
-pub async fn remove_person(State(a): State<Arc<App>>, Extension(sees): Extension<Sees>, Path(email): Path<String>) -> Res<Json<Value>> {
+pub(crate) async fn remove_person(State(a): State<Arc<App>>, Extension(sees): Extension<Sees>, Path(email): Path<String>) -> Res<Json<Value>> {
     if !a.access.remove_person(&email, true)? {
         return Err(Fail(404, "nobody", "This person is not on the list.".into()));
     }

@@ -44,7 +44,12 @@
   </main>
 </div>
 
-<footer class="foot"><button type="button" class="plain" id="leave" data-t="signOut" hidden>Sign out</button></footer>
+<footer class="foot">
+  <span class="me" id="me" hidden></span>
+  <button type="button" class="plain" id="people" aria-haspopup="dialog" hidden><span data-t="people">People</span></button>
+  <button type="button" class="plain" id="leave" data-t="signOut" hidden>Sign out</button>
+  <button type="button" class="plain" id="leave-all" data-t="signOutAll" hidden>Sign out of all devices</button>
+</footer>
 
 <nav class="tabs" id="tabs" data-t-label="columns"></nav>
 
