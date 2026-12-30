@@ -18,7 +18,8 @@ export function localAgent(agent) {
   if (id.startsWith("demo-")) step = example(step);
   if (id.startsWith("t3-")) step = ""; // only repeats the state, which the page says by itself
   if (said) step = said.code === "finished" ? t("stepFinished", { title: said.example ? example(said.title) : said.title }) : t("stepSilent");
-  return { ...agent, name: kind === "" ? t("agent") : agent.name, modelName: modelName(agent.model), step }; // T3 Code did not say who it is
+  const nobody = id.startsWith("t3-") && /^(agent)?([^\p{L}\p{N}]|$)/iu.test(kind); // T3 Code did not say who it is, or only the nickname of the account
+  return { ...agent, name: nobody ? t("agent") : agent.name, modelName: modelName(agent.model), step };
 }
 export function localCard(card) {
   const { untitled, example: ours = [] } = card, words = (field) => (ours.includes(field) ? example(card[field]) : card[field]);

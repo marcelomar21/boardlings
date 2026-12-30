@@ -792,9 +792,10 @@ fn is_live(status: &str) -> bool {
 fn plural(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
-/// T3 Code says `<type>_<nickname of the account>`, or only the type. The nickname is private, so it never gets into the name.
-fn known_name(instance: &str) -> String {
-    let kind = instance.split(['_', '-']).next().unwrap_or("");
+/// T3 Code says `<type>_<nickname of the account>`, or only the type. The nickname is private, so it never gets into the name:
+/// that is only what comes before the first character that is not a letter or a number.
+pub(crate) fn known_name(instance: &str) -> String {
+    let kind = instance.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("");
     match kind.to_ascii_lowercase().as_str() {
         "codex" => "Codex".into(),
         "claude" | "claudeagent" => "Claude".into(),

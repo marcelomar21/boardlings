@@ -1,6 +1,6 @@
 //! The T3 Code connection, against a made-up T3 Code.
 mod common;
-use boardlings::{paths, t3, util};
+use boardlings::{paths, store, t3, util};
 use common::*;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -139,6 +139,12 @@ fn the_name_of_an_agent_never_has_the_nickname_of_the_account() {
         ("openCode_corner_desk", "OpenCode"),
         ("workshop_corner_desk", "Workshop"),
         ("someNewAgent_corner_desk", "Some New"),
+        ("claudeAgent:corner_desk", "Claude"),
+        ("claudeAgent.corner", "Claude"),
+        ("claudeAgent corner desk", "Claude"),
+        ("claudeAgent＿corner", "Claude"),
+        ("workshop/corner", "Workshop"),
+        ("_", "Agent"),
         ("GPTAgent_corner_desk", "GPT"),
         ("GPTHelper_corner_desk", "GPT Helper"),
         ("openAI_corner_desk", "Open AI"),
@@ -152,6 +158,70 @@ fn the_name_of_an_agent_never_has_the_nickname_of_the_account() {
         // What was there before stays as it came: other programs may read it.
         assert_eq!((agent.name.as_str(), agent.kind.as_str(), agent.model.as_deref()), (name, instance, Some("claude-opus-5-6")));
     }
+}
+
+/// Version 0.2.0 stored the nickname as the name. T3 Code may be closed when the new version opens, so nothing comes to correct it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_of_the_version_before_loses_the_nicknames_before_t3_code_answers() {
+    let f = t3_code().await;
+    let b = waiting(&f).await;
+    assert_eq!(b.get(&f.approve(&sign_in(&b).await)).await.status, 200);
+    let thread = |id: &str, kind: Value| thread(id, "running", json!({ "providerInstanceId": kind }));
+    let rows = [thread("a", json!("claudeAgent_corner_desk")), thread("b", json!("workshop_corner_desk")), thread("c", json!("codex")), thread("d", Value::Null)];
+    let file = b.dir.0.join(paths::DATABASE);
+    let before = store::Store::open(Some(&file)).unwrap();
+    before.mirror(store::Source::T3, t3::to_cards(&rows, &HashMap::new(), util::now_s())).unwrap();
+    // A card of the person that says the same words is theirs.
+    before.create(&store::Actor::You, &json!({ "title": "claudeAgent_corner_desk" })).unwrap();
+    drop(before);
+    let sql = rusqlite::Connection::open(&file).unwrap();
+    sql.execute_batch(
+        "UPDATE cards SET data=json_set(data,'$.agent.name',data->>'$.agent.kind') WHERE source='t3' AND data->>'$.agent.kind' LIKE '%desk';
+         UPDATE agents SET data=json_set(data,'$.name',data->>'$.kind') WHERE source='t3' AND data->>'$.kind' LIKE '%desk';
+         UPDATE events SET body=json_set(body,'$.card.agent.name',body->>'$.card.agent.kind') WHERE body->>'$.card.agent.kind' LIKE '%desk';
+         UPDATE events SET body=json_set(body,'$.agent.name',body->>'$.agent.kind') WHERE body->>'$.agent.kind' LIKE '%desk';
+         INSERT INTO events(source,body) VALUES('t3','not json');",
+    )
+    .unwrap();
+    let stored = || {
+        let mut all: Vec<(String, String)> = vec![];
+        for q in ["SELECT 'card '||id, data FROM cards ORDER BY id", "SELECT 'agent '||id, data FROM agents ORDER BY id", "SELECT 'event '||seq, body FROM events ORDER BY seq"] {
+            let mut q = sql.prepare(q).unwrap();
+            all.extend(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap));
+        }
+        all
+    };
+    let old = stored();
+    let named = |rows: &[(String, String)]| rows.iter().filter(|r| r.1.contains(r#""name":"claudeAgent_corner_desk""#) || r.1.contains(r#""name":"workshop_corner_desk""#)).count();
+    assert_eq!(named(&old), 8, "two cards, two agents and the events of each");
+
+    drop(store::Store::open(Some(&file)).unwrap());
+    let new = stored();
+    assert_eq!(named(&new), 0);
+    // Nothing else changed, so the version before still opens it and loses nothing.
+    let same = |s: &str| {
+        let Ok(mut v) = serde_json::from_str::<Value>(s) else { return s.to_string() };
+        for at in ["/name", "/agent/name", "/card/agent/name"] {
+            v.pointer_mut(at).map(Value::take);
+        }
+        v.to_string()
+    };
+    assert_eq!(new.len(), old.len() + 1, "an open page is told to read the board again");
+    assert!(new.last().unwrap().1.contains("\"type\":\"reset\""));
+    assert!(old.iter().zip(new.iter()).all(|(o, n)| o.0 == n.0 && same(&o.1) == same(&n.1)));
+    drop(store::Store::open(Some(&file)).unwrap());
+    assert_eq!(stored(), new, "once is enough");
+    sql.execute("DELETE FROM events WHERE body='not json'", []).unwrap();
+
+    f.set(|f| f.down = true);
+    let b = board_in(b.dir.clone(), Setup { t3: Some(f.port), background: true, ..Default::default() }).await;
+    let s = b.state().await;
+    for (id, name, kind) in [("t3-a", "Claude", "claudeAgent_corner_desk"), ("t3-b", "Workshop", "workshop_corner_desk"), ("t3-c", "Codex", "codex"), ("t3-d", "Agent", "")] {
+        let agent = &find(&s, id)["agent"];
+        assert_eq!((agent["name"].as_str(), agent["kind"].as_str()), (Some(name), Some(kind)));
+        assert_eq!(s["agents"].as_array().unwrap().iter().find(|a| a["id"] == id).unwrap()["name"], name);
+    }
+    assert!(s["t3"]["state"] != "connected" && s["cards"].as_array().unwrap().len() == 5, "{}", s["t3"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

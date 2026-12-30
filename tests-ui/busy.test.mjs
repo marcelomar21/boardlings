@@ -1,7 +1,7 @@
 // A board as full as a real one: a hundred conversations, accounts with nicknames, long titles, several projects and spaces.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { modelName } from "../web/said.js";
+import { localAgent, modelName } from "../web/said.js";
 import { launch } from "./browser.mjs";
 import { board } from "./board.mjs";
 import { approve, busy, fakeT3, NICKNAMES, PROJECTS } from "./fake-t3.mjs";
@@ -97,9 +97,38 @@ test("a conversation is told by its title, and its agent and model have readable
   await p.until("no match for a nickname", () => !document.querySelector(".card"));
 });
 
+test("a folder of the version before, opened with T3 Code closed: no nickname on the page", async (t) => {
+  const { DatabaseSync } = await import("node:sqlite").catch((error) => { if (process.env.CI) throw error; return {}; });
+  if (!DatabaseSync) return t.skip("this Node.js has no node:sqlite");
+  const t3 = await fakeT3(busy(20)), b = await board({ demo: false, t3: t3.origin }), p = await browser.page();
+  t.after(async () => { await p.close(); await b.close(); await t3.close(); });
+  await approve(b);
+  for (let i = 0; i < 100 && (await b.ask("GET", "/api/board")).cards.length < 20; i++) await new Promise((ok) => setTimeout(ok, 50));
+  await b.stop();
+  t3.up = false;
+  const file = new DatabaseSync(b.data + "/board.db"); // as 0.2.0 wrote it
+  for (const [table, field, at] of [["cards", "data", "$.agent"], ["agents", "data", "$"], ["events", "body", "$.agent"], ["events", "body", "$.card.agent"]]) file.exec(`UPDATE ${table} SET ${field}=json_set(${field},'${at}.name',${field}->>'${at}.kind') WHERE source='t3' AND ${field}->>'${at}.kind' LIKE '%\\_%' ESCAPE '\\'`);
+  assert.ok(file.prepare("SELECT count(*) n FROM cards WHERE data->>'$.agent.name' LIKE '%corner_desk'").get().n > 0);
+  file.close();
+  await b.start();
+  await p.go(b.url);
+  await p.until("the conversations", () => document.querySelectorAll(".card").length === 20 && document.querySelector(".agent.conversation"));
+  const html = await p.run(() => document.documentElement.outerHTML);
+  assert.deepEqual(NICKNAMES.filter((x) => html.includes(x)), []);
+  assert.ok(html.includes("Claude"));
+  await p.type("#search", NICKNAMES[0]);
+  await p.until("no match for a nickname", () => !document.querySelector(".card"));
+});
+
 test("the name of a model", () => {
   for (const [id, name] of [
     ["claude-opus-5-6", "Opus 5.6"], ["claude-opus-5", "Opus 5"], ["claude-fable-5-2[1m]", "Fable 5.2 (1M)"], ["claude-sonnet-4-5-20250929", "Sonnet 4.5"], ["claude-opus-4-20250514", "Opus 4"], ["claude-3-5-haiku-20241022", "Haiku 3.5"], ["claude-3-7-sonnet-latest", "Sonnet 3.7"],
     ["gpt-5.1-codex-max", "GPT-5.1 Codex Max"], ["gpt-6", "GPT-6"], ["model-x", "model-x"], ["opus", "opus"], ["claude-", "claude-"], ["a-provider/claude-opus-5-6", "a-provider/claude-opus-5-6"], [null, null], ["", ""],
   ]) assert.equal(modelName(id), name);
+});
+test("an agent T3 Code gave no kind to has a name in the language of the page", () => {
+  const named = (id, kind) => localAgent({ id, kind, name: "from the server", model: null, step: "" }).name;
+  for (const kind of ["", "_", "_corner_desk", "Agent", "agent_corner_desk"]) assert.equal(named("t3-a", kind), "Agent", kind); // t("agent"), here in English
+  for (const kind of ["codex", "agents_corner_desk", "agentic"]) assert.equal(named("t3-a", kind), "from the server", kind);
+  assert.equal(named("agent-builder", "agent"), "from the server", "a key keeps its name");
 });

@@ -133,7 +133,7 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
 
   test(`${language}: T3 Code, from the first look to the last`, async (t) => {
     const t3 = await fakeT3([
-      thread("a", "Which color for the button?", "running", { waitingForInput: true }), thread("b", "", "running", { providerInstanceId: null }), thread("c", "Qual a cor do botão?", "failed"),
+      thread("a", "Which color for the button?", "running", { waitingForInput: true }), thread("b", "", "running", { providerInstanceId: null }), thread("c", "Qual a cor do botão?", "failed", { providerInstanceId: "_corner_desk" }),
       thread("d", "Rebuild the index", "waiting", { pullRequests: [{ url: "https://example.com/pull/7", state: "merged" }] }), thread("e", "Rebuild the index", "completed"),
     ]);
     const b = await board({ demo: false, t3: t3.origin }), p = await browser.page({ language }), back = await browser.page({ language });
@@ -169,6 +169,7 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
     await p.key("Escape");
     await p.has(".card h3", say.untitled);
     await p.has(".card .who-name", say.agent);
+    assert.equal(await p.run((name) => [...document.querySelectorAll(".card .who-name")].filter((x) => x.textContent === name).length, say.agent), 2, "no kind, or only a nickname");
     await check(p, "the conversations");
     await p.click('.column[data-column="done"] .card-open');
     await check(p, "a conversation");
