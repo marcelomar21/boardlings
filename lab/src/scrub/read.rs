@@ -49,15 +49,7 @@ pub fn value(p: &Page, from: usize) -> Option<(usize, usize)> {
     if s.starts_with(char::is_whitespace) || s.is_empty() {
         return None;
     }
-    // What YAML says of a value before it, `!vault |` and `&main x`, or a note, `# why`, with the value on the next line.
-    if s.starts_with(['!', '&']) || s.starts_with("# ") {
-        let end = if s.starts_with('#') { p.line(from) } else { p.word(from) };
-        let rest = p.text[end..].trim_start();
-        let next = p.text.len() - rest.len();
-        let near = p.text[end..next].ends_with([' ', '\t']) && !rest.starts_with(['!', '&', '#']);
-        return Some((from, value(p, next).filter(|_| near).map_or(end, |v| v.1)));
-    }
-    if let Some(range) = block(p, from) {
+    if let Some(range) = block(p, from).or_else(|| after_note(p, from, value)) {
         return Some(range);
     }
     if let Some(end) = gone(p, from).or_else(|| quoted(p, from)) {
@@ -82,11 +74,11 @@ pub fn line(p: &Page, from: usize) -> Option<(usize, usize)> {
         let line = &p.text[from..p.line(from)];
         from + line.find("\\n").into_iter().chain(line.find("\\r")).min().unwrap_or(line.len())
     };
-    block(p, from).or_else(|| Some((from, gone(p, from).or_else(|| quoted(p, from)).unwrap_or_else(rest))))
+    block(p, from).or_else(|| after_note(p, from, line)).or_else(|| Some((from, gone(p, from).or_else(|| quoted(p, from)).unwrap_or_else(rest))))
 }
 /// What comes after the name of a header: to the end of the line, more often than not.
 pub fn header(p: &Page, from: usize) -> Option<(usize, usize)> {
-    if let Some(range) = block(p, from) {
+    if let Some(range) = block(p, from).or_else(|| after_note(p, from, header)) {
         return Some(range);
     }
     let (s, line) = (&p.text[from..], p.line(from));
@@ -115,6 +107,16 @@ pub fn second(p: &Page, from: usize) -> Option<(usize, usize)> {
     }
 }
 
+/// What YAML may say of a value before it, `!vault |` and `&main x`, or a note, `# why`, with the value on the next line.
+fn after_note(p: &Page, from: usize, read: Read) -> Option<(usize, usize)> {
+    let s = &p.text[from..];
+    let end = if s.starts_with("# ") { p.line(from) } else { p.word(from) };
+    let rest = p.text[end..].trim_start();
+    let next = p.text.len() - rest.len();
+    // One of them, and not one after the other: a line of them would take as many steps as it has.
+    let near = p.text[end..next].ends_with([' ', '\t']) && !rest.starts_with(['!', '&', '#']);
+    if near && (s.starts_with("# ") || s.starts_with(['!', '&'])) { read(p, next).map(|v| (from, v.1)) } else { None }
+}
 /// How many letters say what kind of text comes in the quotes after them.
 fn letters(s: &str) -> usize {
     let n = s.bytes().take(3).take_while(|b| b.is_ascii_alphabetic() || b"@$".contains(b)).count();

@@ -141,7 +141,7 @@ fn forms() -> &'static [Vec<Form>; 2] {
         // In quotes, in quotes that are escaped, or in quotes that never close.
         let quoted = r#""""[\s\S]*?"""|\\+"(?:.*?)\\+"|"(?:[^"\\\n]|\\.|"")*"|'(?:[^'\\\n]|\\.|''|'\\'')*'|["'][^\n]*"#;
         // After a name: `:`, `=` or `=>`, with a line of its own for the value when that one goes further in.
-        let then = r#"[\\"'\]]*[ \t]*(?:=>|:=|[:=])[ \t]*(?:(?:(?:\\+r)?(?:\n|\\+n)[ \t]*)+[ \t](?:-[ \t]+)?)?(?:string\(\d+\)[ \t]*)?"#;
+        let then = r#"(?:\[\w*\])?[\\"'\]]*[ \t]*(?:=>|:=|[:=])[ \t]*(?:(?:(?:\\+r)?(?:\n|\\+n)[ \t]*)+[ \t](?:-[ \t]+)?)?(?:string\(\d+\)[ \t]*)?"#;
         let header = r"authorization|cookies?|\bx-[\w-]*(?:key|token|auth|secret)[\w-]*";
         let part = format!(r#"[^\s@<>"'(),;:=\[\]\\/|{M}]"#);
         let line = r"[ \t]*\n[ \t]*";

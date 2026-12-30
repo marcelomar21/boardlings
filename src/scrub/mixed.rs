@@ -48,6 +48,7 @@ const WAYS: &[(&str, &[&str])] = &[
     ("~: | # why\n\n  ?", ALL),
     ("~: # why\n  ?", ALL),
     ("~: !!str ?", ALL),
+    ("~[0]=?", ALL),
     ("~: !vault |\n  ?", ALL),
     ("?a=1&~=?", BARE),
     ("--~=?", ALL),
