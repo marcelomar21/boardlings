@@ -300,6 +300,7 @@ async fn leaving_ends_the_session_on_the_server() {
     for public in [None, Some("https://board.example")] {
         let b = board(Setup { host: Some("192.168.0.9"), public, ..Default::default() }).await;
         let p = b.port;
+        let name = if public.is_some() { "__Host-boardlings_session" } else { "boardlings_session" };
         let key = b.app.access.new_access_key().unwrap();
         let enter = async || {
             let r = b.send("POST", "/enter", json!({ "key": key })).await;
@@ -317,7 +318,7 @@ async fn leaving_ends_the_session_on_the_server() {
         let r = raw(p, "POST", "/api/leave", &[("Cookie", &one), OURS, JSON], Some("{}")).await;
         assert_eq!((r.status, r.body.as_str()), (204, ""));
         let gone = r.header("set-cookie").unwrap();
-        assert!(gone.starts_with("boardlings_session=;") && gone.contains("Max-Age=0") && gone.contains("Path=/"), "{gone}");
+        assert!(gone.starts_with(&format!("{name}=;")) && gone.contains("Max-Age=0") && gone.contains("Path=/"), "{gone}");
         assert_eq!(gone.contains("; Secure"), public.is_some());
         // A copy of the cookie is worth nothing now, and the other device stays in.
         assert_eq!((see(&one).await, see(&other).await), (401, 200));
@@ -326,7 +327,7 @@ async fn leaving_ends_the_session_on_the_server() {
         assert_eq!(b.with_key(&agent, "POST", "/api/leave", json!({})).await.status, 403);
         // Another service at this address planted a cookie of the same name in front of the real ones.
         let third = enter().await;
-        let sent = format!("boardlings_session=planted; {other}; x=y; {third}");
+        let sent = format!("{name}=planted; {other}; x=y; {third}");
         assert_eq!(see(&sent).await, 200, "it does not lock the person out");
         assert_eq!(raw(p, "POST", "/api/leave", &[("Cookie", &sent), OURS, JSON], Some("{}")).await.status, 204);
         assert_eq!((see(&other).await, see(&third).await), (401, 401), "every session that was sent has ended");

@@ -880,6 +880,26 @@ fn a_restore_that_was_cut_short_starts_over() {
         assert_eq!(run(&new.0, &["people", "list"]).1, "ana@example.com  owner\n");
         drop(start(&new.0, &[]));
     }
+    // And really cut short, in a copy that is large enough to be caught in the middle.
+    let big = rusqlite::Connection::open(copy.join("space-studio.db")).unwrap();
+    big.execute("INSERT INTO settings VALUES('large',zeroblob(60000000))", []).unwrap();
+    drop(big);
+    let caught = (0..20).any(|_| {
+        let new = Temp::new();
+        let mut restore = program(exe(), &new.0, &["restore", c]).spawn().unwrap();
+        while restore.try_wait().unwrap().is_none() && !new.0.join("space-studio.db").exists() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let _ = restore.kill();
+        if restore.wait().unwrap().success() {
+            return false;
+        }
+        assert!(!run(&new.0, &["people", "list"]).0, "no board is made of the pieces");
+        let (ok, said) = run(&new.0, &["restore", c]);
+        assert!(ok && run(&new.0, &["people", "list"]).0, "{said}");
+        true
+    });
+    assert!(caught, "it was never in the middle");
     // The file of a space without that mark is somebody's.
     std::fs::create_dir_all(&new.0).unwrap();
     std::fs::write(new.0.join("space-studio.db"), "mine").unwrap();
