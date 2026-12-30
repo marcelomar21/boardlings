@@ -98,6 +98,8 @@ The sign-in:
 - The address to come back to is made from `--public-url`. Nothing in a request can change where the browser goes.
 - The provider is asked for the first time when somebody signs in. If it is down, the board starts, and whoever is inside stays inside.
 
+Cards keep the id of the person who made them and of the one who changed them last, apart from the rest of the card, so that a version that does not know them does not drop them. That version leaves the second one behind when it changes a card, and then it does not count any more. An id never leaves the server: on the way out, `App::sign` puts `you` or a name in its place. A guest gets to know somebody who does not open their space only by the name on a card that they see. The name comes from the provider each time the person comes in, or is the beginning of the address. Whoever leaves the list keeps the name on their cards, and is somebody new if they come back.
+
 The people and their sessions are in tables that version 0.2.0 does not read, so if you go back to it they are kept, and none of them can enter there.
 
 ## Data folder

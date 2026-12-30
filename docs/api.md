@@ -21,11 +21,13 @@ Only with `--sign-in`. Without it none of this exists: `/api/people` is a 404 fo
 - `POST /enter` answers 403 `no_access_key`, unless the board has `--spare-key`. Whoever enters with the key has the rights of an owner.
 - `GET /api/board` also has `signIn: true` and `me: { email, role: "owner" | "guest", t3 }`, or `null` for the access key. A key of an agent does not get these.
 
+A card also has `madeBy`, who made it, and `changedBy`, who changed it last: `{ kind: "you" }` for that person, `{ kind: "person", name }` for the others, and `{ kind: "agent", name }`. The answer, the live line and MCP all say it. The field is not there when nobody knows: a card from before accounts, one of the example or of T3 Code, and what was done with the access key or by the board itself. `source` goes on being `you` for a card of any person.
+
 An owner opens everything. A guest opens only the spaces they were given. For a guest, `?space=all` is all of theirs, no `space` is the first of theirs, any other space is a 404 `no_space`, and `spaces`, `list` and `threads` count only theirs. `t3` is `null` for a guest who may not see it. A guest may use the routes for reading and for cards, and `POST /api/leave`. Everywhere else the answer is 403 `owner_only`.
 
 For owners:
 
-- `GET /api/people` → `{ people: [{ email, role, spaces, t3, created, linked }], me, signIn }`. `linked`: they have come in, so their address opens the board only with that account.
+- `GET /api/people` → `{ people: [{ email, name, role, spaces, t3, created, linked }], me, signIn }`. `name`: what the others read on the cards. `linked`: they have come in, so their address opens the board only with that account.
 - `POST /api/people` `{ email, role, spaces?, t3? }` adds or changes somebody → the new list. 422 `bad_email`, `no_spaces` or `too_many_people`, 409 `last_owner`.
 - `DELETE /api/people/:email` → the new list. Their sessions end in the same step, and their live lines close.
 - `DELETE /api/people/:email/account` unlinks the account → the new list. The next one that comes in with this address is the one that stays. Their sessions end too.
