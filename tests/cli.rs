@@ -97,11 +97,41 @@ fn a_reader_that_leaves_early_is_no_problem() {
     }
     assert!(run(&d.0, &["space", "list"]).1.contains("Workshop"));
 }
+/// Takes nothing more, as a full disk would: writing there is an error, and not because the reader left.
+#[cfg(unix)]
+fn full() -> (Stdio, std::os::unix::net::UnixStream) {
+    use std::io::Write;
+    let (mut writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
+    writer.set_nonblocking(true).unwrap();
+    while writer.write(&[b'.'; 1]).is_ok() || writer.write(&[b'.'; 4096]).is_ok() {}
+    (std::os::fd::OwnedFd::from(writer).into(), reader)
+}
+#[cfg(unix)]
+#[test]
+fn an_answer_that_was_not_written_is_a_failure() {
+    let d = Temp::new();
+    let (to, _reader) = full();
+    let o = program(exe(), &d.0, &["--version"]).stdout(to).output().unwrap();
+    let said = String::from_utf8(o.stderr).unwrap();
+    assert!(o.status.code() == Some(1) && said.contains("Could not write") && !said.contains("panicked"), "{}: {said}", o.status);
+    let (to, _reader) = full();
+    let o = program(exe(), &d.0, &["key", "new", "builder"]).stderr(to).output().unwrap();
+    assert!(o.status.code() == Some(1) && !o.stdout.is_empty(), "{}", o.status);
+    assert!(run(&d.0, &["key", "list"]).1.contains("builder"), "the work was done");
+}
 #[tokio::test]
 async fn a_board_nobody_reads_keeps_running() {
+    keeps_running(unread(), unread()).await;
+    #[cfg(unix)]
+    {
+        let ((out, _a), (err, _b)) = (full(), full());
+        keeps_running(out, err).await;
+    }
+}
+async fn keeps_running(out: Stdio, err: Stdio) {
     let d = Temp::new();
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let mut c = program(exe(), &d.0, &["--no-open", "--port", &port.to_string()]).stdout(unread()).stderr(unread()).spawn().unwrap();
+    let mut c = program(exe(), &d.0, &["--no-open", "--port", &port.to_string()]).stdout(out).stderr(err).spawn().unwrap();
     let mut answered = false;
     for _ in 0..100 {
         answered = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok();

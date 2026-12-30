@@ -58,6 +58,12 @@ struct Options {
     space: Option<String>,
     words: Vec<String>,
 }
+impl Options {
+    /// Opens a board, instead of doing one thing and ending.
+    fn serves(&self) -> bool {
+        self.words.is_empty() || self.words == ["demo"]
+    }
+}
 fn read(args: impl Iterator<Item = String>) -> Out<Options> {
     let mut o = Options::default();
     let mut args = args;
@@ -91,11 +97,19 @@ fn read(args: impl Iterator<Item = String>) -> Out<Options> {
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> ExitCode {
+    let mut serves = false;
     let done = match read(std::env::args().skip(1)) {
-        Ok(o) => run(o).await,
+        Ok(o) => {
+            serves = o.serves();
+            run(o).await
+        }
         Err(e) => Err(e),
     };
     match done {
+        Ok(()) if !serves && util::lost() => {
+            err!("Could not write the whole answer.");
+            ExitCode::FAILURE
+        }
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             err!("{e}");
@@ -105,8 +119,7 @@ async fn main() -> ExitCode {
 }
 async fn run(o: Options) -> Out<()> {
     let words: Vec<&str> = o.words.iter().map(String::as_str).collect();
-    let serves = matches!(words.as_slice(), [] | ["demo"]);
-    if !serves && (o.host.is_some() || o.public.is_some() || o.port.is_some() || o.no_open || o.require_key || o.new_key)
+    if !o.serves() && (o.host.is_some() || o.public.is_some() || o.port.is_some() || o.no_open || o.require_key || o.new_key)
         || (o.purge && words != ["uninstall"])
         || ((o.with_t3 || o.space.is_some()) && !matches!(words.as_slice(), ["key", "new", _]))
     {
