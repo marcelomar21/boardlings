@@ -68,6 +68,17 @@ boardlings space set main --proof on
 
 With the second one, a card tagged `needs-ana` and with Ana in charge goes to **Needs you**, and stays out of the queue. An agent cannot start it, finish it or take the tag off. Move it to **Up next** yourself to pass it on.
 
+## Areas, and agents with a name
+
+In **Space settings**, **Areas** splits the work of a space into parts, each with a name, a color and one line on how it is going, which your agents can write too. They show above the columns: choose one to see only its cards. An area you put away keeps its cards. The same on the command line:
+
+```sh
+boardlings area new "Shop window" --color teal
+boardlings area set shop-window --state "The first coat is dry"
+```
+
+**Agents with a name** says who is who: a name, a role and a piece for the agent of a key or of a T3 Code conversation. It stays on the board even with nothing to do.
+
 ## More than one space
 
 Keep home and work apart: each space is a board of its own, with its own cards, agents and file.

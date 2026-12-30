@@ -68,6 +68,17 @@ boardlings space set main --proof on
 
 Com o segundo, um cartão com a etiqueta `precisa-ana` e Ana como responsável vai para **Com você** e fica fora da fila. Um agente não consegue começar, concluir nem tirar a etiqueta. Para passar o cartão aos agentes, mova-o você para **A seguir**.
 
+## Frentes, e agentes com nome
+
+Em **Configurar o espaço**, **Frentes** divide o trabalho de um espaço em partes, cada uma com nome, cor e uma linha que diz como vai, que os seus agentes também podem escrever. Elas aparecem acima das colunas: escolha uma para ver só os cartões dela. Guardar uma frente não mexe nos cartões. O mesmo pelo terminal:
+
+```sh
+boardlings area new "Vitrine" --color teal
+boardlings area set vitrine --state "A primeira demão secou"
+```
+
+**Agentes com nome** diz quem é quem: nome, papel e boneco para o agente de uma chave ou de uma conversa do T3 Code. Ele fica no painel mesmo sem nada para fazer.
+
 ## Mais de um espaço
 
 Separe casa e trabalho: cada espaço é um painel próprio, com cartões, agentes e arquivo próprios.

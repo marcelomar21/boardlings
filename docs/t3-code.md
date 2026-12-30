@@ -50,6 +50,12 @@ Agents with a Boardlings key do not see these cards, unless the key was made wit
 
 Every project goes to the main space until you choose another one, on the board, under **T3 Code**. The choice takes the conversations it already has along, and the old space keeps nothing about them. A subagent stays with the conversation that started it. Boardlings keeps only the id of the project, and keeps it after you disconnect, so that connecting again does not put a project back in the main space.
 
+## Areas and names
+
+Under **T3 Code**, a project can also go to an area of its space. All its conversations say that area, the new ones too.
+
+In **Space settings**, **Agents with a name** gives a conversation a name, a role and a piece. Write its title or its id. With the title, the agent is the same when you start again in a new conversation with that title, and it stays on the board, idle, when there is none.
+
 ## When something goes wrong
 
 | State | Meaning |

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { languages } from "../web/strings.js";
+import { KINDS } from "../web/characters.js";
 import { markup, strings } from "./words.mjs";
 
 const web = new URL("../web/", import.meta.url), files = Object.fromEntries(readdirSync(web).map((f) => [f, readFileSync(new URL(f, web), "utf8")]));
@@ -107,4 +108,13 @@ test("no inline script or style, no markup made from text, nothing from other si
     const outside = (text.match(/https?:\/\/[^\s"'`)]+/g) || []).filter((u) => !u.startsWith("http://www.w3.org/") && u !== "https://." && u !== "http://localhost:3773" && u !== "http://localhost:3773.");
     assert.deepEqual(outside, [], name);
   }
+});
+test("the colors of the areas and the pieces of the agents are the same in the server and on the page", () => {
+  const list = (file, name) => [...new RegExp(`const ${name}: \\[&str; \\d+\\] = \\[([^\\]]*)\\]`).exec(rust(file))[1].matchAll(/"(\w+)"/g)].map((x) => x[1]);
+  const keys = (file, name) => [...new RegExp(`const ${name} = \\{([^}]*)\\}`).exec(files[file])[1].matchAll(/(\w+):/g)].map((x) => x[1]);
+  const colors = list("areas.rs", "COLORS"), pieces = list("crew.rs", "FIGURES");
+  assert.deepEqual(keys("areas.js", "COLORS"), colors);
+  assert.deepEqual([...files["style.css"].matchAll(/^\[data-color="(\w+)"\] \{ --area:/gm)].map((x) => x[1]), colors);
+  assert.deepEqual(keys("crew.js", "FIGURES"), pieces);
+  assert.deepEqual([...KINDS], pieces);
 });
