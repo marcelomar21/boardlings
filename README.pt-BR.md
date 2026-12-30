@@ -54,6 +54,35 @@ boardlings key new meu-agente
 
 Aponte o agente para `http://127.0.0.1:4747/mcp`, com a chave no cabeçalho `Authorization: Bearer <chave>`. Se a porta 4747 estiver ocupada, o painel usa a próxima livre: `boardlings status` mostra qual. O agente vê e muda os cartões do painel, menos os que vieram do T3 Code: para isso, crie a chave com `--with-t3`. Os detalhes estão em [docs/api.md](docs/api.md) (em inglês).
 
+## Trabalho para um agente
+
+O cartão novo pergunta para quem ele é. **Para mim** é um lembrete. **Para um agente** pergunta também o que entregar, com um exemplo. Se faltar algo, o cartão fica como rascunho em **Com você**, e nada do que você escreveu se perde. Completo, ele vai para **A seguir**, e um agente pode pegar: diga ao seu para usar `queue_take`. Dois agentes nunca pegam o mesmo cartão.
+
+Um cartão também pode ter prazo, próximo passo, quem ele espera, responsável e etiquetas. Eles só aparecem quando preenchidos.
+
+Abra um cartão para conversar sobre ele com seus agentes e ver o histórico: o que mudou, quem mudou e quando. Na coluna **Feito**, **Arquivo** guarda o que já terminou, fora do caminho. Dá para buscar e trazer de volta, e nada vai para lá sozinho.
+
+O botão com os controles, no topo, abre **Configurar o espaço**: o que um cartão para agente precisa dizer, quais cartões só você resolve, e se concluir um cartão pede uma prova, um link ou uma frase. O mesmo pelo terminal:
+
+```sh
+boardlings space set main --ask context --ask deliver --ask "Orçamento: Até 200"
+boardlings space set main --owner Ana --person-tag precisa-ana
+boardlings space set main --proof on
+```
+
+Com o segundo, um cartão com a etiqueta `precisa-ana` e Ana como responsável vai para **Com você** e fica fora da fila. Um agente não consegue começar, concluir nem tirar a etiqueta. Para passar o cartão aos agentes, mova-o você para **A seguir**.
+
+## Frentes, e agentes com nome
+
+Em **Configurar o espaço**, **Frentes** divide o trabalho de um espaço em partes, cada uma com nome, cor e uma linha que diz como vai, que os seus agentes também podem escrever. Elas aparecem acima das colunas: escolha uma para ver só os cartões dela. Guardar uma frente não mexe nos cartões. O mesmo pelo terminal:
+
+```sh
+boardlings area new "Vitrine" --color teal
+boardlings area set vitrine --state "A primeira demão secou"
+```
+
+**Agentes com nome** diz quem é quem: nome, papel e boneco para o agente de uma chave ou de uma conversa do T3 Code. Ele fica no painel mesmo sem nada para fazer.
+
 ## Mais de um espaço
 
 Separe casa e trabalho: cada espaço é um painel próprio, com cartões, agentes e arquivo próprios.

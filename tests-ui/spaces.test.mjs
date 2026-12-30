@@ -37,6 +37,7 @@ test("one space: nothing new on the page, until there is a second one", async (t
   assert.equal(await p.run(() => document.getElementById("field-space")), null);
   await p.key("Escape");
   await p.click(".card-open", "Alone");
+  await p.click(".fold > summary", "About this card");
   assert.ok(!(await p.text(".facts")).includes("Space"));
   await p.key("Escape");
   b.command(["space", "new", "Studio"]);
@@ -103,6 +104,7 @@ test("a new card goes where the person is; with everything on the screen, the fo
   // Editing, moving and deleting reach the right space.
   await p.click(".space-pick", "Everything");
   await p.click(".card-open", "Approve the poster");
+  await p.click(".fold > summary", "About this card");
   await p.has(".facts", "Studio");
   await p.type("#field-title", "Approve the big poster");
   await p.click(".drawer .button.strong", "Save");
@@ -136,7 +138,7 @@ test("a space deleted while it is on the screen", async (t) => {
   await p.until("only one space is left", () => document.getElementById("spaces").hidden);
   assert.equal(await p.run(() => document.getElementById("field-title").value), "Too late", "what was being typed is still there");
   await p.key("Escape");
-  await p.click(".drawer button", "Discard changes");
+  await p.has(".toast", "Your text is kept");
   assert.deepEqual(await cards(p), ["Pick a color", "Water the plants"]);
   await live(p);
   await b.ask("POST", "/api/cards", { title: "Still live" });

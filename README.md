@@ -54,6 +54,35 @@ boardlings key new my-agent
 
 Point the agent to `http://127.0.0.1:4747/mcp`, with the key in the header `Authorization: Bearer <key>`. If port 4747 is taken, the board uses the next free one: `boardlings status` shows it. The agent sees and changes the cards of the board, but not the ones from T3 Code: for that, create the key with `--with-t3`. The details are in [docs/api.md](docs/api.md).
 
+## Work for an agent
+
+A new card asks who it is for. **For me** is a reminder. **For an agent** also asks what to deliver, and shows an example. If something is missing, the card stays as a draft in **Needs you** and nothing you wrote is lost. When it is complete it goes to **Up next**, and an agent can take it: tell yours to use `queue_take`. Two agents never get the same card.
+
+A card can also have a due date, a next step, who it is waiting for, who is in charge and tags. They show only when you fill them in.
+
+Open a card to talk about it with your agents, and to see its history: what changed, who changed it and when. In the **Done** column, **Archive** keeps what is finished out of the way. You can search it and bring cards back, and nothing goes there by itself.
+
+The button with the sliders, at the top, opens **Space settings**: what a card for an agent has to say, which cards only you can settle, and whether finishing a card takes proof, a link or a sentence. The same on the command line:
+
+```sh
+boardlings space set main --ask context --ask deliver --ask "Budget: Up to 200"
+boardlings space set main --owner Ana --person-tag needs-ana
+boardlings space set main --proof on
+```
+
+With the second one, a card tagged `needs-ana` and with Ana in charge goes to **Needs you**, and stays out of the queue. An agent cannot start it, finish it or take the tag off. Move it to **Up next** yourself to pass it on.
+
+## Areas, and agents with a name
+
+In **Space settings**, **Areas** splits the work of a space into parts, each with a name, a color and one line on how it is going, which your agents can write too. They show above the columns: choose one to see only its cards. An area you put away keeps its cards. The same on the command line:
+
+```sh
+boardlings area new "Shop window" --color teal
+boardlings area set shop-window --state "The first coat is dry"
+```
+
+**Agents with a name** says who is who: a name, a role and a piece for the agent of a key or of a T3 Code conversation. It stays on the board even with nothing to do.
+
 ## More than one space
 
 Keep home and work apart: each space is a board of its own, with its own cards, agents and file.

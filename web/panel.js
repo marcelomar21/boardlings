@@ -2,10 +2,16 @@
 import { h, icon, byId, memory, redraw, safeUrl, isLoopback, externalLink } from "/util.js";
 import { t, when } from "/strings.js";
 import { refusal, t3Notice } from "/said.js";
+import { cardForm, field } from "/form.js";
+import { rulesForm } from "/settings.js";
+import { comments, history } from "/talk.js";
+import { archive, proofOf, storable } from "/archive.js";
+import { areasPanel, areaOf } from "/areas.js";
+import { crewPanel } from "/crew.js";
 import { drawMachines, machineOf, lostText } from "/machines.js";
-import { S, COLUMNS, many, current, spaceName, columnName, agentStateName, reasonName, pullLabel, linkName, stepOf, toast, cardEl } from "/board.js";
+import { S, many, current, spaceName, columnName, agentStateName, reasonName, pullLabel, linkName, stepOf, toast, cardEl, whyLines, missingNames } from "/board.js";
 
-let act = {}, view = null; // view: { kind: "card" | "new" | "t3", id, ... }
+let act = {}, view = null; // view: { kind: "card" | "new" | "finish" | "archive" | "t3" | "rules" | "list", id, ... }
 const drawer = () => byId("drawer");
 const button = (key, fn, extra = "") => h("button", { type: "button", class: "button " + extra, text: t(key), on: { click: fn } });
 
@@ -31,73 +37,25 @@ function leave() {
 }
 
 // ---------- a card ----------
-function field(name, labelKey, control, { hint, optional } = {}) {
-  control.id = "field-" + name; control.name = name;
-  const problem = h("p", { class: "problem", id: "problem-" + name, role: "alert" });
-  control.setAttribute("aria-describedby", (hint ? "hint-" + name + " " : "") + "problem-" + name);
-  return h("div", { class: "field" },
-    h("label", { for: control.id }, t(labelKey), optional && h("span", { class: "optional", text: " " + t("optional") })), control,
-    hint && h("p", { class: "hint", id: "hint-" + name, text: t(hint) }), problem);
-}
-/** `places`: the spaces to choose from, for a card that has none yet. */
-function cardForm(card, submit, submitKey, extra, places = null) {
-  const last = places && (places.find((x) => x.id === memory.get("last-space")) || places[0]);
-  const c = card || { title: "", note: "", column: "next", project: "", link: "", space: last?.id };
-  const title = h("textarea", { rows: 2, maxlength: 200, required: true }), note = h("textarea", { rows: 5, maxlength: 4000 });
-  const column = h("select", {}, ...COLUMNS.map((x) => h("option", { value: x.id, text: t(x.name) })));
-  const project = h("input", { type: "text", maxlength: 100, autocomplete: "off", list: "projects" }), link = h("input", { type: "url", maxlength: 2000, autocomplete: "off", inputmode: "url" });
-  const space = places && h("select", {}, ...places.map((x) => h("option", { value: x.id, text: spaceName(x.id) })));
-  const controls = { title, note, column, project, link, ...(space && { space }) };
-  const fill = (from) => { for (const key in controls) controls[key].value = from[key] || ""; };
-  fill(c);
-  const read = () => ({ title: title.value.replace(/\s+/g, " ").trim(), note: note.value.trim(), column: column.value, project: project.value.trim() || null, link: link.value.trim() || null, ...(space && { space: space.value }) });
-  const notice = h("p", { class: "notice", role: "status" }), foot = h("div", { class: "actions" });
-  const go = h("button", { class: "button strong", text: t(submitKey) });
-  const actions = () => foot.replaceChildren(go, ...(extra ? extra(ask) : []));
-  /** Replaces the buttons with a question; the safe answer takes the focus. */
-  function ask(textKey, yesKey, yes, noKey) {
-    const no = button(noKey, () => { actions(); go.focus(); });
-    foot.replaceChildren(h("p", { class: "question", role: "alert", text: t(textKey) }), button(yesKey, yes, "danger"), no);
-    no.focus();
-  }
-  actions();
-  let start = JSON.stringify(read());
-  const form = h("form", { class: "form", novalidate: true, on: { submit: async (event) => {
-    event.preventDefault();
-    if (go.disabled) return;
-    const values = read(), bad = (name, key) => { form.querySelector("#problem-" + name).textContent = key ? t(key) : ""; controls[name].toggleAttribute("aria-invalid", !!key); if (key) controls[name].focus(); return !!key; };
-    const wrongLink = bad("link", values.link && !safeUrl(values.link) ? "badLink" : null), wrongTitle = bad("title", values.title ? null : "needTitle");
-    if (wrongLink || wrongTitle) return;
-    go.disabled = true;
-    try { await submit(values); }
-    catch (error) { notice.textContent = error.status === 409 ? t("changedElsewhere") : explain(error); }
-    finally { go.disabled = false; }
-  } } },
-    field("title", "fieldTitle", title), field("note", "fieldNote", note, { optional: true }), space && field("space", "fieldSpace", space),
-    field("column", "fieldColumn", column), field("project", "fieldProject", project, { optional: true }),
-    h("datalist", { id: "projects" }, ...[...new Set([...S.cards.values()].map((x) => x.project).filter(Boolean))].sort().slice(0, 50).map((name) => h("option", { value: name }))),
-    field("link", "fieldLink", link, { optional: true, hint: "linkHint" }), notice, foot);
-  title.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); form.requestSubmit(); } });
-  const dirty = () => JSON.stringify(read()) !== start;
-  return {
-    form, title, notice, dirty, controls,
-    refill(from) { fill(from); start = JSON.stringify(read()); },
-    ask: () => ask("discardAsk", "discard", shut, "keepEditing"),
-  };
-}
 function facts(card) {
   const rows = [], add = (key, value) => { if (value) rows.push(h("dt", { text: t(key) }), h("dd", {}, value)); };
   add("fieldSpace", many() && spaceName(card.space));
+  add("fieldArea", card.readOnly && areaOf(card)?.name);
   if (card.readOnly) { add("fieldColumn", columnName(card.column)); add("fieldProject", card.project); add("machine", machineOf(card)); }
-  if (card.agent) { add("agent", card.agent.name); add("model", card.agent.modelName); add("state", lostText(card) || reasonName(card.reason) || agentStateName(card.agent.state)); add("step", stepOf(card)); }
+  if (card.agent) { add("agent", card.agent.name); add("fieldRole", S.agents.get(card.agent.id)?.role); add("model", card.agent.modelName); add("state", lostText(card) || reasonName(card.reason) || agentStateName(card.agent.state)); add("step", stepOf(card)); }
   for (const pull of card.pulls || []) add("pull", externalLink(pull.url, {}, pullLabel(pull)));
   add("created", when(card.createdAt)); add("updated", when(card.updatedAt)); add("finished", card.doneAt && when(card.doneAt));
   return h("dl", { class: "facts" }, ...rows);
 }
+const fold = (key, ...content) => h("details", { class: "fold" }, h("summary", { text: t(key) }), ...content);
 export function openNew() {
   const space = current(); // with all of them on the screen, the form asks
-  const f = cardForm(null, async (values) => { await act.create({ space, ...values }); f.refill(values); shut(); toast(t("added")); }, "add", null, space === null ? S.spaces : null);
-  openWith({ kind: "new", dirty: f.dirty, ask: f.ask }, t("newCard"), f.form);
+  const f = cardForm(null, async (values) => {
+    const card = await act.create({ space, ...values });
+    f.forget(); shut();
+    toast(t(card.missing ? "addedDraft" : values.for === "agent" ? "addedQueue" : "added"));
+  }, { places: space === null ? S.spaces : null, space, explain, shut });
+  openWith({ kind: "new", form: f }, t("newCard"), f.form);
   f.title.focus();
 }
 export function openCard(id) {
@@ -110,29 +68,93 @@ export function openCard(id) {
     return;
   }
   const mine = { kind: "card", id, sig: JSON.stringify(card), version: card.version };
-  const f = cardForm(card, async (values) => {
-    const current = S.cards.get(id) || card, changed = Object.fromEntries(Object.entries(values).filter(([key, value]) => (current[key] || "") !== (value || "")));
-    if (!Object.keys(changed).length) { f.refill(values); return shut(); }
-    await act.edit(id, changed, mine.version);
-    f.refill(values); shut(); toast(t("saved"));
-  }, "save", (ask) => [button("remove", () => ask("removeAsk", "remove", async () => {
-    try { await act.remove(id); f.refill(card); shut(); toast(t("removed")); } catch (error) { f.notice.textContent = explain(error); }
-  }, "keep"), "danger push")]);
-  openWith(Object.assign(mine, { dirty: f.dirty, ask: f.ask, form: f }), t("editCard"), f.form, link && h("div", { class: "actions" }, link), facts(card));
-  f.title.focus();
+  const talk = comments(card, { ...said(card), write: (text) => act.comment(card, text), erase: (n) => act.uncomment(card, n) });
+  const past = card.source !== "demo" && history(card, said(card, "history")); // the example has none
+  const f = cardForm(card, async () => {
+    const current = S.cards.get(id) || card, changed = f.changes();
+    // A comment that was typed and not sent yet keeps the card open.
+    const over = () => { f.settle(); if (!talk.dirty()) return shut(); f.refill(S.cards.get(id) || card); talk.focus(); };
+    if (!Object.keys(changed).length) return over();
+    const now = await act.edit(id, changed, mine.version);
+    mine.version = now.version;
+    over();
+    toast(now.missing ? t("draftNeeds", { what: missingNames(now) }) : t(current.missing && now.column === "next" ? "addedQueue" : "saved"));
+  }, { space: card.space, explain, shut, extra: (ask) => [storable(card) && button("archiveIt", async () => {
+    if (mine.dirty()) { f.notice.textContent = t("saveFirst"); return; }
+    try { await act.archive(id); shut(); } catch (error) { f.notice.textContent = explain(error); }
+  }), button("remove", () => ask("removeAsk", "remove", async () => {
+    try { await act.remove(id); f.settle(); shut(); toast(t("removed")); } catch (error) { f.notice.textContent = explain(error); }
+  }, "keep"), "danger push")].filter(Boolean) });
+  const why = h("div", { class: "why" }, ...whyLines(card)), proof = proofOf(card, { class: "button" });
+  const jump = card.comments && h("button", { type: "button", class: "plain jump", on: { click: () => talk.jump() } }, icon("comment"), h("span", { text: t("commentCount", { n: card.comments }) }));
+  openWith(Object.assign(mine, { dirty: () => f.dirty() || talk.dirty(), ask: f.ask, form: f, talk, past }), t("editCard"),
+    ...[why, jump, f.form, (link || proof) && h("div", { class: "actions" }, ...[proof, link].filter(Boolean)), talk.el, past && past.el, fold("about", facts(card))].filter(Boolean));
+  if (!matchMedia("(pointer: coarse)").matches) f.title.focus(); // on a phone the keyboard would cover the card
 }
+const said = (card, what = "comments") => ({ read: () => act[what](card), explain });
+/** The space asks what shows that a card is done. */
+export function openFinish(id) {
+  const card = S.cards.get(id);
+  if (!card) return;
+  const text = h("textarea", { rows: 3, maxlength: 500 }), box = field("proof", "fieldProof", text, { hint: "fieldProofHint" }), problem = box.querySelector(".problem"), go = h("button", { class: "button strong", text: t("complete") });
+  const ask = () => {
+    const no = button("keepEditing", () => { foot.replaceChildren(go); text.focus(); });
+    foot.replaceChildren(h("p", { class: "question", role: "alert", text: t("discardAsk") }), button("discard", shut, "danger"), no);
+    no.focus();
+  }, foot = h("div", { class: "actions" }, go);
+  const form = h("form", { class: "form", novalidate: true, on: { submit: async (event) => {
+    event.preventDefault();
+    if (go.disabled) return;
+    const proof = text.value.replace(/\s+/g, " ").trim();
+    problem.textContent = proof ? "" : t("needProof");
+    if (!proof) return text.focus();
+    go.disabled = true;
+    try { if (await act.finish(id, proof)) { text.value = ""; shut(); } else late(); } catch (error) { problem.textContent = explain(error); } finally { go.disabled = false; }
+  } } }, h("p", { class: "big-title", text: card.title }), box, foot);
+  /** Somebody else finished it first. What was typed stays, to be copied. */
+  const late = () => { problem.textContent = t("finishedElsewhere"); };
+  openWith({ kind: "finish", id, dirty: () => !!text.value.trim(), ask, late: () => { if (!go.disabled) late(); } }, t("finishCard"), form);
+  text.focus();
+}
+/** Cards that were done and put away. */
+export function openArchive() {
+  if (!S.spaces.length) return;
+  const drawer = archive(current() || memory.get("last-space"), act, { explain });
+  openWith({ kind: "archive", drawer }, t("archive"), drawer.el);
+  if (!matchMedia("(pointer: coarse)").matches) drawer.search.focus();
+}
+/** What the space asks of its cards. Only the person changes it. */
+export function openSettings() {
+  if (!S.spaces.length) return; // the board did not open yet
+  const f = rulesForm(current() || memory.get("last-space"), async (space, changes) => { await act.changeRules(space, changes); f.settle(); shut(); toast(t("saved")); }, { explain, shut });
+  openWith({ kind: "rules", dirty: f.dirty, ask: f.ask }, t("spaceSettings"), h("div", { class: "actions" }, button("areas", () => (f.dirty() ? f.ask() : openAreas())), button("crew", () => (f.dirty() ? f.ask() : openCrew()))), f.form);
+}
+/** The areas, and the agents with a name: a list where each line opens. */
+function openList(title, panel) {
+  if (!S.spaces.length) return;
+  const list = panel(current() || memory.get("last-space"), act, { explain, shut });
+  openWith({ kind: "list", dirty: list.dirty, ask: list.ask, list }, t(title), list.el);
+  drawer().querySelector(".drawer-top button").focus();
+}
+export const openAreas = () => openList("areas", areasPanel);
+const openCrew = () => openList("crew", crewPanel);
 /** Something changed on the board. Text being typed is never replaced. */
 export function refresh() {
   if (!view || !drawer().open) return;
   if (view.kind === "t3") { drawPlaces(); return drawT3(); }
+  if (view.kind === "new") return view.form.rules();
+  if (view.kind === "archive") return view.drawer.refresh();
+  if (view.kind === "list") return view.list.refresh();
+  if (view.kind === "finish" && S.cards.get(view.id)?.column === "done") return view.dirty() ? view.late() : shut();
   if (view.kind !== "card") return;
   const card = S.cards.get(view.id);
   if (!card) {
-    if (view.form && view.dirty()) { view.form.notice.textContent = t("goneElsewhere"); return; }
+    if (view.form && view.dirty()) { view.form.notice.textContent = t(S.away.has(view.id) ? "awayElsewhere" : "goneElsewhere"); return; }
     if (!view.leaving) { shut(); }
     return;
   }
   const sig = JSON.stringify(card);
+  if (view.form) view.form.rules();
   if (sig === view.sig) return;
   view.sig = sig;
   if (!view.form) {
@@ -141,11 +163,13 @@ export function refresh() {
     if (spot && !drawer().contains(document.activeElement)) drawer().querySelector(".drawer-body a")?.focus();
     return;
   }
-  const typed = view.dirty();
-  if (!typed) view.form.refill(card);
+  view.talk.refresh(card);
+  if (view.past) view.past.refresh(card);
+  if (!view.form.dirty()) view.form.refill(card);
   else if (card.version !== view.version) view.form.notice.textContent = t("changedElsewhere");
   view.version = card.version; // the person was told, so the next save goes on top of this version
   redraw(drawer().querySelector(".facts"), ...facts(card).childNodes);
+  redraw(drawer().querySelector(".why"), ...whyLines(card));
 }
 
 // ---------- T3 Code ----------
@@ -273,8 +297,9 @@ export function mountPanel(actions) {
   el.addEventListener("cancel", (event) => { if (event.target === el && view && view.dirty && view.dirty()) { event.preventDefault(); view.ask(); } });
   el.addEventListener("mousedown", (event) => { if (event.target === el) { const r = el.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) { event.preventDefault(); leave(); } } });
   el.addEventListener("close", () => {
-    const id = view && view.id;
+    const id = view && view.id, kept = view && view.kind === "new" && view.form.kept();
     view = null;
+    if (kept) toast(t("textKept"));
     document.body.append(byId("toasts"));
     // The browser gives focus back to the opener, unless that card was redrawn meanwhile.
     if (id && document.activeElement === document.body) cardEl(id)?.querySelector(".card-open").focus();

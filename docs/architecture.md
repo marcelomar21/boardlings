@@ -16,7 +16,11 @@ Each space has a `store.rs` of its own. `spaces.rs` keeps them, and the guard in
 | `store.rs` | Cards, agents and events. Every change passes here, inside a transaction, and is announced only once stored |
 | `t3.rs` | Finding T3 Code, the sign-in, the reading loop, the linked machines, each on a task of its own, turning conversations into cards. See [t3-code.md](t3-code.md) |
 | `http.rs` | Routes, the guard every request passes, protective headers, the live line, the embedded page |
-| `mcp.rs` | The six tools for agents |
+| `rules.rs` | What a space asks of a card for an agent, whether finishing takes proof, and which cards only the person settles. Works out the column that is shown |
+| `areas.rs` | The areas of a space, the T3 Code projects that go to one, `boardlings area` |
+| `crew.rs` | The agents with a name: who is who, and putting the name on what leaves the server |
+| `doors.rs` | The routes of the areas and of the agents with a name |
+| `mcp.rs` | The thirteen tools for agents |
 | `spaces.rs` | The open spaces, making and deleting one, catching up with what the command line did |
 | `access.rs` | Agent keys, the access key and sessions, stored as SHA-256 digests; the list of spaces and which T3 Code project goes where |
 | `said.rs` | The notices about the T3 Code connection, each with the code the page translates |
@@ -32,6 +36,44 @@ Each space has a `store.rs` of its own. `spaces.rs` keeps them, and the guard in
 Each change gets the next number. A page that lost its line sends the last number it saw and receives what it missed, up to 300 events. When it missed more, or some of those events were wiped, it gets `reload` and reads the board again. More than twelve new cards at once arrive as one `reset`. The last 1,000 events are kept.
 
 A character moves only because of an event. An agent that says nothing for 20 minutes is taken off its card, and when T3 Code stops answering its agents are shown as away.
+
+## Cards for agents
+
+The person or an agent says that a card is for an agent. The space says what such a card has to answer. `rules.rs` puts both together when a card is read, and nothing of it is stored: a draft is stored in `next` like any other card, and shows in `you` while an answer is missing. So a change of the rules reaches every card at once, and open pages hear a `reset`. The same goes for the cards that only the person can settle.
+
+What an agent may not do with such a card is decided in one place, `Rules::open_to_agents` and `Rules::agent_may`, which look at the stored card and not at the column it shows in. Every way to start, change or delete a card passes there, inside the transaction that writes.
+
+The queue is a question to the same table, not a second list. Taking a card is `work_start` in the same transaction that looked for it, and SQLite lets one writer in at a time, so two agents never get the same one. An agent that goes silent for 20 minutes is taken off the card, which returns to the queue.
+
+These fields are in a column of their own, `more`, that version 0.3.0 and the ones before it do not touch. It opens the board and leaves out what it does not know: there, a draft and a card for the person look like any other card in `next`. Back in the new version, the fields are where they were, except the ones that went with a column the card left there: its proof, whom it waited for, and that the person had passed it on.
+
+On the page, what is being written in **New card** stays in the browser until it is added or started over. It is forgotten on **Sign out**.
+
+## What stays with a card
+
+Comments and the history are two tables beside the cards. `save`, where every change of a card passes, compares the card before and after and writes the line of the history in the same transaction, so nothing changes without one. The history is there to understand what happened. It cuts long texts and cannot undo anything.
+
+A card in the archive is the same row with a date in `archived`, and everything that reads the board leaves it out. The number of comments and the date are kept out of the version of the card, so neither gets in the way of somebody who is editing it.
+
+Deleting a card deletes its comments and history, and a card that is not done any more leaves the archive. So is the end of what goes with a column, such as the proof, and of the comments that the stored events quote. These are triggers in the file and not code, because version 0.3.0 knows none of it, nor do the ones before it, and one of them may be what changes the card. In those versions the comments, the history and the proof do not show, and the cards of the archive are back in **Done**. Nothing is lost: back in the new version, a card that it left alone is in the archive again. They have no notion of proof either, so there it is not asked for. They also count the cards of the archive in their limit of 2,000: with that many in all, such a version opens and changes cards but adds none until some are deleted.
+
+Everything that was written, by a person or an agent, reaches the page as text and is put there with `textContent`.
+
+## Areas
+
+An area is a part of the work of a space: a row in the file of that space, with an id, a name, a color and one line on how it is going. A card has the id of one area at most, with its other fields in `more`. The board, the search and the history put the name in place of the id when they show it, so a new name holds everywhere at once. An area is put away and never deleted, so no card is left with an id that means nothing.
+
+A card that mirrors T3 Code gets the area of its project each time it is read. The rule is in the file of the space that has the project, and ends when the project goes to another space, whose areas are others. It is named by machine and project, as the rule of the space is, and each file knows which machine it took for the one at home, so it catches up when that changes.
+
+The colors have their names in the server, and what they look like in `web/style.css`. Red is not one of them, because on the board it means **Needs you**. The color always comes with the name.
+
+## Agents with a name
+
+Without a name, an agent is a key or a conversation, and leaves the board when it has been silent for long or the conversation ends. The person can say who it is: a name, a role and a piece, and the key or the conversation that does its work. `crew.rs` keeps that in a table of its own and writes nothing on cards or agents. It puts the name on them as they leave the server, under an id that depends on neither the key nor the conversation. So the same agent is there when its conversation starts again, and it shows as idle when it has nothing to do.
+
+A conversation is found by its id or by its title. Of several with the same title it is the newest that is running, or else the newest. An agent changes its own name and role only if the person allowed it.
+
+Version 0.2.0 does not know areas nor names. It opens the board and shows the cards and the agents as before, and both are where they were in the new version.
 
 ## Spaces
 

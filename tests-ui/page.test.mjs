@@ -43,6 +43,7 @@ test("add, edit, move, finish, undo, reopen and delete a card", async (t) => {
   await p.click(".drawer .button.strong");
   await p.has("#problem-title", "Write a title.");
   await p.type("#field-title", "Water the plants");
+  await p.click(".extra > summary");
   await p.type("#field-project", "home");
   await p.type("#field-link", "javascript:alert(1)");
   await p.click(".drawer .button.strong");

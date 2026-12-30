@@ -293,6 +293,14 @@ fn links(v: &Value, now: i64) -> Option<Links> {
     }
     Some(Links { me, all, whole })
 }
+/// The id of the card of a conversation, from the one it has on its own machine.
+pub(crate) fn card_id(key: &str, id: &str) -> String {
+    if key.is_empty() {
+        id.into()
+    } else {
+        format!("t3-m.{}", &util::sha(&project_key(key, id))[..32])
+    }
+}
 /// Puts what a machine said under its name. `key`: what goes in front of its projects, empty for the one at home, whose cards keep the ids
 /// they always had. The others get one that no conversation of home can have: ids repeat between machines.
 fn of_machine(key: &str, mut cards: Vec<Card>) -> Vec<Card> {
@@ -300,7 +308,7 @@ fn of_machine(key: &str, mut cards: Vec<Card>) -> Vec<Card> {
         return cards;
     }
     for c in &mut cards {
-        c.id = format!("t3-m.{}", &util::sha(&project_key(key, &c.id))[..32]);
+        c.id = card_id(key, &c.id);
         if let Some(a) = c.agent.as_mut() {
             a.id = c.id.clone();
         }
@@ -356,6 +364,7 @@ impl T3 {
             spaces.each(|s| s.store.forget_strays()).or_else(only_log)?;
         }
         let (home, me) = (access.home()?, saved.as_ref().map_or(Ok(None), |s| access.connected(&s.token))?);
+        areas_go_home(&spaces, home.as_deref()).or_else(only_log)?;
         // What the other machines said the last time. Whoever does not answer now stays as it was, and one that was unlinked goes with the list.
         let (machines, seen) = (Mutex::new(BTreeMap::new()), access.seen()?);
         spaces
@@ -943,7 +952,9 @@ impl T3 {
         let Some(s) = i.saved.clone() else { return Ok(()) };
         if let Some(address) = i.me.as_deref().filter(|m| m.starts_with('@')) {
             // The rules of the machine at home have no name in front.
-            self.access.rename_machine(address, if i.home.as_deref() == Some(me) { "" } else { me })?;
+            let to = if i.home.as_deref() == Some(me) { "" } else { me };
+            self.spaces.each(|s| s.store.areas_of_machine(address, to)).or_else(only_log)?;
+            self.access.rename_machine(address, to)?;
         }
         if Origin::parse(&s.origin).is_some_and(|o| o.local()) {
             self.access.move_home(me)?;
@@ -951,6 +962,7 @@ impl T3 {
             self.access.inherit(me)?;
         }
         i.home = self.access.home()?;
+        areas_go_home(&self.spaces, i.home.as_deref()).or_else(only_log)?;
         self.access.set_connected(&s.token, me)?;
         if i.me.is_some() {
             // What was read under the other name waits for the next answer.
@@ -1147,6 +1159,10 @@ impl T3 {
     }
 }
 /// A space in trouble does not keep the board from opening.
+/// The areas of the projects are in each space, and follow the machine at home as the spaces of the projects do.
+fn areas_go_home(spaces: &Spaces, home: Option<&str>) -> Res<()> {
+    home.map_or(Ok(()), |h| spaces.each(|s| s.store.areas_follow_home(h)))
+}
 fn only_log(e: Fail) -> Res<()> {
     crate::err!("T3 Code cards in a space: {}", e.2);
     Ok(())

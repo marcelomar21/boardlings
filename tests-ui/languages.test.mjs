@@ -12,11 +12,11 @@ after(() => browser.close());
 
 // Names, addresses and what an agent or a person wrote: the same in every language.
 const NAMES = ["Boardlings", "T3 Code", "Maple", "Comet", "Biscuit", "Orbit", "Juniper", "storefront", "corner-shop", "field-guide", "print-room", "Studio", "model-x", "Workshop", "builder", "t3 auth pairing create --scope orchestration:read",
-  "Which color for the button?", "Qual a cor do botão?", "Rebuild the index", "Reading the logs", "nobody has this"];
+  "Which color for the button?", "Qual a cor do botão?", "Rebuild the index", "Reading the logs", "nobody has this", "Ana", "Rui", "needs-ana", "paper", "Budget", "Up to 200", "Ask for a sample", "Paint the wall", "p".repeat(90)];
 // Browsers do not agree on "5m ago" and "5 min. ago".
 const DATES = {
-  en: /^([A-Z][a-z]{2} \d{1,2}, \d{4}, \d{1,2}:\d{2}\s[AP]M|now|yesterday|\d+ ?(m|min|h|hr|d|days?)\.? ago)$/,
-  pt: /^(\d{1,2} de [a-z]{3}\.? de \d{4}, \d{2}:\d{2}|agora|ontem|anteontem|há \d+ ?(min|h|d|dias?)\.?)$/,
+  en: /^([A-Z][a-z]{2} \d{1,2}, \d{4}(, \d{1,2}:\d{2}\s[AP]M)?|now|yesterday|\d+ ?(m|min|h|hr|d|days?)\.? ago)$/,
+  pt: /^(\d{1,2} de [a-z]{3}\.? de \d{4}(, \d{2}:\d{2})?|agora|ontem|anteontem|há \d+ ?(min|h|d|dias?)\.?)$/,
 };
 
 /** Tells whether a text is made only of our sentences in that language, names, numbers and dates. */
@@ -31,7 +31,7 @@ function reader(lang) {
   const made = (text) => {
     if (NAMES.includes(text) || /^#?\d+$/.test(text) || /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(text) || DATES[lang].test(text)) return true;
     for (const sentence of sentences) { const m = sentence.exec(text); if (m && m.slice(1).every(reads)) return true; }
-    for (const between of [" · ", ": ", ", ", " "]) for (let at = text.indexOf(between); at > 0; at = text.indexOf(between, at + 1)) if (reads(text.slice(0, at)) && reads(text.slice(at + between.length))) return true;
+    for (const between of [" · ", ": ", ", ", ...{ en: [", and ", " and "], pt: [" e "] }[lang], " "]) for (let at = text.indexOf(between); at > 0; at = text.indexOf(between, at + 1)) if (reads(text.slice(0, at)) && reads(text.slice(at + between.length))) return true;
     return false;
   };
   return reads;
@@ -65,7 +65,7 @@ test("pt-BR: what a person or an agent wrote is never translated, even in the wo
   await b.ask("PATCH", "/api/cards/demo-6", { column: "waiting", note: "Follow the system setting by default." });
   await p.until("the changes", () => document.querySelector('[data-column="waiting"] .card[data-id="main/demo-6"]'));
   assert.deepEqual([await title("demo-7"), await title("demo-8"), await title("demo-6"), await title("demo-9")], ["Remove the old login screen", "Write the release notes for version 2.4", pt("Export invoices as CSV"), pt("Remove the old login screen")]);
-  const note = async (id) => { await p.click(`.card[data-id="main/${id}"] .card-open`); const written = await p.until("the note", () => document.getElementById("drawer").open && document.getElementById("field-note")?.value); await p.key("Escape"); return written; };
+  const note = async (id) => { await p.rest(); await p.click(`.card[data-id="main/${id}"] .card-open`); await p.has("#drawer h2", say.editCard); const written = await p.until("the note", () => document.getElementById("drawer").open && document.getElementById("field-note")?.value); await p.key("Escape"); return written; };
   assert.deepEqual([await note("demo-7"), await note("demo-6"), await note("demo-2")], ["Waiting for the full test run.", "Follow the system setting by default.", pt("Follow the system setting by default.")]);
 
   await b.ask("POST", "/api/demo", { on: false });
@@ -120,15 +120,107 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
     await p.key("Escape");
 
     await p.click("#new");
+    await p.click(".extra > summary");
+    await check(p, "a new card");
     await p.type("#field-link", "ftp://x");
     await p.click("#drawer .strong");
     await p.has("#problem-title", say.needTitle);
     await p.type("#field-link", "");
     await p.type("#field-title", "Rebuild the index");
+    await p.run(() => document.getElementById("field-project").removeAttribute("maxlength")); // the field stops there, so only the server can refuse
     await p.type("#field-project", "p".repeat(90)); // over the limit of the server
     await p.click("#drawer .strong");
     await p.has("#drawer .notice", say.errTooLong);
     await check(p, "a refusal of the server");
+  });
+
+  test(`${language}: work for an agent, what only the person settles, and the settings`, async (t) => {
+    const b = await board({ demo: false }), p = await browser.page({ language });
+    t.after(async () => { await p.close(); await b.close(); });
+    await b.ask("PATCH", "/api/rules", { owner: "Ana", personTag: "needs-ana", asks: ["context", "deliver", "check", { name: "Budget", example: "Up to 200" }] });
+    for (const card of [
+      { title: "Paint the wall", for: "agent", brief: { context: "Paint the wall", check: "Paint the wall" }, due: "2020-01-02" },
+      { title: "Paint the wall", tags: ["needs-ana", "paper"], assignee: "Ana", nextStep: "Ask for a sample", due: "2099-01-02" },
+      { title: "Paint the wall", waitingFor: "Rui" }, { title: "Paint the wall", column: "waiting" },
+      { title: "Paint the wall", for: "agent", brief: { context: "x", deliver: "x", check: "x", budget: "x" } },
+    ]) await b.ask("POST", "/api/cards", card);
+    await p.go(b.url);
+    await p.has(".card", say.onlyYou);
+    await p.has(".card", say.waitingWho);
+    await check(p, "the board");
+    await p.click('.card:has([data-reason="draft"]) .card-open');
+    await p.click(".extra > summary");
+    await p.click(".fold > summary", say.about);
+    await check(p, "a draft");
+    await p.key("Escape");
+    await p.click("#new");
+    await p.click(".choice", say.forAgent);
+    await p.type("#field-title", "Paint the wall");
+    await check(p, "a new card for an agent");
+    await p.key("Escape");
+    await p.has(".toast", say.textKept);
+    await p.click("#new");
+    await check(p, "the text that was kept");
+    await p.click(".extra > summary");
+    await p.type("#field-tags", "a,b,c,d,e,f,g,h,i,j,k");
+    await p.click("#drawer .strong");
+    await p.has("#drawer .notice", say.errTags);
+    await p.key("Escape");
+    await p.click("#settings");
+    await check(p, "the settings");
+    await p.click("#drawer button", say.askAdd);
+    await p.type(".own li:last-child .own-name", "Budget");
+    await p.click("#drawer .strong");
+    await p.has("#drawer .notice", say.errSameAsk);
+    await p.type(".own li:last-child .own-name", "");
+    await p.type("#field-owner", "");
+    await p.click("#drawer .strong");
+    await p.has("#problem-owner", say.settingsHalf);
+    await check(p, "a rule left in half");
+  });
+
+  test(`${language}: comments, the history, proof and the archive`, async (t) => {
+    const b = await board({ demo: false }), p = await browser.page({ language });
+    t.after(async () => { await p.close(); await b.close(); });
+    await b.ask("PATCH", "/api/rules", { proof: true });
+    const work = b.agent("builder"), { id } = await b.ask("POST", "/api/cards", { title: "Paint the wall", column: "you", due: "2099-01-02", for: "agent", brief: { deliver: "Paint the wall" } });
+    await work("PATCH", "/api/cards/" + id, { due: null, column: "next", tags: ["paper"], note: "Ask for a sample", for: "you", brief: { deliver: "Ask for a sample" }, assignee: "Rui" });
+    await work("POST", `/api/cards/${id}/work`, { step: "Reading the logs" });
+    await p.go(b.url);
+    await p.has(".card", "Paint the wall");
+    await p.click(".card-open");
+    await p.click(".talk > summary", say.comments);
+    await p.click(".fold > summary", say.history);
+    await p.has("ol.said", say.whatCreated);
+    await p.click(".talk .button", say.commentAdd);
+    await check(p, "a card without comments, and its history");
+    await work("POST", `/api/cards/${id}/comments`, { text: "Ask for a sample" });
+    await p.has(".talk", "Ask for a sample");
+    await p.click(".talk .said .button");
+    await check(p, "before deleting a comment");
+    await p.key("Escape");
+    await p.click(".stamp");
+    await p.click("#drawer .strong");
+    await p.has("#problem-proof", say.needProof);
+    await check(p, "what shows that it is done");
+    await p.type("#field-proof", "Ask for a sample");
+    await p.click("#drawer .strong");
+    await p.has(".card .step", say.proofIs.replace("{proof}", "Ask for a sample"));
+    await p.has(".card .talked", "1");
+    await check(p, "a card with proof and a comment");
+    await p.click(".stored-open");
+    await p.has("#drawer", say.archiveEmpty);
+    await p.click("#drawer .button", say.archiveAll);
+    await check(p, "before archiving everything");
+    await p.click("#drawer .actions .button", say.archiveAll);
+    await p.click(".stored summary");
+    await p.has(".stored .talk", "Ask for a sample"); // the comments arrive above the history, and move what is about to be clicked
+    await p.click(".stored .fold > summary", say.history);
+    await p.has("ol.said", say.whatArchived);
+    await check(p, "the archive");
+    await p.click(".stored .button", say.bringBack);
+    await p.has(".toast", say.broughtBack);
+    await check(p, "a card that came back");
   });
 
   test(`${language}: T3 Code, from the first look to the last`, async (t) => {

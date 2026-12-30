@@ -113,6 +113,12 @@ impl Spaces {
             *seen = now;
             self.changes.send_modify(|n| *n += 1);
         }
+        drop(seen);
+        let open: Vec<_> = lock(&self.open).values().cloned().collect();
+        for s in open {
+            // One that broke is told of by whoever asks for it.
+            let _ = s.store.follow_rules();
+        }
         if let Some(d) = &self.dir {
             clean(d, &self.access)?;
         }
@@ -168,7 +174,11 @@ pub fn clean(dir: &Path, access: &Access) -> Res<bool> {
     Ok(all)
 }
 /// `Café & Co` becomes `cafe-co`.
-fn slug(name: &str) -> String {
+pub fn slug(name: &str) -> String {
+    slug_or(name, "space")
+}
+/// `none`: what to say when the name has no letter that fits.
+pub fn slug_or(name: &str, none: &str) -> String {
     let mut s = String::new();
     for c in name.to_lowercase().chars() {
         let c = match c {
@@ -189,7 +199,7 @@ fn slug(name: &str) -> String {
     }
     s.truncate(24);
     let s = s.trim_end_matches('-');
-    if s.is_empty() { "space" } else { s }.into()
+    if s.is_empty() { none } else { s }.into()
 }
 /// Where the events of a new space start: the clock, in milliseconds. So a number from one space is never taken for one of another, and
 /// whoever sends it reads the board again.

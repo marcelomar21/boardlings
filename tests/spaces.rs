@@ -51,6 +51,7 @@ async fn another_space_answers_like_one_that_does_not_exist() {
     let there = &t.there;
     let card = format!("/api/cards/{there}");
     let work = format!("{card}/work");
+    let (comments, one, history, archive) = (format!("{card}/comments"), format!("{card}/comments/1"), format!("{card}/history"), format!("{card}/archive"));
     let routes = [
         ("GET", "/api/board"),
         ("GET", "/api/live"),
@@ -66,6 +67,28 @@ async fn another_space_answers_like_one_that_does_not_exist() {
         ("POST", "/api/t3/find"),
         ("POST", "/api/t3/connect"),
         ("POST", "/api/t3/disconnect"),
+        ("GET", "/api/queue"),
+        ("POST", "/api/queue/take"),
+        ("GET", comments.as_str()),
+        ("POST", comments.as_str()),
+        ("DELETE", one.as_str()),
+        ("GET", history.as_str()),
+        ("POST", archive.as_str()),
+        ("DELETE", archive.as_str()),
+        ("GET", "/api/archive"),
+        ("POST", "/api/archive"),
+        ("GET", "/api/rules"),
+        ("PATCH", "/api/rules"),
+        ("GET", "/api/areas"),
+        ("POST", "/api/areas"),
+        ("PUT", "/api/areas"),
+        ("PATCH", "/api/areas/print"),
+        ("GET", "/api/agents"),
+        ("POST", "/api/agents"),
+        ("PATCH", "/api/agents/me"),
+        ("PATCH", "/api/agents/ana"),
+        ("DELETE", "/api/agents/ana"),
+        ("POST", "/api/t3/area"),
         ("GET", "/api/nothing"),
         ("POST", "/mcp"),
     ];
@@ -83,9 +106,9 @@ async fn another_space_answers_like_one_that_does_not_exist() {
     // Without naming a space, the card of another one is as unknown as one that never was.
     let never = util::new_id();
     for (key, id) in [(&t.main, &t.there), (&t.studio, &t.here)] {
-        for (method, end) in [("PATCH", ""), ("DELETE", ""), ("POST", "/work"), ("DELETE", "/work")] {
+        for (method, end) in [("PATCH", ""), ("DELETE", ""), ("POST", "/work"), ("DELETE", "/work"), ("GET", "/comments"), ("POST", "/comments"), ("GET", "/history")] {
             let ask = async |id: &str| {
-                let r = t.b.with_key(key, method, &format!("/api/cards/{id}{end}"), json!({ "title": "x", "step": "x" })).await;
+                let r = t.b.with_key(key, method, &format!("/api/cards/{id}{end}"), json!({ "title": "x", "step": "x", "text": "x" })).await;
                 (r.status, r.body)
             };
             let r = ask(id).await;
@@ -115,7 +138,7 @@ async fn boards_and_mcp_show_one_space() {
     let all = mcp(&t.main, tool("board_read", json!({ "search": "" }))).await;
     assert!(all.contains("Water the plants") && !all.contains(SECRET) && !all.contains("printer"), "{all}");
     let never = util::new_id();
-    for (name, more) in [("card_update", json!({ "title": "x" })), ("card_done", json!({})), ("work_start", json!({ "step": "x" })), ("work_stop", json!({}))] {
+    for (name, more) in [("card_update", json!({ "title": "x" })), ("card_done", json!({})), ("work_start", json!({ "step": "x" })), ("work_stop", json!({})), ("card_read", json!({})), ("comment_add", json!({ "text": "x" }))] {
         let ask = async |id: &str| {
             let mut a = more.clone();
             a["id"] = json!(id);
@@ -133,6 +156,51 @@ async fn boards_and_mcp_show_one_space() {
     let again = t.b.app.access.new_key("printer", true, "main").unwrap();
     assert_eq!(titles(&t.b.with_key(&again, "GET", "/api/board", json!({})).await.json()), ["Water the plants"]);
     assert_eq!(t.b.with_key(&t.studio, "GET", "/api/board", json!({})).await.status, 401);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rules_the_queue_and_the_fields_of_a_card_stay_in_one_space() {
+    let t = two(Setup::default()).await;
+    let r = t.b.send("PATCH", "/api/rules?space=studio", json!({ "owner": SECRET, "personTag": SECRET, "asks": [{ "name": SECRET, "example": SECRET }] })).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let ask = r.json()["asks"][0]["id"].as_str().unwrap().to_string();
+    let full = json!({ "title": SECRET, "for": "agent", "brief": { ask: SECRET }, "tags": [SECRET], "assignee": "Rui", "nextStep": SECRET, "due": "2027-02-03" });
+    let ready = t.b.send("POST", "/api/cards?space=studio", full).await.json();
+    assert_eq!(ready["column"], "next", "{ready}");
+    t.b.send("POST", "/api/cards?space=studio", json!({ "title": SECRET, "for": "agent", "waitingFor": SECRET })).await;
+    t.b.send("POST", "/api/cards?space=studio", json!({ "title": SECRET, "for": "agent" })).await;
+
+    let clean = |what: &str, body: &str| assert!(!body.to_lowercase().contains(&SECRET.to_lowercase()) && !body.contains("studio"), "{what}: {body}");
+    // One of them went to the archive, with a comment.
+    let old = t.b.send("POST", "/api/cards?space=studio", json!({ "title": SECRET, "column": "done" })).await.json()["id"].as_str().unwrap().to_string();
+    for (end, body) in [("comments", json!({ "text": SECRET })), ("archive", json!({}))] {
+        assert!(t.b.send("POST", &format!("/api/cards/{old}/{end}?space=studio"), body).await.status < 300);
+    }
+    clean("archive_read", &t.b.with_key(&t.main, "POST", "/mcp", tool("archive_read", json!({ "search": SECRET }))).await.body);
+    for path in ["/api/board", "/api/queue", "/api/rules", "/api/archive"] {
+        clean(path, &t.b.with_key(&t.main, "GET", path, json!({})).await.body);
+        clean(path, &t.b.get(path).await.body);
+    }
+    clean("tools", &t.b.with_key(&t.main, "POST", "/mcp", json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await.body);
+    clean("queue_read", &t.b.with_key(&t.main, "POST", "/mcp", tool("queue_read", json!({}))).await.body);
+    // The card at the head of the other queue is as unknown as one that never was, and an empty queue says nothing about it.
+    let never = util::new_id();
+    let take = async |id: &str| t.b.with_key(&t.main, "POST", "/api/queue/take", json!({ "id": id })).await;
+    let r = take(ready["id"].as_str().unwrap()).await;
+    assert_eq!((r.status, &r.body), (404, &take(&never).await.body));
+    let call = async |id: &str| t.b.with_key(&t.main, "POST", "/mcp", tool("queue_take", json!({ "id": id }))).await.body;
+    assert_eq!(call(ready["id"].as_str().unwrap()).await, call(&never).await);
+    assert_eq!(t.b.with_key(&t.main, "POST", "/api/queue/take", json!({})).await.json(), json!({ "card": null }));
+    // A question of the other space is as unknown as any other.
+    let wrong = async |id: &str| t.b.with_key(&t.main, "POST", "/api/cards", json!({ "title": "x", "brief": { id: "x" } })).await;
+    assert_eq!(wrong("ultramarine").await.status, 422);
+    assert_eq!(wrong("ultramarine").await.body.replace("ultramarine", "?"), wrong("whatever").await.body.replace("whatever", "?"));
+    assert_eq!(t.b.get(&format!("/api/archive?search={SECRET}")).await.json()["total"], 0);
+    assert_eq!(t.b.with_key(&t.studio, "GET", "/api/archive", json!({})).await.json()["total"], 1);
+    // Its own key gets all of it, and the person sees each rule with its space.
+    assert!(t.b.with_key(&t.studio, "GET", "/api/queue", json!({})).await.body.contains(SECRET));
+    let all = t.b.get("/api/board?space=all").await.json();
+    assert_eq!((all["rules"]["main"]["owner"].as_str(), all["rules"]["studio"]["owner"].as_str()), (None, Some(SECRET)));
 }
 
 #[tokio::test(flavor = "multi_thread")]

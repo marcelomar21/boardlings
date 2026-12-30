@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { languages } from "../web/strings.js";
+import { KINDS } from "../web/characters.js";
 import { markup, strings } from "./words.mjs";
 
 const web = new URL("../web/", import.meta.url), files = Object.fromEntries(readdirSync(web).map((f) => [f, readFileSync(new URL(f, web), "utf8")]));
@@ -14,7 +15,7 @@ const heads = ["t3NotFound", "t3Found", "t3Connecting", "t3Connected", "t3Lost",
 // ---- What is allowed. Something stopped here by mistake goes in the narrowest of these. ----
 const FREE = new Set(["Boardlings", " · Boardlings", "http://localhost:3773", "t3 auth pairing create --scope orchestration:read"]); // a name, an address and a command: a person reads them, the same in every language
 const INSIDE = new Set(["Request failed", "Content-Type", "Head", "Text", "danger push"]); // nobody reads them: a word for the console, a header, the ends of keys and a class
-const NAMES = new Set(["boxSizing", "clipPath", "linearGradient", "userSpaceOnUse", "viewBox", "preserveAspectRatio", "gradientUnits", "gradientTransform", "textLength"]); // they look like keys, but belong to the browser
+const NAMES = new Set(["boxSizing", "clipPath", "linearGradient", "userSpaceOnUse", "viewBox", "preserveAspectRatio", "gradientUnits", "gradientTransform", "textLength", "nextStep", "personTag"]); // they look like keys, but belong to the browser or are fields of the API
 const CODE = /\b(class|rel|"aria-describedby"): ([^,]*[?:] )?$|\b(className|cssText|transform|style\.\w+) = ([^,;(]|\([^()]*\)|\((?![^()]*\)))*$|(matchMedia|querySelector|querySelectorAll|closest|matches|startsWith|Error|super|console\.\w+)\([^()]*$|\.(key|code) [!=]== $|headers: [^}]*$/; // the code before it says that it is not for the screen
 const COMPARED = /^(, "[^"]*")*\]\.includes\(/; // the code after it: a list to compare with
 
@@ -47,7 +48,7 @@ test("English and Portuguese have the same sentences, with the same blanks and t
   }
 });
 test("a sentence is the same in both languages only when it is on this list", () => {
-  const alike = ["demo", "link", "fieldLink", "pull", "t3Title"];
+  const alike = ["changeTo", "demo", "figureCone", "link", "fieldLink", "pull", "t3Title"];
   assert.deepEqual(Object.keys(en).filter((key) => JSON.stringify(en[key]) === JSON.stringify(pt[key])).sort(), alike.sort());
 });
 test("every sentence asked for exists, and none is left over", () => {
@@ -100,7 +101,7 @@ test("whatever the server says by itself has a sentence on the page", () => {
   assert.deepEqual([...said.matchAll(/^ {4}([A-Z]\w+)/gm)].map((m) => m[1]), ["Finished", "Silent"], "say it in web/said.js");
   // Refusals: a sentence of its own, or one of these, where the status says enough or the page never causes it.
   const own = [...files["said.js"].matchAll(/"(\d{3} \w+)": "/g)].map((m) => m[1]);
-  const status = ["400 bad_json", "400 not_json", "422 bad_field", "422 bad_column", "422 unknown_field", "422 no_step", "422 bad_name", "422 bad_arguments", "404 not_found", "409 name_taken", "409 main_space", "409 read_only", "409 stale", "409 done", "409 taken", "413 too_large", "429 too_many_tabs", "429 too_many_tries", "503 busy", "503 storage"];
+  const status = ["400 bad_json", "400 not_json", "422 bad_field", "422 bad_column", "422 unknown_field", "422 no_step", "422 bad_name", "422 bad_arguments", "422 bad_for", "422 bad_due", "422 bad_tag", "422 bad_wait", "422 too_many_asks", "422 no_ask_name", "404 not_found", "409 name_taken", "409 main_space", "409 read_only", "409 stale", "409 done", "409 taken", "409 on_a_card", "409 not_ready", "409 only_you", "409 draft", "409 for_stays", "409 for_person", "409 not_done", "409 example_card", "422 bad_proof", "422 bad_color", "422 bad_figure", "422 one_link", "422 nothing", "413 too_large", "429 too_many_tabs", "429 too_many_tries", "503 busy", "503 storage"];
   const sent = new Set(readdirSync(new URL("../src/", import.meta.url)).flatMap((f) => [...rust(f).matchAll(/\b(?:Fail|fail)\((\d{3}), "(\w+)"/g)].map((m) => m[1] + " " + m[2])).filter((x) => !/^40[13] /.test(x)));
   assert.deepEqual([...sent].filter((x) => !own.includes(x) && !status.includes(x)), [], "say it in web/said.js");
   assert.deepEqual([...own, ...status].filter((x) => !sent.has(x)), [], "the server does not send it any more");
@@ -112,4 +113,13 @@ test("no inline script or style, no markup made from text, nothing from other si
     const outside = (text.match(/https?:\/\/[^\s"'`)]+/g) || []).filter((u) => !u.startsWith("http://www.w3.org/") && u !== "https://." && !["https://,", "http://localhost", "http://localhost:3773"].includes(u));
     assert.deepEqual(outside, [], name);
   }
+});
+test("the colors of the areas and the pieces of the agents are the same in the server and on the page", () => {
+  const list = (file, name) => [...new RegExp(`const ${name}: \\[&str; \\d+\\] = \\[([^\\]]*)\\]`).exec(rust(file))[1].matchAll(/"(\w+)"/g)].map((x) => x[1]);
+  const keys = (file, name) => [...new RegExp(`const ${name} = \\{([^}]*)\\}`).exec(files[file])[1].matchAll(/(\w+):/g)].map((x) => x[1]);
+  const colors = list("areas.rs", "COLORS"), pieces = list("crew.rs", "FIGURES");
+  assert.deepEqual(keys("areas.js", "COLORS"), colors);
+  assert.deepEqual([...files["style.css"].matchAll(/^\[data-color="(\w+)"\] \{ --area:/gm)].map((x) => x[1]), colors);
+  assert.deepEqual(keys("crew.js", "FIGURES"), pieces);
+  assert.deepEqual([...KINDS], pieces);
 });
