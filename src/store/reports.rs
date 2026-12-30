@@ -91,11 +91,13 @@ impl Through {
 
 impl Store {
     /// Counts one more report of this hour. `false`: the door is over its limit. That is about the door alone, and the only thing
-    /// its sender hears; a board that is full is told to the person.
+    /// its sender hears; a board that is full is told to the person. The count is of this door, not of its name: one that the person
+    /// revoked and made again starts from zero, and whoever only has the password of a door can do neither.
     pub fn knocked(&self, door: &Door, now: i64, look: bool) -> Res<bool> {
         self.change(|t, evs| {
             let door = at_the_door(t, door, look)?;
-            let taken: i64 = t.query_row("INSERT INTO door_hours VALUES(?1,?2,1) ON CONFLICT(door) DO UPDATE SET taken=iif(hour=?2,taken+1,1), hour=?2 RETURNING taken", params![door.name, now / 3600], |r| r.get(0))?;
+            t.execute("DELETE FROM door_hours WHERE hour<>?1", [now / 3600])?;
+            let taken: i64 = t.query_row("INSERT INTO door_hours VALUES(?1,?2,1) ON CONFLICT(door) DO UPDATE SET taken=taken+1 RETURNING taken", params![door.id(), now / 3600], |r| r.get(0))?;
             if taken > door.per_hour {
                 leave_out(t, evs, &door, Why::Limit, 1)?;
             }

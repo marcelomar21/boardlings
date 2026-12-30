@@ -871,6 +871,17 @@ async fn the_example_saves_nothing() {
     assert_eq!((b["demo"].as_bool(), b["cards"].as_array().unwrap().len()), (Some(true), 10));
     let write = [("X-Boardlings", "1")];
     assert_eq!(raw(r.1, "POST", "/api/t3/connect", &write, None).await.json()["error"], "example_only");
+    // A door works here too, until the program ends.
+    let page = [("X-Boardlings", "1"), ("Content-Type", "application/json")];
+    let made = raw(r.1, "POST", "/api/doors", &page, Some("{\"name\":\"shop\",\"perHour\":2}")).await.json();
+    let door = format!("Bearer {}", made["password"].as_str().unwrap());
+    let knock = async || raw(r.1, "POST", "/door/errors", &[("Authorization", &door), ("Content-Type", "application/json")], Some("{\"fingerprint\":\"a\",\"title\":\"It broke\"}")).await.status;
+    assert_eq!((knock().await, knock().await, knock().await), (202, 202, 429));
+    let b = raw(r.1, "GET", "/api/board", &[], None).await.json();
+    let card = b["cards"].as_array().unwrap().iter().find(|c| c["title"] == "It broke").unwrap();
+    assert_eq!((&card["door"]["times"], &b["leftOut"][0]["count"]), (&json!(2), &json!(1)));
+    assert_eq!(raw(r.1, "DELETE", "/api/doors/shop", &page, Some("{}")).await.status, 200);
+    assert_eq!(knock().await, 401);
     assert!(!d.exists());
 }
 
@@ -1066,4 +1077,6 @@ async fn doors_survive(version: &str) {
         let c = errors(&board(&r, space).await);
         assert_eq!((c.len(), &c[0]["door"]["name"], &c[0]["door"]["times"], c[0]["note"].as_str().unwrap_or("")), (1, &json!(door), &json!(2), note), "{space}");
     }
+    // CI looks for this line: a test that was skipped passes too.
+    eprintln!("went to {version} and came back");
 }

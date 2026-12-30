@@ -97,6 +97,10 @@ impl Door {
         let when: String = r.get(4)?;
         Ok(Self { name: r.get(0)?, space: r.get(1)?, created: r.get(2)?, per_hour: r.get(3)?, when_done: WhenDone::parse(&when).unwrap_or(WhenDone::Reopen), hash: r.get(5)? })
     }
+    /// Tells it from another door with its name, before or after it. It opens nothing.
+    pub fn id(&self) -> &str {
+        &self.hash
+    }
     /// The door as it is now. `None`: it was revoked, or its space is gone. `t` is of `board.db`.
     pub fn still(&self, t: &Connection) -> Res<Option<Self>> {
         by_hash(t, &self.hash)
@@ -361,10 +365,11 @@ pub fn tell_lost(a: &App) -> Res<()> {
 }
 /// Opens the space of a door, which stays open until `f` is done. A door that was revoked while its report was on the way
 /// leaves nothing. `f` gets the door as it is now, and whether it still has to look for it by itself: the main space is in the
-/// file where the doors are, and two transactions there would wait for each other.
+/// file where the doors are, and two transactions there would wait for each other. In memory there is no such file: the doors and
+/// the cards are apart, as in any other space.
 fn enter<T>(a: &App, door: &Door, f: impl FnOnce(&Store, &Door, bool) -> Res<T>) -> Res<T> {
     let space = a.spaces.get(&door.space).map_err(|e| if e.0 == 404 { no_password() } else { e })?;
-    if door.space == MAIN {
+    if door.space == MAIN && !a.spaces.in_memory() {
         return f(&space.store, door, true);
     }
     a.access.while_open(door, |d| f(&space.store, d, false))?.ok_or_else(no_password)

@@ -112,7 +112,7 @@ What the sender could learn from an answer is closed one by one. Every report th
 
 The text is cleaned before the transaction, so what was taken out never reaches the file, its events or the search. The digest of the fingerprint is in a table of its own, `door_cards`, beside the cards. Versions up to 0.4.0 do not know these tables and leave them alone: there the doors do not open, and their cards look like any other. Version 0.4.0 writes `more` again without the door it does not know, so a trigger in the file puts the door back: without it, nothing would say here that the text came from outside. The doors themselves are in `board.db`, apart from the keys, so that no earlier version takes the password of one for a key.
 
-A report takes one of the places of the doors only once its body is here, and each door has turns of its own before that, so one that sends slowly holds up nobody else. The door is looked for again in the same transaction that writes: a door revoked meanwhile leaves nothing. For the main space that is the transaction of the card, in the same file. For another space, `board.db` stays locked until the card is written.
+A report takes one of the places of the doors only once its body is here, and each door has turns of its own before that, so one that sends slowly holds up nobody else. The door is looked for again in the same transaction that writes: a door revoked meanwhile leaves nothing. For the main space that is the transaction of the card, in the same file. For another space, and for a board in memory, `board.db` stays locked until the card is written. The count of the hour goes by the digest of the password and not by the name of the door, so it ends with the door.
 
 A trigger takes the events of a card away with it, because they repeat its text. A page that was away finds the hole and loads the board again. What an agent finished is told to the others by the name of the door, and not by the title, which nobody checked.
 
@@ -128,7 +128,7 @@ A report that adds to a card does not change its version, as with a comment, so 
 
 `BOARDLINGS_DATA` changes it. On macOS and Linux the folder is created for its owner only. It holds `board.db`, a `space-<id>.db` for each other space, `t3-token.json` (mode 0600) while T3 Code is connected, and two small files that say a board is running. A second `boardlings` on the same folder opens the first one instead, or stops with an error when it asks for something the first one does not do, such as `--require-key`.
 
-`boardlings demo` keeps everything in memory and cannot connect to anything.
+`boardlings demo` keeps everything in memory and cannot connect to anything. A door made there works until the program ends.
 
 ## Working on it
 

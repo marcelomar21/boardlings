@@ -50,7 +50,7 @@ The answer is `{ "ok": true }`, whatever happened to the report. So whoever has 
 
 ## The limit
 
-A door takes 60 reports an hour, or as many as you choose, from 1 to 1,000. The hour is that of the clock. Past the limit the answer is 429, with `Retry-After`, and the board shows how many were left out and since when. Every report that arrives counts, also one that is refused for what it says.
+A door takes 60 reports an hour, or as many as you choose, from 1 to 1,000. The hour is that of the clock. Past the limit the answer is 429, with `Retry-After`, and the board shows how many were left out and since when. Every report that arrives counts, also one that is refused for what it says. A door that you revoke and make again starts from zero, even with the same name. Changing a door does not.
 
 The same notice tells of what else kept a report out:
 
@@ -69,9 +69,11 @@ It knows:
 - private keys, passwords in an address, the signature of an address (`sig=`, `X-Amz-Signature=`), and the `Authorization`, `Cookie` and `X-…-Key` headers
 - the tokens that say what they are: GitHub, GitLab, OpenAI, Anthropic, Groq, xAI, Perplexity, Hugging Face, AWS, Azure, Google, Slack, Discord, Telegram, Teams, Stripe, Square, Mercado Pago, Asaas, Shopify, SendGrid, Mailgun, Twilio, Supabase, Notion, Linear, Figma, Atlassian, Sentry, Grafana, New Relic, Vault, Doppler, Databricks, PlanetScale, Docker, npm, PyPI, RubyGems, Pulumi, Postman, age and those of Boardlings
 - what comes after words like `password`, `token`, `access key` and `session id`, in the ways that programs print it: `password = x`, `"password": "x"`, `[password] => x`, `<password>x</password>`, `('password', 'x')`
+- the same after `pass`, `passe` and `pw`, when they are the whole name or the end of it: `DB_PASS=x`, `smtp.pass: x`, `smtpPass: 'x'`, `--db-pass x`. So `passed: 12` and `bypass: true` stay
+- the password given to `curl -u` and to `sshpass -p`
 - e-mails, phones, credit cards, and the Brazilian CPF and CNPJ
 
-Also when they are written as `%40`, `\u0040`, `&#64;` or `&commat;`, or in Base64. A key that has no form of its own is only known by the name before it: the secret key of AWS, the account key of Azure, the auth token of Twilio, and the older tokens of Notion, Vault, Linear and Atlassian.
+Also when they are written as `%40`, `\u0040`, `&#64;`, `&#64` or `&commat;`, or in Base64. A key that has no form of its own is only known by the name before it: the secret key of AWS, the account key of Azure, the auth token of Twilio, and the older tokens of Notion, Vault, Linear and Atlassian.
 
 When something private is there and cannot be cut out, such as half of a private key, or when the text is written in another way more than four times over, the whole report is refused with 422 `private` and nothing is kept. So is a private piece in `fingerprint` or `link`, where a mark would break them.
 
@@ -91,11 +93,14 @@ When something private is there and cannot be cut out, such as half of a private
 | `secret: projects/shop/db not found` | `secret: [removed: password] not found` |
 | `max tokens: 4096 is above the limit` | `max tokens: [removed: password] is above the limit` |
 | `lexer: token = IDENT at 3:14` | `lexer: token = [removed: password] at 3:14` |
+| `--- PASS: TestPay (0.00s)` | `--- PASS: [removed: password] (0.00s)` |
+| `first pass: 3 files changed` | `first pass: [removed: password] files changed` |
+| `pw:api navigating to /pay` | `pw:[removed: password] navigating to /pay` |
 | `token: unexpected end` | `token: [removed: password] end` |
 | `Authorization: failed for the route /pay` | `Authorization: [removed: authorization]` |
 | `https://example.com:8080/npm/@scope/pkg` | `https://[removed: password]@scope/pkg` |
 
-**It knows forms, not meanings.** It does not take out the name of a person, a street, a password in the middle of a sentence, the rest of a password that has spaces and no quotes, one given to a command as `-pSecret`, a security code or a PIN, an e-mail written with spaces or in hexadecimal, a phone with fewer digits than it should have, a token of a service it does not know, a number glued to another one by a dot, or a document of another country. Do not send what you would not want on the board.
+**It knows forms, not meanings.** It does not take out the name of a person, a street, a password in the middle of a sentence, the rest of a password that has spaces and no quotes, one given to a command as `-pSecret`, one in the middle of a longer name such as `DB_PASS_OLD=x`, one after `chave:` alone (in Portuguese that is also the key of a table, so only names such as `chave de acesso` and `chave_api` count), a security code or a PIN, an e-mail written with spaces, in hexadecimal, in Base64 twice over or in Base64 broken in lines, a phone with fewer digits than it should have, a token of a service it does not know, a number glued to another one by a dot, or a document of another country. Do not send what you would not want on the board.
 
 When a card that came through a door is deleted, its text also leaves the events and the file of the board.
 

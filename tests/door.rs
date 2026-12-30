@@ -228,14 +228,17 @@ async fn an_error_that_comes_back_reopens_its_card_or_makes_another() {
     assert_eq!(cards(&b.state().await).len(), 2);
 }
 
+/// Not to cross into the next hour in the middle of a test.
+async fn within_the_hour() {
+    while util::now_s() % 3600 > 3590 {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
 #[tokio::test(flavor = "multi_thread")]
 async fn past_the_limit_nothing_enters_and_the_person_is_told() {
     let (b, password) = with(Terms { per_hour: Some(2), when_done: None }).await;
     let mut live = Live::open(b.port, &since(&b).await, "").await;
-    // Not to cross into the next hour in the middle of the test.
-    while util::now_s() % 3600 > 3590 {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-    }
+    within_the_hour().await;
     sent(&b, &password, error(json!({}))).await;
     sent(&b, &password, error(json!({}))).await;
     // The known error and the new one get the same: the limit does not tell which cards there are.
@@ -265,6 +268,38 @@ async fn past_the_limit_nothing_enters_and_the_person_is_told() {
     assert_eq!(b.state().await["leftOut"], json!([]));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_door_made_again_starts_its_hour_and_only_the_person_makes_it() {
+    let b = board(Setup::default()).await;
+    boardlings::spaces::create(&b.dir.0, &b.app.access, "Studio").unwrap();
+    within_the_hour().await;
+    for space in ["main", "studio"] {
+        let (doors, shop) = (format!("/api/doors?space={space}"), format!("/api/doors/shop?space={space}"));
+        let make = async || b.send("POST", &doors, json!({ "name": "shop", "perHour": 2 })).await.json()["password"].as_str().unwrap().to_string();
+        let old = make().await;
+        let full = async |password: &str| knock(&b, password, error(json!({}))).await.status == 429;
+        sent(&b, &old, error(json!({}))).await;
+        sent(&b, &old, error(json!({}))).await;
+        assert!(full(&old).await, "{space}");
+        // Whoever has only the password of the door neither revokes it nor makes another, and stays over the limit.
+        for (method, path) in [("DELETE", &shop), ("POST", &doors), ("PATCH", &shop), ("DELETE", &format!("/api/doors/shop/left-out?space={space}"))] {
+            assert_eq!(b.with_key(&old, method, path, json!({ "name": "shop" })).await.status, 401, "{method} {path}");
+        }
+        // Nor does changing the door, or taking the notice away, start the hour again.
+        assert_eq!(b.send("PATCH", &shop, json!({ "perHour": 1 })).await.status, 200);
+        assert_eq!(b.send("PATCH", &shop, json!({ "perHour": 2 })).await.status, 200);
+        assert_eq!(b.send("DELETE", &format!("/api/doors/shop/left-out?space={space}"), json!({})).await.status, 200);
+        assert!(full(&old).await, "{space}");
+        assert_eq!(b.send("DELETE", &shop, json!({})).await.status, 200);
+        let new = make().await;
+        assert_eq!(knock(&b, &old, error(json!({}))).await.status, 401);
+        sent(&b, &new, error(json!({}))).await;
+        sent(&b, &new, error(json!({}))).await;
+        assert!(full(&new).await, "the new one has the same limit, in {space}");
+        assert_eq!(b.send("DELETE", &shop, json!({})).await.status, 200);
+    }
+}
+
 /// Made up, and in pieces: whole, a scan of this repository would take them for real ones.
 fn secrets() -> Vec<String> {
     let x = |n: usize| "aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zC".repeat(4)[..n].to_string();
@@ -289,8 +324,8 @@ async fn nothing_private_is_kept_anywhere() {
     let mut live = Live::open(b.port, &from, "").await;
     let s = secrets();
     let detail = format!(
-        "remote: {}\nkey {}\nopenai {}\nslack {}\npostgres://app:{}@db.example.com/shop\nfor {}\ncpf {} cnpj {}\ncard {}\ncall {}\nrequest to https://api.telegram.org/bot{}/sendMessage failed\nAuthorization: Bearer {}\nend",
-        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], s[0]
+        "remote: {}\nkey {}\nopenai {}\nslack {}\npostgres://app:{}@db.example.com/shop\nfor {}\ncpf {} cnpj {}\ncard {}\ncall {}\nrequest to https://api.telegram.org/bot{}/sendMessage failed\nAuthorization: Bearer {}\nDB_PASS={}\nauth: {{ user: 'shop', pass: '{}' }}\nend",
+        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], s[0], s[4], s[4]
     );
     for (n, secret) in s.iter().enumerate() {
         // Where a password shows what it is by its place, it goes in its place.
@@ -305,7 +340,9 @@ async fn nothing_private_is_kept_anywhere() {
         assert!(!board.contains(secret) && !disk.contains(secret) && !events.contains(secret), "{secret}");
     }
     let note = cards(&b.state().await).iter().find(|c| c["note"].as_str().is_some_and(|n| n.ends_with("end"))).unwrap().clone();
-    assert!(note["door"]["removed"].as_i64().unwrap() >= 11, "{note}");
+    assert!(note["door"]["removed"].as_i64().unwrap() >= 13, "{note}");
+    let read = mcp(&b, &b.app.access.new_key("builder", false, "main").unwrap(), "card_read", json!({ "id": note["id"] })).await.to_string();
+    assert!(read.contains("DB_PASS=[removed: password]") && !s.iter().any(|x| read.contains(x)), "{read}");
     assert!(note["note"].as_str().unwrap().contains("[removed: email]"), "{note}");
     // What cannot be cleaned is refused, says which field, and never says what was in it.
     let before = b.state().await["seq"].clone();
