@@ -103,6 +103,12 @@ run "$url" latest /bin/zsh --no-start
 grep -v '<<< boardlings' "$home/.zshrc" >"$work/edited"; printf 'mine\n' >>"$work/edited"; cp "$work/edited" "$home/.zshrc"
 run "$url" latest /bin/zsh --uninstall
 expect 'an edited block is left alone' cmp -s "$home/.zshrc" "$work/edited"
+new_home 12
+run "$url" latest /bin/zsh --no-start
+awk '/<<< boardlings/ { print "alias mine=1" } { print }' "$home/.zshrc" >"$work/edited"; cp "$work/edited" "$home/.zshrc"
+run "$url" latest /bin/zsh --uninstall
+expect 'a line somebody wrote inside the block stays' cmp -s "$home/.zshrc" "$work/edited"
+expect '  and says so' says 'were edited, so they were left there'
 
 # Writing the file back can fail halfway. A cat and a cp that stop after a few bytes stand in for a full disk.
 mkdir "$work/broken"

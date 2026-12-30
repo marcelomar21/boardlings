@@ -366,15 +366,20 @@ async fn a_silent_connection_gives_its_place_back() {
         s
     };
     let whole = format!("GET /health HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", b.port);
+    let mut live = Live::open(b.port, "/api/live?since=0", "").await;
     let (mut silent, mut half, mut asked) = (open("").await, open("GET /health HTTP/1.1\r\nHost:").await, open(&whole).await);
-    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
     let mut buf = [0; 4096];
-    for s in [&mut silent, &mut half] {
+    // Whoever has asked something keeps the connection for the next question, for as long as anybody else.
+    assert!(asked.read(&mut buf).await.unwrap() > 0);
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    asked.write_all(whole.as_bytes()).await.unwrap();
+    assert!(asked.read(&mut buf).await.unwrap() > 0);
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    for s in [&mut silent, &mut half, &mut asked] {
         let end = tokio::time::timeout(std::time::Duration::from_secs(1), s.read(&mut buf)).await.expect("still open");
         assert!(matches!(end, Ok(0) | Err(_)), "{end:?}");
     }
-    // Whoever has asked something keeps the connection for the next question.
-    assert!(asked.read(&mut buf).await.unwrap() > 0);
-    asked.write_all(whole.as_bytes()).await.unwrap();
-    assert!(asked.read(&mut buf).await.unwrap() > 0);
+    // A live line says nothing for longer than that, and stays.
+    b.send("POST", "/api/cards", json!({ "title": "Still here" })).await;
+    live.until("Still here").await;
 }

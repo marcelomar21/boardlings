@@ -4,10 +4,9 @@
 
 **A living board for your coding agents.** Every conversation running in [T3 Code](https://github.com/pingdotgg/t3code) becomes a card, with a small character working on it. You see at a glance who is working, who is waiting and who needs you.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/media/board-dark.png">
-  <img src="docs/media/board-light.png" alt="The board, with invented agents: one waits for an answer, two work, one waits for a test run">
-</picture>
+[![The board in motion, with invented agents: characters carry their cards from column to column, and one waits for an answer](docs/media/demo.webp)](docs/media/demo.mp4)
+
+[Watch the whole video](docs/media/demo.mp4) (20 seconds, no sound; the board is in Portuguese here, and speaks English too).
 
 It runs on your computer. No account, no cloud, no telemetry.
 
@@ -34,7 +33,7 @@ It downloads one program, checks its SHA-256, installs it in your user folder an
 ## Connect T3 Code
 
 1. Open T3 Code.
-2. On the board, choose **Connect T3 Code**.
+2. On the board, choose **Connect T3 Code**, and again in the panel that opens.
 3. T3 Code opens its approval page. Choose **Read only**.
 
 Your conversations replace the example in a few seconds. If T3 Code asks for a code, create one in T3 Code under **Settings, Sharing & access**.
@@ -101,6 +100,22 @@ boardlings uninstall --purge  # deletes your cards too
 ```
 
 Both delete the program and the lines the installer added to your shell file. On Windows, `%LOCALAPPDATA%\Boardlings\bin` stays in your PATH: remove it in the environment variables of your account.
+
+## Get help
+
+Start with `boardlings status`, in another terminal. With the board open and T3 Code not connected yet, it starts with:
+
+```text
+Board: running at http://127.0.0.1:4747
+T3 Code: not connected
+```
+
+- **`Board: not running`**: type `boardlings` and leave that terminal open.
+- **"T3 Code was not found"**, on the board: open T3 Code on this same computer and choose **Look again**. If it uses another address, type it there.
+- **T3 Code asks for a code**: create one in T3 Code, under **Settings, Sharing & access**, and type it on the T3 Code page. Boardlings never asks for it.
+- **The terminal does not find `boardlings`**: right after installing, open a new terminal. If it still fails, run `~/.local/bin/boardlings`, or `& "$env:LOCALAPPDATA\Boardlings\bin\boardlings.exe"` in PowerShell.
+
+Still stuck? [Open an issue](https://github.com/marcelomar21/boardlings/issues/new/choose) with your system, the version (`boardlings --version`) and what you saw. Hide names, addresses and keys first.
 
 ## Contribute
 

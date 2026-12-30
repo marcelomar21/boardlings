@@ -26,6 +26,15 @@ const REVOKE_THERE: &str = "Revoke it in T3 Code, under Settings, Sharing & acce
 /// How every message that leaves something to revoke ends.
 const SHARING: &str = "under Settings, Sharing & access.";
 const STRANGER: &str = "Another user of this computer answers at the address of T3 Code. Boardlings sent nothing there.";
+const UNPROVEN: &str = "Boardlings could not confirm in time that T3 Code runs as your user, so it sent nothing there. T3 Code may be busy, or another user of this computer may be using its address.";
+/// What the person is told when the other side was not trusted.
+fn distrust(s: Silence) -> Option<&'static str> {
+    match s {
+        Silence::Down => None,
+        Silence::Unproven => Some(UNPROVEN),
+        Silence::Stranger => Some(STRANGER),
+    }
+}
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -107,6 +116,8 @@ pub struct T3 {
 #[derive(Debug, PartialEq)]
 enum Trouble {
     Down,
+    /// It was not proven in time that our own user answers there.
+    Unproven,
     /// Another user of this computer answers there.
     Stranger,
     /// Our own clock says it ended.
@@ -119,6 +130,7 @@ impl From<Silence> for Trouble {
     fn from(s: Silence) -> Self {
         match s {
             Silence::Down => Trouble::Down,
+            Silence::Unproven => Trouble::Unproven,
             Silence::Stranger => Trouble::Stranger,
         }
     }
@@ -321,12 +333,12 @@ impl T3 {
         };
         if found.is_err() && asked.is_none() {
             found = match self.search(thorough).await {
-                // What was known has another owner now: that is the news, even when nobody else answers.
-                Err(_) if found.as_ref().is_err_and(|s| *s == Silence::Stranger) => Err(Silence::Stranger),
+                // What was known is not trusted now: that is the news, even when nobody else answers.
+                Err(s) => Err(found.err().map_or(s, |known| known.max(s))),
                 f => f,
             };
         }
-        let stranger = found.as_ref().is_err_and(|s| *s == Silence::Stranger);
+        let why = found.as_ref().err().and_then(|s| distrust(*s));
         let doors = found.ok();
         let mut i = lock(&self.inner);
         if i.saved.is_none() {
@@ -344,7 +356,7 @@ impl T3 {
                     i.origin = None;
                     i.pending.clear();
                     // The state says the rest.
-                    let said = left.as_deref().or(stranger.then_some(STRANGER));
+                    let said = left.as_deref().or(why);
                     self.set(&mut i, Link::NotFound, HashMap::new(), said);
                 }
             }
@@ -361,8 +373,7 @@ impl T3 {
                     usual = Ok(d);
                     break;
                 }
-                Err(Silence::Stranger) => usual = Err(Silence::Stranger),
-                Err(Silence::Down) => {}
+                Err(s) => usual = Err(usual.err().map_or(s, |worst| worst.max(s))),
             }
         }
         if let Some(cli) = self.config.cli.as_ref().filter(|_| thorough || usual.is_ok()) {
@@ -455,8 +466,8 @@ impl T3 {
         ]);
         // The code and the verifier are as good as the token, so whoever gets them is checked too.
         let a = Line::new(&p.doors.origin, self.config.owner).call(Method::POST, &p.doors.token, &[("content-type", "application/x-www-form-urlencoded")], f, ANSWER).await;
-        if a.as_ref().is_err_and(|s| *s == Silence::Stranger) {
-            return refuse(STRANGER);
+        if let Some(m) = a.as_ref().err().and_then(|s| distrust(*s)) {
+            return refuse(m);
         }
         let Some(v) = a.ok().filter(|a| a.status == 200).and_then(|a| a.json()) else { return refuse("T3 Code did not finish the sign-in. Try again.") };
         let token = v["access_token"].as_str().unwrap_or("");
@@ -608,6 +619,7 @@ impl T3 {
                     let counts = i.counts.clone();
                     let said = match t {
                         Trouble::Down => "T3 Code is not answering. Boardlings keeps trying.",
+                        Trouble::Unproven => UNPROVEN,
                         Trouble::Stranger => STRANGER,
                         _ => "T3 Code answered in a way Boardlings does not understand. One of them may need an update.",
                     };

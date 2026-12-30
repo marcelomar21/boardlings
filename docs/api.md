@@ -55,7 +55,7 @@ One per live conversation. `kind` is the provider instance (for example `codex`)
 - `POST /api/demo` `{ on: bool }`
 - `POST /api/leave` → 204. Signs out: every session sent with the request ends on the server and the cookie is deleted. A live line of that session closes within 20 seconds.
 
-Limits: title 200 characters, note 4,000, request 64 kB, 12 live lines, 16 requests at once, 256 connections, 5 seconds for a new connection to send its first request. `POST /enter` has a limit of its own: 1 kB, 32 at once, 4 seconds to send it.
+Limits: title 200 characters, note 4,000, request 64 kB, 12 live lines, 16 requests at once, 256 connections, 5 seconds for a connection to send its first request, or the next one after an answer. `POST /enter` has a limit of its own: 1 kB, 32 at once, 4 seconds to send it.
 
 ## T3 Code
 

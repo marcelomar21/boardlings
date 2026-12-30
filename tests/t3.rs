@@ -392,10 +392,54 @@ async fn a_sign_in_never_goes_through_another_user() {
     assert_eq!(f.on.lock().unwrap().asked, asked, "nothing was sent");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_t3_code_is_not_called_another_user() {
+    let f = t3_code().await;
+    let b = connected(&f).await;
+    SLOW.lock().unwrap().insert(f.port);
+    f.set(|f| f.hang_up = true);
+    let s = b.until("lost", |b| b["t3"]["state"] == "lost").await;
+    let said = |s: &Value| s["message"].as_str().unwrap_or("").contains("could not confirm in time");
+    assert!(said(&s["t3"]), "{}", s["t3"]);
+    let asked = f.on.lock().unwrap().asked;
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    assert_eq!((f.on.lock().unwrap().asked, token_file(&b).exists()), (asked, true), "nothing was sent, and the token waits");
+    SLOW.lock().unwrap().remove(&f.port);
+    b.until("back", |b| b["t3"]["state"] == "connected").await;
+    // The same while signing in, and while looking for it.
+    let b = waiting(&f).await;
+    let back = f.approve(&sign_in(&b).await);
+    SLOW.lock().unwrap().insert(f.port);
+    let r = b.get(&back).await;
+    assert!(r.status == 400 && r.body.contains("could not confirm in time"), "{}", r.body);
+    let s = b.send("POST", "/api/t3/find", json!({})).await.json();
+    assert!(s["state"] == "not_found" && said(&s), "{s}");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_taken_too_late_gets_nothing() {
+    use boardlings::client::{owner, Line, Origin, Silence};
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt;
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let to = Origin::parse(&format!("http://{}", l.local_addr().unwrap())).unwrap();
+    let got = tokio::spawn(async move {
+        // The check gives up after a second, plus one last look.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let mut all = vec![];
+        l.accept().await.unwrap().0.read_to_end(&mut all).await.unwrap();
+        all
+    });
+    let a = Line::new(&to, owner).call(hyper::Method::GET, "/", &[("authorization", "Bearer made-up")], String::new(), Duration::from_secs(5)).await;
+    assert_eq!(a.err(), Some(Silence::Unproven));
+    assert!(got.await.unwrap().is_empty());
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_system_says_who_answers() {
-    use boardlings::client::owner;
+    use boardlings::client::{owner, Who};
     use std::{net::SocketAddr, time::Duration};
     use tokio::net::{TcpListener, TcpStream};
     for at in ["127.0.0.1:0", "0.0.0.0:0"] {
@@ -404,15 +448,15 @@ async fn the_system_says_who_answers() {
         let c = TcpStream::connect(theirs).await.unwrap();
         let ours = c.local_addr().unwrap();
         // Nobody took the connection. That a program of ours listens there is no proof: it may have come later.
-        assert_eq!(owner(ours, theirs).await, Some(false), "{at}");
+        assert_eq!(owner(ours, theirs).await, Who::Unproven, "{at}");
         // A T3 Code that needs a moment to take it is waited for.
         let taken = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(300)).await;
             l.accept().await.unwrap()
         });
-        assert_eq!(owner(ours, theirs).await, Some(true), "{at}");
+        assert_eq!(owner(ours, theirs).await, Who::Ours, "{at}");
         let _taken = taken.await.unwrap();
-        assert_eq!(owner("127.0.0.1:1".parse().unwrap(), theirs).await, Some(false), "a connection that is not there");
+        assert_eq!(owner("127.0.0.1:1".parse().unwrap(), theirs).await, Who::Unproven, "a connection that is not there");
     }
 }
 
