@@ -406,6 +406,8 @@ async fn comments_have_an_author_and_leave_the_version_alone() {
     assert_eq!((&two["who"], boardlings::util::seconds_of(two["at"].as_str().unwrap()).is_some()), (&json!({ "kind": "agent", "name": "builder" }), true));
     let read = d.mcp("card_read", json!({ "id": id(&c) })).await["structuredContent"].clone();
     assert_eq!(read["comments"].as_array().unwrap().iter().map(|c| c["text"].as_str().unwrap()).collect::<Vec<_>>(), ["<b>Which</b> size?", "A3", "A3, on matte paper"]);
+    let (you, agent) = (json!({ "kind": "you" }), json!({ "kind": "agent", "name": "builder" }));
+    assert_eq!(read["comments"].as_array().unwrap().iter().map(|c| &c["who"]).collect::<Vec<_>>(), [&you, &agent, &agent], "as it was stored");
     assert_eq!(d.b.with_key(&d.key, "GET", &path, json!({})).await.json()["comments"], read["comments"]);
     // Whoever was editing the card goes on.
     let now = find(&d.b.state().await, id(&c)).clone();

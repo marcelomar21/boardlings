@@ -127,7 +127,9 @@ test("dragging to Done also asks for proof, and so does a rule that is newer tha
   const { id } = await b.ask("POST", "/api/cards", { title: "Paint the wall", column: "you" });
   await lands(p, "Paint the wall", "you");
   await b.ask("PATCH", "/api/rules", { proof: true });
-  await p.run(async () => { const { S } = await import("/board.js"); S.rules[Object.keys(S.rules)[0]].proof = false; });
+  // The page has heard of it. Then it is made to forget, as if the news were still on the way.
+  await p.until("the new rule", async () => { const { S } = await import("/board.js"); return S.rules.main.proof; });
+  await p.run(async () => { const { S } = await import("/board.js"); S.rules.main.proof = false; });
   await p.rest();
   await p.drag(await p.spot(".card h3"), await p.spot("#head-done"));
   await p.has("#drawer h2", "Finish the card");
