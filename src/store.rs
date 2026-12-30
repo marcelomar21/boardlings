@@ -184,6 +184,10 @@ pub struct Card {
     /// T3 Code sent no title, so the one here is ours.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untitled: bool,
+    /// A conversation that stopped and that nobody closed. It is not done: its column is only where the versions that do not know this
+    /// field have always shown it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resting: bool,
 }
 impl Card {
     pub fn new(id: String, source: Source, title: String, column: Column) -> Self {
@@ -213,6 +217,7 @@ impl Card {
             archived: None,
             example: vec![],
             untitled: false,
+            resting: false,
         }
     }
     /// The same to someone looking at the board: when it was made or last touched does not count.
@@ -307,7 +312,7 @@ const SILENT_S: i64 = 20 * 60;
 const GONE_S: i64 = 24 * 3600;
 const KEEP_EVENTS: i64 = 1000;
 const REPLAY: i64 = 300;
-/// More new cards than this at once arrive as one `reset` instead of a parade.
+/// More new cards than this at once, or cards that go to rest without having moved, arrive as one `reset` instead of a parade.
 const BULK: usize = 12;
 
 pub struct Store {
@@ -1156,7 +1161,9 @@ impl Store {
         self.change(|t, evs| {
             let old = self::cards(t, "WHERE source=?1", [source.key()])?;
             let mut old: HashMap<String, Card> = old.into_iter().map(|c| (c.id.clone(), c)).collect();
-            let bulk = cards.iter().filter(|c| !old.contains_key(&c.id)).count() > BULK;
+            // The first reading after an update finds, all at once, that much of what was called done is only resting.
+            let sorted_out = |c: &Card, o: &Card| c.column == o.column && c.resting != o.resting;
+            let bulk = cards.iter().filter(|c| old.get(&c.id).is_none_or(|o| sorted_out(c, o))).count() > BULK;
             let mut busy = HashSet::new();
             for mut c in cards {
                 match old.remove(&c.id) {

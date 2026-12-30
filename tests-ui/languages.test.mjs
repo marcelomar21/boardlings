@@ -251,6 +251,12 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
     await p.click(".stored .fold > summary", say.history);
     await p.has("ol.said", say.whatArchived);
     await check(p, "the archive");
+    await p.click(".drawer-top button");
+    await p.type("#search", "sample");
+    await p.has("#archive-found", say.archiveHas.one.replace("{n}", 1));
+    await check(p, "a search that finds one in the archive");
+    await p.click("#archive-found button");
+    await p.click(".stored summary");
     await p.click(".stored .button", say.bringBack);
     await p.has(".toast", say.broughtBack);
     await check(p, "a card that came back");
@@ -259,7 +265,8 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
   test(`${language}: T3 Code, from the first look to the last`, async (t) => {
     const t3 = await fakeT3([
       thread("a", "Which color for the button?", "running", { waitingForInput: true }), thread("b", "", "running", { providerInstanceId: null }), thread("c", "Qual a cor do botão?", "failed", { providerInstanceId: "_corner_desk" }),
-      thread("d", "Rebuild the index", "waiting", { pullRequests: [{ url: "https://example.com/pull/7", state: "merged" }] }), thread("e", "Rebuild the index", "completed"),
+      thread("d", "Rebuild the index", "waiting", { pullRequests: [{ url: "https://example.com/pull/7", state: "merged" }] }), thread("e", "Rebuild the index", "completed", { settled: true, settledAt: new Date().toISOString() }),
+      thread("f", "Rebuild the index", "completed"),
     ]);
     const b = await board({ demo: false, t3: t3.origin }), p = await browser.page({ language }), back = await browser.page({ language });
     t.after(async () => { await p.close(); await back.close(); await b.close(); await t3.close(); });
@@ -289,7 +296,7 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
     url = await ask();
     await returns(/href="([^"]+)"/.exec(await fetch(url).then((r) => r.text()))[1].replace(/&amp;/g, "&"), say.t3_done);
     await p.has("#t3-now h3", say.t3ConnectedHead);
-    await p.has("#t3-now .t3-text", say.t3ConnectedText.other.replace("{n}", 5));
+    await p.has("#t3-now .t3-text", say.t3ConnectedText.other.replace("{n}", 6));
     await check(p, "connected");
     await p.key("Escape");
     await p.has(".card h3", say.untitled);
@@ -299,6 +306,15 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
     await p.click('.column[data-column="done"] .card-open');
     await check(p, "a conversation");
     await p.key("Escape");
+    await p.type("#search", "rebuild");
+    await p.has("#resting-found", say.restingFound.one.replace("{n}", 1));
+    await check(p, "a search that finds one at rest");
+    await p.click("#resting-found button");
+    await p.click(".stored summary");
+    await p.has(".stored-body", say.openConversation);
+    await check(p, "the conversations at rest");
+    await p.key("Escape");
+    await p.type("#search", "");
 
     // The words of an agent stay. What the board says when it finishes does not.
     const work = b.agent("builder"), card = await work("POST", "/api/cards", { title: "Rebuild the index" });

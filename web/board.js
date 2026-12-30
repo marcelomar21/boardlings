@@ -12,7 +12,7 @@ export const COLUMNS = [
   { id: "waiting", name: "colWaiting", empty: "emptyWaiting" },
   { id: "done", name: "colDone", empty: "emptyDone" },
 ];
-export const columnName = (id) => { const c = COLUMNS.find((x) => x.id === id); return c ? t(c.name) : String(id); };
+export const columnName = (id) => { if (id === "resting") return t("resting"); const c = COLUMNS.find((x) => x.id === id); return c ? t(c.name) : String(id); };
 
 export const S = {
   cards: new Map(), agents: new Map(), t3: { state: "not_found", origin: null, since: null, threads: 0, message: null },
@@ -22,9 +22,10 @@ export const S = {
   locked: false, loaded: false, line: "starting", skew: 0,
   search: "", agent: null, view: "you", more: {},
   away: new Set(), // cards that went to the archive while this page was open
+  stored: 0, // goes up when the archive may have changed
   acting: new Set(), // cards in the middle of a gesture: their piece and stamp wait for it to end
 };
-const PAGE = 40;
+const PAGE = 40, FEW = 10; // FEW: of what is done, until the person asks for all
 const now = () => Date.now() + S.skew;
 const today = () => { const d = new Date(now()); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, "0")).join("-"); };
 const small = matchMedia("(max-width: 999px)");
@@ -58,8 +59,11 @@ const demo = () => { const id = current(); return S.spaces.some((x) => x.demo &&
 // ---------- what matches ----------
 function matches(card) {
   if (!here(card)) return false;
-  if (S.agent && !(card.agent && card.agent.id === S.agent)) return false;
-  const words = plain(S.search).split(/\s+/).filter(Boolean);
+  if (S.agent && !(card.agent && card.agent.id === S.agent) && !(card.column === "resting" && card.id === S.agent)) return false; // a conversation and its agent have the same id
+  return says(card, S.search);
+}
+export function says(card, search) {
+  const words = plain(search).split(/\s+/).filter(Boolean);
   if (!words.length) return true;
   const a = card.agent || {}, text = plain([card.title, card.note, card.project, a.name, a.model, a.modelName, a.step, machineOf(card), card.nextStep, card.waitingFor, card.assignee, card.proof, card.door?.name, ...(card.tags || []), ...Object.values(card.brief || {})].join(" "));
   return words.every((word) => text.includes(word));
@@ -70,6 +74,8 @@ function cardsIn(column) {
   if (column === "done") return list.sort((a, b) => time(b.doneAt || b.updatedAt) - time(a.doneAt || a.updatedAt));
   return list.sort((a, b) => !!a.lostSince - !!b.lostSince || time(a.createdAt) - time(b.createdAt) || (a.id < b.id ? -1 : 1)); // steady: progress never reshuffles a column
 }
+/** The conversations that stopped and that nobody closed, the last to stop first. They are in a drawer, web/resting.js, and in no column. */
+export const atRest = (which) => [...S.cards.values()].filter((card) => card.column === "resting" && which(card)).sort((a, b) => time(b.doneAt || b.updatedAt) - time(a.doneAt || a.updatedAt) || (a.id < b.id ? -1 : 1));
 
 // ---------- cards ----------
 export function pullLabel(pull) {
@@ -198,7 +204,7 @@ function columnNode(column) {
   let r = nodes.columns.get(column.id);
   if (r) return r;
   const count = h("span", { class: "count" }), list = h("ul", { class: "list" }), empty = h("p", { class: "quiet" });
-  const more = h("button", { type: "button", class: "button more", hidden: true, on: { click: () => { S.more[column.id] = (S.more[column.id] || PAGE) + PAGE; render(); } } });
+  const more = h("button", { type: "button", class: "button more", hidden: true, on: { click: () => { S.more[column.id] = column.id === "done" ? Infinity : (S.more[column.id] || PAGE) + PAGE; render(); } } });
   const el = h("section", { class: "column", id: "column-" + column.id, data: { column: column.id }, "aria-labelledby": "head-" + column.id },
     h("h2", { id: "head-" + column.id }, icon(column.id), h("span", { text: t(column.name) }), count),
     column.id === "done" && h("button", { type: "button", class: "plain stored-open", "aria-haspopup": "dialog", on: { click: () => act.archived() } }, icon("archive"), h("span", { text: t("archive") })),
@@ -218,7 +224,7 @@ export function show(id) {
 function renderColumns() {
   const els = [];
   for (const column of COLUMNS) {
-    const r = columnNode(column), cards = cardsIn(column.id), limit = S.more[column.id] || PAGE;
+    const r = columnNode(column), cards = cardsIn(column.id), limit = S.more[column.id] || (column.id === "done" ? FEW : PAGE);
     // A card on a trip is out of the flow, and the choreography keeps its place with a slot just before it.
     reconcile(r.list, cards.slice(0, limit).map(cardNode).flatMap((el) => (el.previousSibling?.className === "bl-slot" ? [el.previousSibling, el] : [el])));
     r.list.hidden = !cards.length;
@@ -230,7 +236,7 @@ function renderColumns() {
     r.empty.hidden = !!cards.length;
     r.empty.textContent = t(S.search.trim() || S.agent ? "emptySearch" : column.empty);
     r.more.hidden = cards.length <= limit;
-    r.more.textContent = t("showMore", { n: Math.min(PAGE, cards.length - limit) });
+    r.more.textContent = column.id === "done" ? t("seeAll", { n: cards.length }) : t("showMore", { n: Math.min(PAGE, cards.length - limit) });
     els.push(r.el);
   }
   reconcile(byId("columns"), els);
@@ -357,10 +363,39 @@ function renderBar() {
   });
 }
 function renderFilter() {
-  const known = S.agent && S.agents.get(S.agent), agent = known && here(known) ? known : null, el = byId("filter");
+  const rests = S.cards.get(S.agent)?.column === "resting" && S.cards.get(S.agent); // its agent left, but the conversation is still what was asked for
+  const known = S.agent && (S.agents.get(S.agent) || (rests && { ...rests, card: rests.id })), agent = known && here(known) ? known : null, el = byId("filter");
   if (S.agent && !agent) S.agent = null;
   el.hidden = !agent;
   once("filter", agent ? agent.id + calledAs(agent) : "", () => redraw(el, ...(agent ? [h("span", { text: t(conversationOf(agent) === null ? "agentFiltered" : "conversationFiltered", { name: calledAs(agent) }) }), h("button", { type: "button", class: "button", text: t("showAll"), on: { click: () => { S.agent = null; render(); byId("board").focus(); } } })] : [])));
+}
+
+/** The way into the drawer, and what a search or a filter finds in there. */
+function renderResting() {
+  const n = atRest(here).length, button = byId("resting"), line = byId("resting-found"), found = S.search.trim() || S.agent ? atRest(matches).length : 0;
+  button.hidden = !n;
+  once("resting", n, () => {
+    redraw(button, icon("resting"), h("span", { text: t("resting") }), h("span", { class: "count", text: n }));
+    button.setAttribute("aria-label", t("restingOpen", { n }));
+  });
+  line.hidden = !found;
+  once("resting-found", found, () => redraw(line, ...(found ? [h("span", { role: "status", text: t("restingFound", { n: found }) }), h("button", { type: "button", class: "button", text: t("restingSee"), on: { click: () => act.resting(S.agent ? S.cards.get(S.agent).title : S.search) } })] : [])));
+}
+/** What a search finds in the archive, which only the server has: it is asked once the typing stops. No card in there has an agent. */
+const sought = { key: "", found: [], wait: null };
+function renderStored() {
+  const words = S.agent ? "" : S.search.trim(), places = S.spaces.filter((x) => here({ space: x.id })).map((x) => x.id), key = words && JSON.stringify([words, places, S.stored]), el = byId("archive-found");
+  if (sought.key !== key) {
+    Object.assign(sought, { key, found: [] });
+    clearTimeout(sought.wait);
+    if (key) sought.wait = setTimeout(async () => {
+      const found = await Promise.all(places.map(async (space) => ({ space, n: await act.read(space, words, 0).then((page) => page.total, () => 0) })));
+      if (sought.key === key) { sought.found = found.filter((x) => x.n); renderStored(); }
+    }, 200);
+  }
+  el.hidden = !sought.found.length;
+  once("archive-found", JSON.stringify([key, sought.found]), () => redraw(el, ...sought.found.map(({ space, n }) => h("div", { class: "filter" },
+    h("span", { role: "status", text: [places.length > 1 && spaceName(space), t("archiveHas", { n })].filter(Boolean).join(" · ") }), h("button", { type: "button", class: "button", text: t("restingSee"), on: { click: () => act.archived(words, space) } })))));
 }
 
 // ---------- all of it ----------
@@ -369,7 +404,7 @@ export function render() {
   const active = document.activeElement, card = active && active.closest(".card"), id = card && card.dataset.id, part = id && active.dataset.part;
   const before = new Map();
   if (S.glide) for (const [key, r] of nodes.cards) { const rect = seen(r.el); if (rect) before.set(key, [rect, r.el.parentNode]); }
-  renderFilter(); renderTop(); renderBar(); renderAgents(); renderColumns();
+  renderFilter(); renderTop(); renderBar(); renderAgents(); renderResting(); renderStored(); renderColumns();
   // Neighbours make room. Only for cards that stayed in their column; the one that moved is carried by the choreography.
   for (const [key, [rect, parent]] of before) {
     const el = cardEl(key);
@@ -435,6 +470,7 @@ export function mount(actions) {
   byId("new").setAttribute("aria-label", t("newCard"));
   for (const column of COLUMNS) columnNode(column);
   show("you");
+  byId("resting").addEventListener("click", () => act.resting(""));
   byId("columns").addEventListener("keydown", walk);
   byId("search").addEventListener("input", (event) => { S.search = event.target.value; render(); });
   setInterval(() => { if (!document.hidden) tick(); }, 30000);

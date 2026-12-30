@@ -193,6 +193,46 @@ async fn a_machine_in_trouble_holds_up_nobody() {
     until(&b, "linked again", |b| card(b, "attic chat")["lostSince"].is_null()).await;
 }
 
+/// A machine without contact cannot say that a day went by since something was settled. What is at rest has no such limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_at_rest_stays_with_its_machine_in_contact_or_not() {
+    let f = three().await;
+    let ago = |days: i64| json!(util::iso(util::now_s() - days * 86400));
+    f.at("m-attic", |m| {
+        m.threads.push(thread("rest", "completed", json!({ "title": "attic rest", "updatedAt": ago(9) })));
+        m.threads.push(thread("nap", "failed", json!({ "title": "attic nap", "updatedAt": ago(9), "snoozed": true })));
+        m.threads.push(thread("done", "completed", json!({ "title": "attic done", "settled": true, "settledAt": util::iso(util::now_s() - 60) })));
+    });
+    let b = connected(&f).await;
+    let good = |b: &Value, lost: bool| {
+        ["attic rest", "attic nap"].iter().all(|t| {
+            let c = card(b, t);
+            c["resting"] == true && c["machine"] == "Attic" && c["lostSince"].is_string() == lost
+        })
+    };
+    until(&b, "at rest, in contact", |b| good(b, false) && !card(b, "attic done").is_null()).await;
+    f.at("m-attic", |m| m.down = true);
+    until(&b, "at rest, without contact", |b| good(b, true)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(good(&all(&b).await, true), "and they stay");
+    f.at("m-attic", |m| (m.down, m.threads[1]["status"]) = (false, json!("running")));
+    let s = until(&b, "back at work", |b| card(b, "attic rest")["column"] == "working").await;
+    assert!(card(&s, "attic rest").get("resting").is_none() && card(&s, "attic rest")["lostSince"].is_null());
+}
+
+/// The list of machines is asked for once, right after the approval. Its time is not the time of a reading, which the rest is ten times of.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_list_of_machines_does_not_slow_the_readings() {
+    let f = three().await;
+    f.set(|f| f.links_slow = Duration::from_secs(2));
+    let b = connected_with(&f, Setup { slowest: Some(60_000), machines: Some(60_000), ..Default::default() }).await;
+    until(&b, "the first reading", |b| !card(b, "near chat").is_null()).await;
+    let t = Instant::now();
+    f.set(|f| f.threads.push(thread("b", "running", json!({ "title": "near news" }))));
+    until(&b, "the second one", |b| !card(b, "near news").is_null()).await;
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed()); // it was 20 seconds at least
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_an_answer_takes_a_machine_out() {
     let f = three().await;
@@ -521,6 +561,54 @@ async fn an_agent_finds_a_card_by_its_machine() {
     let cards = found["cards"].as_array().unwrap();
     assert!(cards.len() == 1 && cards[0]["title"] == "damp chat", "{found}");
 }
+/// Each space has its own conversations at rest and its own archive. Its key hears nothing of those of the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_rests_and_what_was_put_away_stay_in_their_space() {
+    let f = three().await;
+    let ended = |title: &str| thread("z", "completed", json!({ "title": title, "projectId": "p2" }));
+    f.set(|f| f.threads.push(ended("near rest")));
+    f.at("m-attic", |m| m.threads.push(ended("attic rest")));
+    let b = connected(&f).await;
+    studio(&b);
+    until(&b, "names", |b| ["near rest", "attic rest"].iter().all(|t| !card(b, t)["project"].is_null())).await;
+    send(&b, Some("Attic"), "attic-lamp", "studio").await;
+    for (space, word) in [("main", "near"), ("studio", "attic")] {
+        let at = |path: &str| format!("{path}?space={space}");
+        assert_eq!(b.send("PATCH", &at("/api/rules"), json!({ "proof": true })).await.status, 200);
+        let c = b.send("POST", &at("/api/cards"), json!({ "title": format!("{word} work"), "column": "done", "proof": format!("{word} proof") })).await.json();
+        let path = format!("/api/cards/{}", c["id"].as_str().unwrap());
+        assert!(b.send("POST", &at(&format!("{path}/comments")), json!({ "text": format!("{word} comment") })).await.status < 300);
+        assert_eq!(b.send("POST", &at("/api/archive"), json!({})).await.json()["archived"], 1, "not what is at rest");
+    }
+    let s = until(&b, "both at rest", |b| ["near rest", "attic rest"].iter().all(|t| card(b, t)["resting"] == true)).await;
+    assert_eq!((card(&s, "near rest")["space"].as_str(), card(&s, "attic rest")["space"].as_str()), (Some("main"), Some("studio")));
+    for (space, own, other) in [("main", "near", "attic"), ("studio", "attic", "near")] {
+        let key = b.app.access.new_key(&format!("{space}-builder"), true, space).unwrap();
+        let tool = async |name: &str, args: Value| {
+            let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
+            b.with_key(&key, "POST", "/mcp", call).await.json()["result"].clone()
+        };
+        let mut heard = String::new();
+        for path in ["/api/board", "/api/archive", "/api/queue"] {
+            heard += &b.with_key(&key, "GET", path, json!({})).await.body;
+        }
+        for (name, args) in [("board_read", json!({ "column": "done" })), ("board_read", json!({})), ("archive_read", json!({}))] {
+            heard += &tool(name, args).await.to_string();
+        }
+        for word in ["rest", "work", "proof"] {
+            assert!(heard.contains(&format!("{own} {word}")) && !heard.contains(&format!("{other} {word}")), "{space}, {word}: {heard}");
+        }
+        assert_eq!(tool("archive_read", json!({ "search": other })).await["structuredContent"], json!({ "total": 0, "cards": [] }));
+        // One of the other space is answered as one that never was.
+        let far = b.get(&format!("/api/archive?space={}", if space == "main" { "studio" } else { "main" })).await.json()["cards"][0]["id"].clone();
+        for id in [&card(&s, &format!("{other} rest"))["id"], &far] {
+            assert_eq!(tool("card_read", json!({ "id": id })).await, tool("card_read", json!({ "id": "nobody" })).await);
+            let path = |id: &str| format!("/api/cards/{id}/comments");
+            let (a, b) = (b.with_key(&key, "GET", &path(id.as_str().unwrap()), json!({})).await, b.with_key(&key, "GET", &path("nobody"), json!({})).await);
+            assert_eq!((a.status, a.body), (404, b.body));
+        }
+    }
+}
 /// A conversation is only for reading, whichever machine it comes from: also with the rules of the space on, once it is done, and while
 /// its machine does not answer. The person, a key and a tool all hear the same.
 #[tokio::test(flavor = "multi_thread")]
@@ -540,7 +628,7 @@ async fn a_card_of_another_machine_follows_the_rules_of_one_of_this() {
         b.with_key(&key, "POST", "/mcp", call).await.json()["result"].clone()
     };
     let said = |s: &Value| {
-        let of = |title: &str| ["id", "column", "title", "version", "why", "missing", "for", "proof", "comments"].map(|k| card(s, title)[k].clone());
+        let of = |title: &str| ["id", "column", "resting", "title", "version", "why", "missing", "for", "proof", "comments"].map(|k| card(s, title)[k].clone());
         ["near chat", "attic chat", "near end", "attic end"].map(of)
     };
     for lost in [false, true] {
@@ -551,6 +639,7 @@ async fn a_card_of_another_machine_follows_the_rules_of_one_of_this() {
         let before = all(&b).await;
         for title in ["near chat", "attic chat", "near end", "attic end"] {
             let c = card(&before, title);
+            assert_eq!(c["resting"] == true, title.ends_with("end"), "what ended is only at rest: {c}");
             let path = format!("/api/cards/{}", c["id"].as_str().unwrap());
             let at = format!("{title}, lost {lost}");
             assert!(["why", "missing", "for", "proof", "comments"].iter().all(|k| c.get(*k).is_none()), "{at}: {c}");
@@ -578,6 +667,8 @@ async fn a_card_of_another_machine_follows_the_rules_of_one_of_this() {
                 };
                 assert_eq!((r.status, r.json()["error"].as_str()), (status, Some(code)), "{at}");
             }
+            let read = tool("card_read", json!({ "id": c["id"] })).await["structuredContent"].clone();
+            assert_eq!((&read["comments"], &read["history"]), (&json!([]), &json!([])), "{at}: it stopping is no change of the card");
             for (method, path, body) in [("POST", format!("{path}/work"), json!({ "step": "x" })), ("DELETE", format!("{path}/work"), json!({})), ("POST", "/api/queue/take".into(), json!({ "id": c["id"] }))] {
                 let r = b.with_key(&key, method, &path, body).await;
                 assert_eq!((r.status, r.json()["error"].as_str()), (409, Some("read_only")), "{at}: {method} {path}: {}", r.body);

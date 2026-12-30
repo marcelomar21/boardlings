@@ -14,12 +14,13 @@ const threads = [
   thread("t-2", "Rename the settings page?", "running", { waitingForInput: true, providerInstanceId: "atelier", model: "model-y" }),
   thread("t-3", "Speed up the product list", "running", { providerInstanceId: "atelier", model: "model-y" }),
   thread("t-4", "Nightly backup check", "failed"),
-  thread("t-5", "Tidy the test folder", "completed", { pullRequests: [{ url: "https://example.com/corner-shop/pull/39", state: "merged" }] }),
+  thread("t-5", "Tidy the test folder", "completed", { settled: true, settledAt: new Date().toISOString(), pullRequests: [{ url: "https://example.com/corner-shop/pull/39", state: "merged" }] }),
+  thread("t-6", "Compare two ways to cache the product list", "completed"),
 ];
 const browser = await launch(), t3 = await fakeT3(threads);
 const several = await fakeT3([threads[0], threads[2], threads[4]]);
 several.machines = [
-  { id: "made-up-attic", label: "Attic workstation", projects: { p1: "garden-planner", p2: "seed-catalog" }, threads: [thread("t-1", "Draw the beds by season", "running"), thread("t-2", "Which units for the spacing?", "running", { waitingForInput: true, providerInstanceId: "atelier", model: "model-y" }), thread("t-3", "Import the seed list", "completed", { projectId: "p2" })] },
+  { id: "made-up-attic", label: "Attic workstation", projects: { p1: "garden-planner", p2: "seed-catalog" }, threads: [thread("t-1", "Draw the beds by season", "running"), thread("t-2", "Which units for the spacing?", "running", { waitingForInput: true, providerInstanceId: "atelier", model: "model-y" }), thread("t-3", "Import the seed list", "completed", { settled: true, settledAt: new Date().toISOString(), projectId: "p2" })] },
   { id: "made-up-barn", label: "Barn", projects: { p1: "print-queue" }, threads: [thread("t-1", "Retry the jobs that jam", "running", { providerInstanceId: "atelier", model: "model-y" }), thread("t-2", "Pick the paper size", "running", { waitingForInput: true })] },
 ];
 const demo = await board(), empty = await board({ demo: false }), linked = await board({ t3: t3.origin, demo: false }), found = await board({ t3: t3.origin }), locked = await board({ host: "0.0.0.0" }), group = await board({ t3: several.origin, demo: false });
@@ -45,12 +46,13 @@ for (const c of [
   { title: "Pick the paper", waitingFor: "Rui", nextStep: "Ask for a sample" },
   { title: "Call the electrician", column: "waiting" },
 ]) await work.ask("POST", "/api/cards", c);
-// The same board, later: things were said, one card needs proof and some are put away.
-const later = await board({ demo: false });
+// The same board, later: things were said, one card needs proof, some are put away and some conversations stopped.
+const later = await board({ demo: false, t3: t3.origin });
+await connect(later);
 await later.ask("PATCH", "/api/rules", { proof: true });
 const builder = later.agent("Juniper"), made = [];
 for (const c of [
-  { title: "Make a sign for the door", for: "agent", brief: { deliver: "A sign with the name and the hours." }, tags: ["paper"] },
+  { title: "Make a sign for the door", for: "agent", brief: { deliver: "A sign with the name and the hours." }, tags: ["paper"], assignee: "Rui", link: "https://example.com/sign", note: "The door has no sign, and people ask next door." },
   { title: "Compare three printers", column: "done", proof: "https://example.com/printers" }, { title: "Pick the paper", column: "done", proof: "The sample is on the table, matte, 200 g." },
   { title: "Paint the back wall", column: "done", proof: "Seen from the street.", project: "workshop" }, { title: "Order the ink", column: "done", proof: "It arrived on Monday." },
 ]) made.push((await later.ask("POST", "/api/cards", c)).id);
@@ -82,7 +84,7 @@ async function shoot(name, b, how, steps = []) {
   await sleep(700);
   // A picture of a panel without the panel is worse than none.
   const panelOpen = await p.run(() => !!document.getElementById("drawer")?.open);
-  if (panelOpen !== /panel|address|not-found|expired|-card-|portuguese|settings/.test(name)) throw new Error(`${name}: the panel is ${panelOpen ? "open" : "closed"}`);
+  if (panelOpen !== /panel|address|not-found|expired|-card-|portuguese|settings|resting/.test(name)) throw new Error(`${name}: the panel is ${panelOpen ? "open" : "closed"}`);
   await p.shot(join(out, name + ".png"));
   wrong.push(...p.problems.map((x) => name + ": " + x));
   await p.close();
@@ -115,6 +117,7 @@ try {
     await shoot(`t3-panel-${look}`, found, page, [panel]);
     await shoot(`t3-connected-${look}`, linked, page, [cards, tab("you")]);
     await shoot(`t3-connected-panel-${look}`, linked, page, [panel]);
+    await shoot(`resting-${look}`, linked, page, [cards, (p) => p.click("#resting"), (p) => p.click(".stored summary")]);
     await shoot(`spaces-everything-${look}`, shared, page, [cards]);
     await shoot(`work-board-${look}`, work, page, [cards, tab("you")]);
     await shoot(`work-open-card-${look}`, work, page, [cards, tab("next"), (p) => p.click(".card-open", "Compare three")]);
@@ -126,7 +129,10 @@ try {
     await shoot(`later-comments-card-${look}`, later, page, [cards, tab("working"), (p) => p.click(".card-open", "Make a sign"), (p) => p.click(".jump"), (p) => p.click(".fold > summary", "History"), (p) => p.run(() => document.querySelector(".talk").scrollIntoView())]);
     await shoot(`later-finish-card-${look}`, later, page, [cards, tab("working"), (p) => p.click(".stamp")]);
     await shoot(`later-done-${look}`, later, page, [cards, tab("done")]);
-    await shoot(`later-archive-panel-${look}`, later, page, [cards, tab("done"), (p) => p.click(".stored-open"), (p) => p.click(".stored summary", "Paint the back wall")]);
+    await shoot(`later-full-card-${look}`, later, page, [cards, tab("working"), (p) => p.click(".card-open", "Make a sign"), (p) => p.click(".form details summary"), (p) => p.run(() => { document.querySelector(".drawer-body").scrollTop = 0; document.querySelector(".drawer").scrollTop = 0; })]);
+    await shoot(`later-resting-${look}`, later, page, [cards, (p) => p.click("#resting"), (p) => p.click(".stored summary")]);
+    await shoot(`later-search-${look}`, later, page, [cards, tab("done"), (p) => p.type("#search", "the"), (p) => p.has("#archive-found", "archive")]);
+    await shoot(`later-archive-panel-${look}`, later, page, [cards, tab("done"), (p) => p.click("#column-done .stored-open"), (p) => p.click(".stored summary", "Paint the back wall")]);
     await shoot(`door-board-${look}`, doors, page, [cards, tab("next")]);
     await shoot(`door-open-card-${look}`, doors, page, [cards, tab("next"), (p) => p.click(".card-open", "Checkout")]);
     await shoot(`door-draft-card-${look}`, doors, page, [cards, tab("you"), (p) => p.click(".card-open", "Cart")]);

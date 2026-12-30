@@ -11,7 +11,7 @@ export const proofOf = (card, props) => externalLink(linkIn(card.proof), props, 
 export const storable = (card) => card.column === "done" && !card.readOnly && card.source !== "demo";
 
 /** `act`: read(space, search, after), all(space), back(card), drop(card) and what the comments and the history need. */
-export function archive(first, act, { explain }) {
+export function archive(first, act, { explain, words = "" }) {
   const pick = many() && h("select", { id: "field-space" }, ...S.spaces.map((x) => h("option", { value: x.id, text: spaceName(x.id) })));
   if (pick) { pick.value = first; if (!pick.value) pick.selectedIndex = 0; pick.addEventListener("change", () => { memory.set("last-space", pick.value); rest(); load(); }); }
   const space = () => (pick ? pick.value : S.spaces[0].id);
@@ -90,6 +90,7 @@ export function archive(first, act, { explain }) {
   }
   search.addEventListener("input", () => { clearTimeout(wait); wait = setTimeout(load, 200); });
   const el = h("div", { class: "form" }, pick && h("div", {}, h("label", { for: "field-space", text: t("fieldSpace") }), pick), h("div", {}, h("label", { for: "archive-search", text: t("archiveSearch") }), search), foot, problem, found, all, more);
+  search.value = words;
   rest(); load();
   return { el, search,
     /** Something changed on the board. Many changes in a row are read once. */

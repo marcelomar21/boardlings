@@ -7,10 +7,11 @@ import { rulesForm } from "/settings.js";
 import { doorsView } from "/doors.js";
 import { comments, history } from "/talk.js";
 import { archive, proofOf, storable } from "/archive.js";
+import { resting } from "/resting.js";
 import { drawMachines, machineOf, lostText } from "/machines.js";
 import { S, many, current, spaceName, columnName, agentStateName, reasonName, pullLabel, linkName, stepOf, toast, cardEl, whyLines, missingNames } from "/board.js";
 
-let act = {}, view = null; // view: { kind: "card" | "new" | "finish" | "archive" | "t3" | "rules" | "doors", id, ... }
+let act = {}, view = null; // view: { kind: "card" | "new" | "finish" | "archive" | "resting" | "t3" | "rules" | "doors", id, ... }
 const drawer = () => byId("drawer");
 const button = (key, fn, extra = "") => h("button", { type: "button", class: "button " + extra, text: t(key), on: { click: fn } });
 
@@ -41,9 +42,10 @@ function facts(card) {
   add("fieldSpace", many() && spaceName(card.space));
   if (card.readOnly) { add("fieldColumn", columnName(card.column)); add("fieldProject", card.project); add("machine", machineOf(card)); }
   if (card.agent) { add("agent", card.agent.name); add("model", card.agent.modelName); add("state", lostText(card) || reasonName(card.reason) || agentStateName(card.agent.state)); add("step", stepOf(card)); }
+  else add("state", lostText(card));
   if (card.door) { add("door", card.door.name); add("doorCount", String(card.door.times)); add("doorFirst", when(card.door.first)); add("doorLast", when(card.door.last)); add("doorRemoved", card.door.removed && String(card.door.removed)); }
   for (const pull of card.pulls || []) add("pull", externalLink(pull.url, {}, pullLabel(pull)));
-  add("created", when(card.createdAt)); add("updated", when(card.updatedAt)); add("finished", card.doneAt && when(card.doneAt));
+  add("created", when(card.createdAt)); add("updated", when(card.updatedAt)); add(card.column === "resting" ? "stopped" : "finished", card.doneAt && when(card.doneAt));
   return h("dl", { class: "facts" }, ...rows);
 }
 const fold = (key, ...content) => h("details", { class: "fold" }, h("summary", { text: t(key) }), ...content);
@@ -56,6 +58,12 @@ export function openNew() {
   }, { places: space === null ? S.spaces : null, space, explain, shut });
   openWith({ kind: "new", form: f }, t("newCard"), f.form);
   f.title.focus();
+}
+/** `words`: what is already being looked for. */
+export function openResting(words) {
+  const list = resting(words, facts);
+  openWith({ kind: "resting", list }, t("resting"), list.el);
+  if (!matchMedia("(pointer: coarse)").matches) list.search.focus();
 }
 export function openCard(id) {
   const card = S.cards.get(id);
@@ -115,10 +123,10 @@ export function openFinish(id) {
   openWith({ kind: "finish", id, dirty: () => !!text.value.trim(), ask, late: () => { if (!go.disabled) late(); } }, t("finishCard"), form);
   text.focus();
 }
-/** Cards that were done and put away. */
-export function openArchive() {
+/** Cards that were done and put away. `words`: what is already being looked for, in `space`. */
+export function openArchive(words = "", space = current() || memory.get("last-space")) {
   if (!S.spaces.length) return;
-  const drawer = archive(current() || memory.get("last-space"), act, { explain });
+  const drawer = archive(space, act, { explain, words });
   openWith({ kind: "archive", drawer }, t("archive"), drawer.el);
   if (!matchMedia("(pointer: coarse)").matches) drawer.search.focus();
 }
@@ -140,6 +148,7 @@ export function refresh() {
   if (view.kind === "new") return view.form.rules();
   if (view.kind === "archive") return view.drawer.refresh();
   if (view.kind === "finish" && S.cards.get(view.id)?.column === "done") return view.dirty() ? view.late() : shut();
+  if (view.kind === "resting") return view.list.draw();
   if (view.kind !== "card") return;
   const card = S.cards.get(view.id);
   if (!card) {
