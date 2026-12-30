@@ -149,6 +149,7 @@ export function refresh() {
 const HEAD = { not_found: "t3NotFound", found: "t3Found", connecting: "t3Connecting", connected: "t3Connected", lost: "t3Lost", expired: "t3Expired" };
 const T3_ICON = { not_found: "search", found: "plug", connecting: "waiting", connected: "done", lost: "failed", expired: "failed" };
 let approval = null; // the approval page, known only to the tab that asked for it
+let blocked = false; // the browser did not open it
 
 export function openT3() {
   openWith({ kind: "t3", key: null }, t("t3Title"),
@@ -211,8 +212,7 @@ function connect() {
       if (!isLoopback(url)) { if (tab) tab.close(); return t("t3BadUrl"); }
       if (tab) tab.location.replace(safeUrl(url));
       await act.reload(); // the news that it waits for the approval may come after this answer, and the link only shows from there on
-      approval = safeUrl(url);
-      if (!tab) return t("t3Blocked");
+      approval = safeUrl(url); blocked = !tab;
     } catch (error) { if (tab) tab.close(); throw error; }
   });
 }
@@ -235,13 +235,14 @@ function lookAgain() {
 function drawT3() {
   const s = { ...S.t3, threads: [...S.cards.values()].filter((card) => card.source === "t3").length }, state = HEAD[s.state] ? s.state : "not_found", box = byId("t3-now");
   if (!box || view.busy) return;
-  const key = JSON.stringify([s, approval, view.problem || ""]);
+  if (state !== "connecting") approval = null;
+  const problem = view.problem || (approval && blocked ? t("t3Blocked") : ""); // about the link below it, so it goes when the link goes
+  const key = JSON.stringify([s, approval, problem]);
   if (view.key === key) return;
   // Only the count changed: leave the buttons, the focus and any question alone.
-  const shape = JSON.stringify([state, s.origin, s.message, approval, view.problem || ""]);
+  const shape = JSON.stringify([state, s.origin, s.message, approval, problem]);
   if (view.key && view.shape === shape) { view.key = key; const p = box.querySelector(".t3-text"); if (state === "connected") p.textContent = t("t3ConnectedText", { n: s.threads }); return; }
   view.key = key; view.shape = shape;
-  if (state !== "connecting") approval = null;
   const off = () => {
     const stay = button("t3Stay", () => { view.key = null; drawT3(); byId("t3-now").querySelector(".t3-off").focus(); });
     actions.replaceChildren(h("p", { class: "question", role: "alert", text: t("t3DisconnectAsk") }), button("t3Disconnect", () => run(async () => {
@@ -266,7 +267,7 @@ function drawT3() {
       h("h3", { text: t(HEAD[state] + "Head") }), h("p", { class: "t3-text", text: t(HEAD[state] + "Text", { n: s.threads }) }),
       state !== "not_found" && s.origin && h("p", { class: "hint", text: [s.origin, s.since && state === "connected" && t("t3Since", { when: when(s.since) })].filter(Boolean).join(" · ") }),
       s.message && h("p", { class: "hint told", text: t3Notice(s) }))),
-    h("p", { class: "problem", id: "t3-problem", role: "alert", text: view.problem || "" }),
+    h("p", { class: "problem", id: "t3-problem", role: "alert", text: problem }),
     buttons.length && actions, state === "not_found" && lookAgain(),
     ["found", "connecting", "expired"].includes(state) && codeHelp(state === "connecting"),
   ].filter(Boolean));

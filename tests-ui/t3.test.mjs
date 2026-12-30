@@ -1,6 +1,7 @@
 // The T3 Code panel in every situation, against a made-up T3 Code, and the access key page.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import { languages } from "../web/strings.js";
 import { launch, sleep } from "./browser.mjs";
 import { board } from "./board.mjs";
 import { approve, fakeT3, thread } from "./fake-t3.mjs";
@@ -146,6 +147,22 @@ test("the approval tab opens with a real click, and when it is blocked there is 
   await p.has("#t3-now a.strong", "Abrir a página de aprovação");
   await p.until("no complaint", () => !document.getElementById("t3-problem").textContent);
   assert.deepEqual(p.opened.length, 2);
+});
+
+for (const [scope, head, told] of [["orchestration:read", "t3ConnectedHead", null], ["orchestration:read orchestration:operate", "t3FoundHead", "t3_not_read_only"]]) test(`the word about a blocked tab goes when the approval is over: ${told || "connected"}`, async (t) => {
+  const t3 = await fakeT3(), b = await board({ t3: t3.origin }), p = await browser.page({ language: "pt-BR" }), say = languages.pt;
+  t.after(async () => { await p.close(); await b.close(); await t3.close(); });
+  t3.scope = scope;
+  await p.go(b.url);
+  await p.run(() => { window.open = () => null; });
+  await p.click("#t3-open");
+  await p.click("#t3-now button.strong", say.connectT3);
+  await p.has("#t3-problem", say.t3Blocked);
+  const url = await p.run(() => document.querySelector("#t3-now a.strong").href);
+  await fetch(/href="([^"]+)"/.exec(await fetch(url).then((r) => r.text()))[1].replace(/&amp;/g, "&"));
+  await p.has("#t3-now h3", say[head]);
+  if (told) await p.has("#t3-now .told", say[told]);
+  assert.deepEqual(await p.run(() => [document.getElementById("t3-problem").textContent, document.querySelectorAll("#t3-now a.strong").length]), ["", 0]);
 });
 
 test("the button for the approval page is there even when the news that it waits comes late", async (t) => {
