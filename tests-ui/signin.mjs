@@ -14,7 +14,7 @@ const encode = (value) => Buffer.from(typeof value === "string" ? value : JSON.s
 
 /** Shows a page with one link for each account, as if the person had several. */
 export async function fakeProvider(accounts) {
-  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 }), codes = new Map(), provider = { up: true, asked: [], renewed: new Set() }; // `renewed`: addresses that belong to another account now
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 }), codes = new Map(), provider = { up: true, asked: [], renewed: new Set(), names: {} }; // `renewed`: addresses that belong to another account now
   const server = createServer(async (req, res) => {
     let body = "";
     for await (const part of req) body += part;
@@ -40,7 +40,7 @@ export async function fakeProvider(accounts) {
         const f = Object.fromEntries(new URLSearchParams(body)), q = codes.get(f.code), now = Math.floor(Date.now() / 1000);
         codes.delete(f.code);
         if (!q || createHash("sha256").update(f.code_verifier || "").digest("base64url") !== q.code_challenge) return json(400, { error: "invalid_grant" });
-        const text = encode({ alg: "RS256", kid: "key-1" }) + "." + encode({ iss: here, aud: q.client_id, sub: q.email + (provider.renewed.has(q.email) ? " again" : ""), iat: now, exp: now + 300, nonce: q.nonce, email: q.email, email_verified: true });
+        const text = encode({ alg: "RS256", kid: "key-1" }) + "." + encode({ iss: here, aud: q.client_id, sub: q.email + (provider.renewed.has(q.email) ? " again" : ""), iat: now, exp: now + 300, nonce: q.nonce, email: q.email, email_verified: true, ...(provider.names[q.email] && { name: provider.names[q.email] }) });
         return json(200, { access_token: "not-for-the-board", token_type: "Bearer", id_token: text + "." + createSign("RSA-SHA256").update(text).sign(privateKey, "base64url") });
       }
       default: return json(404, {});

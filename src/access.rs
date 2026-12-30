@@ -1,5 +1,6 @@
 //! Who may enter, and where: keys, sessions and the list of spaces. Secrets are kept only as SHA-256 digests: each one has 256 bits
 //! of entropy, so a plain digest is enough.
+use crate::people::Book;
 use crate::spaces::no_space;
 use crate::store::{add_column, fail, Res};
 use crate::util::{self, lock};
@@ -92,6 +93,9 @@ pub struct Access {
     /// Goes up when the list of people changes, or a session of theirs ends. See `people.rs`.
     pub people: watch::Sender<u64>,
     pub(crate) people_seen: Mutex<String>,
+    /// See `known` in `people.rs`.
+    pub(crate) everybody: Mutex<Option<Book>>,
+    pub(crate) looks: crate::names::Looks,
 }
 impl Access {
     pub fn open(path: Option<&Path>) -> rusqlite::Result<Self> {
@@ -110,12 +114,16 @@ impl Access {
              INSERT OR IGNORE INTO spaces(id) VALUES('main');",
         )?;
         c.execute_batch(crate::people::TABLES)?;
+        // People from before names. `clean_names` finds them one that can be shown.
+        add_column(&c, "people_names", "mark", "TEXT")?;
+        c.execute("INSERT INTO people_names(id,email,name) SELECT lower(hex(randomblob(8))),email,email FROM people WHERE email NOT IN (SELECT email FROM people_names WHERE email IS NOT NULL)", [])?;
+        crate::people::clean_names(&c)?;
         c.execute_batch(crate::door::TABLE)?;
         // Keys from before this column see no T3 Code either.
         add_column(&c, "keys", "t3", "INTEGER NOT NULL DEFAULT 0")?;
         // Keys from before this column open the main space.
         add_column(&c, "keys", "space", "TEXT NOT NULL DEFAULT 'main'")?;
-        Ok(Self { con: Mutex::new(c), people: watch::channel(0).0, people_seen: Default::default() })
+        Ok(Self { con: Mutex::new(c), people: watch::channel(0).0, people_seen: Default::default(), everybody: Default::default(), looks: Default::default() })
     }
     // ---- agent keys ----
     /// `t3`: the agent also sees the cards that come from T3 Code. `space`: the only one it opens, for good.

@@ -5,7 +5,7 @@ import { refusal, t3Notice } from "/said.js";
 import { cardForm, field } from "/form.js";
 import { rulesForm } from "/settings.js";
 import { doorsView } from "/doors.js";
-import { comments, history } from "/talk.js";
+import { author, comments, history } from "/talk.js";
 import { archive, proofOf, storable } from "/archive.js";
 import { resting } from "/resting.js";
 import { drawMachines, machineOf, lostText } from "/machines.js";
@@ -45,7 +45,9 @@ function facts(card) {
   else add("state", lostText(card));
   if (card.door) { add("door", card.door.name); add("doorCount", String(card.door.times)); add("doorFirst", when(card.door.first)); add("doorLast", when(card.door.last)); add("doorRemoved", card.door.removed && String(card.door.removed)); }
   for (const pull of card.pulls || []) add("pull", externalLink(pull.url, {}, pullLabel(pull)));
-  add("created", when(card.createdAt)); add("updated", when(card.updatedAt)); add(card.column === "resting" ? "stopped" : "finished", card.doneAt && when(card.doneAt));
+  // Only where people have accounts. Without them the board does not know who it was.
+  const by = (who) => who && author(who);
+  add("created", when(card.createdAt)); add("createdBy", by(card.madeBy)); add("updated", when(card.updatedAt)); add("updatedBy", by(card.changedBy)); add(card.column === "resting" ? "stopped" : "finished", card.doneAt && when(card.doneAt)); add("provedBy", by(card.provedBy));
   return h("dl", { class: "facts" }, ...rows);
 }
 const fold = (key, ...content) => h("details", { class: "fold" }, h("summary", { text: t(key) }), ...content);
@@ -76,7 +78,7 @@ export function openCard(id) {
     return;
   }
   const mine = { kind: "card", id, sig: JSON.stringify(card), version: card.version };
-  const talk = comments(card, { ...said(card), write: (text) => act.comment(card, text), erase: !guest() && ((n) => act.uncomment(card, n)) });
+  const talk = comments(card, { ...said(card), write: (text) => act.comment(card, text), erase: (n) => act.uncomment(card, n), own: guest() });
   const past = card.source !== "demo" && history(card, said(card, "history")); // the example has none
   const f = cardForm(card, async () => {
     const current = S.cards.get(id) || card, changed = f.changes();
@@ -143,12 +145,12 @@ function openDoors(space) {
   openWith({ kind: "doors", dirty: v.dirty, ask: v.ask }, many() ? t("doorsOf", { name: spaceName(space) }) : t("doors"), v.el);
   drawer().querySelector(".drawer-top button").focus();
 }
-/** Something changed on the board. Text being typed is never replaced. */
-export function refresh() {
+/** Something changed on the board. Text being typed is never replaced. `again`: all of it was read once more, and somebody may have another name now. */
+export function refresh(again = false) {
   if (!view || !drawer().open) return;
   if (view.kind === "t3") { drawPlaces(); return drawT3(); }
   if (view.kind === "new") return view.form.rules();
-  if (view.kind === "archive") return view.drawer.refresh();
+  if (view.kind === "archive") return view.drawer.refresh(again);
   if (view.kind === "finish" && S.cards.get(view.id)?.column === "done") return view.dirty() ? view.late() : shut();
   if (view.kind === "resting") return view.list.draw();
   if (view.kind !== "card") return;
@@ -160,6 +162,10 @@ export function refresh() {
   }
   const sig = JSON.stringify(card);
   if (view.form) view.form.rules();
+  if (again && view.form) {
+    view.talk.refresh(card, true);
+    if (view.past) view.past.refresh(card, true);
+  }
   if (sig === view.sig) return;
   view.sig = sig;
   if (!view.form) {
@@ -168,8 +174,10 @@ export function refresh() {
     if (spot && !drawer().contains(document.activeElement)) drawer().querySelector(".drawer-body a")?.focus();
     return;
   }
-  view.talk.refresh(card);
-  if (view.past) view.past.refresh(card);
+  if (!again) {
+    view.talk.refresh(card);
+    if (view.past) view.past.refresh(card);
+  }
   if (!view.form.dirty()) view.form.refill(card);
   else if (card.version !== view.version) view.form.notice.textContent = t("changedElsewhere");
   view.version = card.version; // the person was told, so the next save goes on top of this version

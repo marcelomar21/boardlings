@@ -3,7 +3,7 @@
 //! account may open is not here: that is the list in `people.rs`.
 use crate::access::SESSION_DAYS;
 use crate::client::{Answer, Line, Origin, Owner};
-use crate::http::{App, Input, Sees};
+use crate::http::{aside, App, Input, Sees};
 use crate::people::{By, Opened, Person};
 use crate::said::Entry;
 use crate::store::{Fail, Res};
@@ -62,6 +62,8 @@ struct Provider {
     keys: Vec<Value>,
     /// The secret goes in the header. Otherwise, in the form.
     basic: bool,
+    /// What is asked for: the address, and the name where the provider knows how to give it.
+    scope: &'static str,
 }
 #[derive(Default)]
 struct Known {
@@ -138,9 +140,11 @@ impl SignIn {
         let ways = d["token_endpoint_auth_methods_supported"].as_array();
         // The standard says that a provider that does not tell takes the header.
         let basic = ways.is_none_or(|w| w.iter().any(|w| w == "client_secret_basic"));
+        let named = d["scopes_supported"].as_array().is_none_or(|s| s.iter().any(|s| s == "profile"));
+        let scope = if named { "openid email profile" } else { "openid email" };
         let keys_at = at("jwks_uri")?;
         let keys = self.keys(&keys_at).await?;
-        Ok(Provider { issuer: issuer.into(), authorize: authorize.into(), token: at("token_endpoint")?, keys_at, keys, basic })
+        Ok(Provider { issuer: issuer.into(), authorize: authorize.into(), token: at("token_endpoint")?, keys_at, keys, basic, scope })
     }
     /// The provider, as it described itself in the last hour. When it does not answer, an older description will do.
     async fn provider(&self) -> Result<Provider, Entry> {
@@ -184,7 +188,7 @@ impl SignIn {
             ("response_type", "code"),
             ("client_id", self.config.client.as_str()),
             ("redirect_uri", back.as_str()),
-            ("scope", "openid email"),
+            ("scope", p.scope),
             ("state", state.as_str()),
             ("nonce", nonce.as_str()),
             ("code_challenge", challenge.as_str()),
@@ -206,8 +210,8 @@ impl SignIn {
         let all = [parts.next()?.into(), parts.next()?.into(), parts.next()?.into()];
         (until > util::now_s()).then_some(all)
     }
-    /// The email address and the account of whoever came back, once everything about the answer was checked.
-    async fn finish(&self, cookie: Option<&str>, q: &HashMap<String, String>) -> Result<(String, String), Entry> {
+    /// Whoever came back, once everything about the answer was checked.
+    async fn finish(&self, cookie: Option<&str>, q: &HashMap<String, String>) -> Result<Came, Entry> {
         let [state, nonce, verifier] = cookie.and_then(|c| self.kept(c)).ok_or(Entry::OldLink)?;
         // Nothing is asked of the provider for an answer that this browser did not start.
         if q.get("state") != Some(&state) {
@@ -257,6 +261,14 @@ impl SignIn {
     }
 }
 
+/// Somebody the provider vouches for.
+#[derive(Debug, PartialEq)]
+pub struct Came {
+    pub email: String,
+    /// The `sub`. See `Access::open_session`.
+    pub account: String,
+    pub name: Option<String>,
+}
 /// Why an id token is not accepted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum No {
@@ -320,8 +332,8 @@ fn signed(key: &Value, alg: &str, text: &[u8], signature: &[u8]) -> Option<bool>
     }
     Some(signature::RsaPublicKeyComponents { n: number("n")?, e: number("e")? }.verify(rsa, text, signature).is_ok())
 }
-/// Checks an id token as the standard asks, and gives the email address in it and the name of the account. The signature comes first: nothing else is believed before.
-pub fn check(token: &str, keys: &[Value], issuer: &str, client: &str, nonce: &str, now: i64) -> Result<(String, String), No> {
+/// Checks an id token as the standard asks, and gives whoever it is about. The signature comes first: nothing else is believed before.
+pub fn check(token: &str, keys: &[Value], issuer: &str, client: &str, nonce: &str, now: i64) -> Result<Came, No> {
     let part = |s: &str| URL_SAFE_NO_PAD.decode(s).ok();
     let object = |s: &str| part(s).and_then(|b| serde_json::from_slice::<Value>(&b).ok()).filter(Value::is_object).ok_or(No::Shape);
     let (text, mark) = token.rsplit_once('.').ok_or(No::Shape)?;
@@ -369,7 +381,7 @@ pub fn check(token: &str, keys: &[Value], issuer: &str, client: &str, nonce: &st
     }
     // The standard asks for one, of up to 255 characters.
     let account = c["sub"].as_str().filter(|s| !s.trim().is_empty() && s.len() <= 255).ok_or(No::Subject)?;
-    Ok((email, account.into()))
+    Ok(Came { email, account: account.into(), name: c["name"].as_str().map(String::from) })
 }
 
 /// The secret of the client, from a file or from the environment: never on the command line, where every user of the computer can read it.
@@ -438,7 +450,7 @@ pub(crate) async fn back(State(a): State<Arc<App>>, h: HeaderMap, Query(q): Quer
     let cookies = h.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';'));
     let cookie = cookies.filter_map(|p| p.trim().split_once('=')).find(|c| c.0 == COOKIE).map(|c| c.1);
     let done = match s.finish(cookie, &q).await {
-        Ok((email, account)) => match a.access.open_session(&email, s.provider_name(), &account) {
+        Ok(c) => match a.access.open_session(&c.email, s.provider_name(), &c.account, c.name.as_deref()) {
             Ok(Opened::In(session)) => Ok(session),
             Ok(Opened::NotListed) => Err(Entry::NotListed),
             Ok(Opened::OtherAccount) => Err(Entry::OtherAccount),
@@ -467,10 +479,11 @@ pub(crate) async fn back(State(a): State<Arc<App>>, h: HeaderMap, Query(q): Quer
 }
 
 // ---- the list, for the owners ----
-fn list(a: &App, sees: &Sees) -> Res<Json<Value>> {
-    let settlers = a.settlers()?;
+async fn list(a: &App, sees: &Sees) -> Res<Json<Value>> {
+    let (settlers, known) = (a.settlers()?, a.names().await?);
     let told = |p: Person| {
-        let mut v = json!({ "email": p.email, "role": p.role(), "t3": p.t3, "spaces": p.spaces, "created": p.created, "linked": p.linked });
+        let name = known.get(&p.id).and_then(|k| k.name.as_ref()).unwrap_or(&p.name);
+        let mut v = json!({ "email": p.email, "name": name, "role": p.role(), "t3": p.t3, "spaces": p.spaces, "created": p.created, "linked": p.linked });
         if !p.owner {
             // Only where they get in.
             v["settles"] = json!(settlers.get(&p.email).into_iter().flatten().filter(|s| p.spaces.contains(s)).collect::<Vec<_>>());
@@ -488,7 +501,7 @@ fn nobody() -> Fail {
     Fail(404, "nobody", "This person is not on the list.".into())
 }
 pub(crate) async fn people(State(a): State<Arc<App>>, Extension(sees): Extension<Sees>) -> Res<Json<Value>> {
-    list(&a, &sees)
+    list(&a, &sees).await
 }
 pub(crate) async fn set_person(State(a): State<Arc<App>>, Extension(sees): Extension<Sees>, Input(b): Input) -> Res<Json<Value>> {
     let bad = || Fail(422, "bad_field", "Send { \"email\": address, \"role\": \"owner\" or \"guest\", \"spaces\": [space], \"t3\": true or false }.".into());
@@ -504,17 +517,19 @@ pub(crate) async fn set_person(State(a): State<Arc<App>>, Extension(sees): Exten
     };
     let t3 = if b["t3"].is_null() { false } else { b["t3"].as_bool().ok_or_else(bad)? };
     a.access.set_person(b["email"].as_str().ok_or_else(bad)?, owner, t3, &spaces, by(&sees))?;
-    list(&a, &sees)
+    list(&a, &sees).await
 }
 pub(crate) async fn remove_person(State(a): State<Arc<App>>, Extension(sees): Extension<Sees>, Path(email): Path<String>) -> Res<Json<Value>> {
-    if !a.access.remove_person(&email, by(&sees))? {
+    // It compares the names once more, to leave the right one on the cards.
+    let (access, who) = (a.access.clone(), sees.clone());
+    if !aside(move || access.remove_person(&email, by(&who))).await? {
         return Err(nobody());
     }
-    list(&a, &sees)
+    list(&a, &sees).await
 }
 pub(crate) async fn release_person(State(a): State<Arc<App>>, Extension(sees): Extension<Sees>, Path(email): Path<String>) -> Res<Json<Value>> {
     if !a.access.release_person(&email, by(&sees))? {
         return Err(nobody());
     }
-    list(&a, &sees)
+    list(&a, &sees).await
 }

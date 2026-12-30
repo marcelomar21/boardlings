@@ -56,7 +56,7 @@ export async function openPeople() {
     for (const b of all) b.setAttribute("aria-label", b.textContent + ": " + person.email);
     const rest = () => { problem.textContent = ""; actions.replaceChildren(...all); };
     rest();
-    return h("li", { class: "person" }, name, h("p", { class: "hint", text: whatOpens(person) }), settles && h("p", { class: "reason", data: { reason: "settles" } }, icon("person"), h("span", { text: t("peopleSettles", { names: settles }) })), problem, actions);
+    return h("li", { class: "person" }, name, h("p", { class: "hint", text: whatOpens(person) }), h("p", { class: "hint", text: t("peopleName", { name: person.name }) }), settles && h("p", { class: "reason", data: { reason: "settles" } }, icon("person"), h("span", { text: t("peopleSettles", { names: settles }) })), problem, actions);
   };
   /** The form, empty or with somebody who is on the list. */
   const write = (person) => {

@@ -156,13 +156,13 @@ fn reopen(t: &Transaction, evs: &mut Events, door: &Door, old: &Card, r: &Report
         t.execute("UPDATE cards SET archived=NULL WHERE id=?1", [&old.id])?;
         note(t, &old.id, Some(&who), "unarchived", vec![])?;
         // A page counts what is in the archive, so it hears first that this one left.
-        event(t, evs, Some(old.source), "unarchived", json!({ "card": rules_of(t)?.shown(&Card { archived: None, ..old.clone() }) }))?;
+        event(t, evs, Some(old.source), "unarchived", json!({ "card": rules_of(t)?.shown(&Card { archived: None, archived_by: None, ..old.clone() }) }))?;
     }
     let mut c = old.clone();
     if let Some(d) = &mut c.more.door {
         d.add(r, now);
     }
-    (c.archived, c.column, c.done_at, c.more.proof) = (None, Column::Next, None, None);
+    (c.archived, c.archived_by, c.column, c.done_at, c.more.proof) = (None, None, Column::Next, None, None);
     c.updated_at = util::now();
     save(t, evs, Some(&who), old, &mut c)
 }
@@ -170,6 +170,7 @@ fn reopen(t: &Transaction, evs: &mut Events, door: &Door, old: &Card, r: &Report
 fn arrive(t: &Transaction, evs: &mut Events, door: &Door, print: &str, r: &Report, now: i64) -> Res<()> {
     let mut c = Card::new(util::new_id(), Source::Agent, r.title.clone(), Column::Next);
     let (first, last) = r.when(now);
+    c.made_by = Actor::Door(door.name.clone()).who();
     c.note = r.detail.clone();
     c.project = r.project.clone();
     c.link = r.link.clone();
