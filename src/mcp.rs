@@ -128,11 +128,11 @@ fn run(a: &App, space: &Space, who: &Actor, sees: &Sees, name: &str, args: &Valu
             return Ok(json!({ "now": b["now"], "cards": b["cards"], "agents": b["agents"] }));
         }
         "card_add" => space.store.create(who, &fields)?,
-        "card_read" => return Ok(json!({ "card": space.store.card(id)?, "comments": space.store.comments(id)?, "history": space.store.history(id)? })),
-        "comment_add" => return space.store.comment(who, id, &fields),
-        "archive_read" => return space.store.archived(args["search"].as_str().unwrap_or(""), args["after"].as_u64().unwrap_or(0) as usize),
-        "queue_read" => return Ok(json!({ "cards": space.store.queue()? })),
-        "queue_take" => return Ok(json!({ "card": space.store.take(who, args["id"].as_str(), &args["step"])? })),
+        "card_read" => return Ok(a.signed(sees, json!({ "card": space.store.card(id)?, "comments": space.store.comments(id)?, "history": space.store.history(id)? }))),
+        "comment_add" => return Ok(a.signed(sees, json!({ "comment": space.store.comment(who, id, &fields)? }))["comment"].take()),
+        "archive_read" => return Ok(a.signed(sees, space.store.archived(args["search"].as_str().unwrap_or(""), args["after"].as_u64().unwrap_or(0) as usize)?)),
+        "queue_read" => return Ok(a.signed(sees, json!({ "cards": space.store.queue()? }))),
+        "queue_take" => return Ok(a.signed(sees, json!({ "card": space.store.take(who, args["id"].as_str(), &args["step"])? }))),
         "card_update" => space.store.edit(who, id, &fields)?,
         "card_done" => {
             fields["column"] = json!("done");
@@ -141,7 +141,7 @@ fn run(a: &App, space: &Space, who: &Actor, sees: &Sees, name: &str, args: &Valu
         "work_start" => space.store.work(who, id, &args["step"])?,
         _ => space.store.stop_work(who, id)?,
     };
-    a.card(sees, &c)
+    Ok(a.card(sees, &c))
 }
 /// The text is in the card, wherever a person would look for it.
 fn found(c: &Value, search: &str) -> bool {

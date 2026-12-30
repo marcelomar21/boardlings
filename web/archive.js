@@ -2,7 +2,7 @@
 import { h, icon, memory, reconcile, isLink, linkIn, externalLink } from "/util.js";
 import { t, when, list } from "/strings.js";
 import { S, many, guest, spaceName, askName } from "/board.js";
-import { comments, history } from "/talk.js";
+import { author, comments, history } from "/talk.js";
 
 const button = (key, fn, extra = "") => h("button", { type: "button", class: "button " + extra, text: t(key), on: { click: fn } });
 /** The address in what shows that a card is done. The sentence around it is shown apart. */
@@ -67,7 +67,7 @@ export function archive(first, act, { explain, words = "" }) {
       box.replaceChildren(...[
         card.note && h("p", { class: "note", text: card.note }),
         h("dl", { class: "facts" }, ...Object.entries(card.brief || {}).flatMap(([id, value]) => fact(askName(id, card.space), value)), ...fact(t("fieldProof"), !isLink(card.proof) && card.proof),
-          ...fact(t("fieldAssignee"), card.assignee), ...fact(t("fieldTags"), card.tags && list(card.tags)), ...fact(t("finished"), card.doneAt && when(card.doneAt))),
+          ...fact(t("fieldAssignee"), card.assignee), ...fact(t("fieldTags"), card.tags && list(card.tags)), ...fact(t("finished"), card.doneAt && when(card.doneAt)), ...fact(t("provedBy"), card.provedBy && author(card.provedBy)), ...fact(t("archivedBy"), card.archivedBy && author(card.archivedBy))),
         (link || proof) && h("div", { class: "actions" }, ...[proof, link].filter(Boolean)),
         card.comments && comments(card, { read: () => act.comments(card), explain }).el,
         history(card, { read: () => act.history(card), explain }).el, actions, trouble,

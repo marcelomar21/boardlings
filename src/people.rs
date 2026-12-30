@@ -23,7 +23,7 @@ const PEOPLE: i64 = 200;
 pub struct Person {
     /// Stays on the cards when everything else here is gone.
     pub id: String,
-    /// What the others read on the cards. From the provider, or the beginning of the address until they come in.
+    /// What the others read on the cards. From the provider, or the first word of the address. Never the address: see `shown`.
     pub name: String,
     pub email: String,
     pub owner: bool,
@@ -94,7 +94,10 @@ pub fn guest_may(m: &Method, path: &str) -> bool {
     match path {
         "/api/board" | "/api/live" | "/api/archive" | "/api/queue" | "/api/rules" => [Method::GET, Method::HEAD].contains(m),
         "/api/cards" | "/api/queue/take" | "/api/leave" => m == Method::POST,
-        _ => path.strip_prefix("/api/cards/").is_some_and(|p| p.split_once('/').is_none_or(|(_, more)| ["work", "comments", "history", "archive"].contains(&more))),
+        _ => path.strip_prefix("/api/cards/").is_some_and(|p| {
+            // Of the comments, what they wrote themselves: the step that deletes one looks at whose it is.
+            p.split_once('/').is_none_or(|(_, more)| ["work", "comments", "history", "archive"].contains(&more) || m == Method::DELETE && more.strip_prefix("comments/").is_some_and(|n| !n.contains('/')))
+        }),
     }
 }
 /// An address as the list keeps it. Only the ASCII letters lose their case: other rules would make two different addresses equal.
@@ -110,6 +113,41 @@ fn seen(c: char) -> bool {
     !c.is_ascii() && c.is_alphanumeric() && !['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}'].contains(&c)
 }
 
+/// The beginning of an address, up to the first word: `ana` for `ana.souza@example.com`. The rest of it would tell the address.
+fn first_word(address: &str) -> String {
+    let own = address.split(at_sign).next().unwrap_or_default();
+    let word = own.split(|c: char| !c.is_alphabetic()).find(|w| !w.is_empty()).unwrap_or_default();
+    util::clip(word, NAME)
+}
+fn at_sign(c: char) -> bool {
+    matches!(c, '@' | '\u{ff20}' | '\u{fe6b}')
+}
+/// The name that others read. Some providers send the address where the name goes, whole or inside it, and only the owners may see that.
+/// `email`: of this person, when they are on the list. Without a name that can be shown, it is the first word of the address.
+fn shown(name: &str, email: Option<&str>) -> String {
+    let name = plain(name);
+    let tells = |n: &str| {
+        let (n, email) = (n.to_lowercase(), email.map(str::to_lowercase));
+        // Also without the sign, as in `ana.souza at example.com`, or only all that comes before it.
+        n.contains(at_sign) || email.as_deref().and_then(|e| e.split_once('@')).is_some_and(|(own, domain)| n.contains(domain) || n == own && first_word(own) != own)
+    };
+    match name {
+        Some(n) if !tells(&n) => n,
+        // Of somebody who left the list, the only address there is may be the one in the name.
+        n => first_word(email.or(n.as_deref().and_then(|n| n.split_whitespace().find(|w| w.contains(at_sign)))).unwrap_or_default()),
+    }
+}
+/// Before anybody reads them: names from when an address could still be one.
+pub fn clean_names(c: &Connection) -> rusqlite::Result<()> {
+    let all: Vec<(String, Option<String>, String)> = c.prepare("SELECT id,email,name FROM people_names")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+    for (id, email, name) in all {
+        let good = shown(&name, email.as_deref());
+        if good != name {
+            c.execute("UPDATE people_names SET name=?2 WHERE id=?1 AND name=?3", [&id, &good, &name])?;
+        }
+    }
+    Ok(())
+}
 /// A name as a card shows it: one line, and nothing that nobody sees.
 fn plain(name: &str) -> Option<String> {
     let hidden = |c: char| {
@@ -177,7 +215,7 @@ impl Access {
             if t.query_row("SELECT count(*) FROM people", [], |r| r.get::<_, i64>(0))? > PEOPLE {
                 return fail(422, "too_many_people", "The list is full. Remove somebody first.");
             }
-            t.execute("INSERT OR IGNORE INTO people_names VALUES(?1,?2,?3)", params![util::new_id(), email, email.split('@').next()])?;
+            t.execute("INSERT OR IGNORE INTO people_names VALUES(?1,?2,?3)", params![util::new_id(), email, first_word(&email)])?;
             t.execute("DELETE FROM people_spaces WHERE email=?1", [&email])?;
             for s in spaces.iter().filter(|_| !owner) {
                 t.execute("INSERT OR IGNORE INTO people_spaces VALUES(?1,?2)", [&email, s])?;
@@ -246,8 +284,8 @@ impl Access {
         if t.query_row("SELECT account FROM people_accounts WHERE email=?1 AND provider=?2", [email, provider], |r| r.get::<_, String>(0))? != account {
             return Ok(Opened::OtherAccount);
         }
-        if let Some(name) = name.and_then(plain) {
-            t.execute("UPDATE people_names SET name=?2 WHERE email=?1", [email, &name])?;
+        if let Some(name) = name.filter(|n| plain(n).is_some()) {
+            t.execute("UPDATE people_names SET name=?2 WHERE email=?1", [email, &shown(name, Some(email))])?;
         }
         let s = util::random(32);
         t.execute("DELETE FROM people_sessions WHERE expires<?1", [util::now_s()])?;
@@ -255,9 +293,9 @@ impl Access {
         t.commit()?;
         Ok(Opened::In(s))
     }
-    /// The name on a card, also of somebody who is not on the list any more.
+    /// The name on a card, also of somebody who is not on the list any more. `None`: there is none that can be shown.
     pub fn name_of(&self, id: &str) -> Res<Option<String>> {
-        Ok(lock(&self.con).query_row("SELECT name FROM people_names WHERE id=?1", [id], |r| r.get(0)).optional()?)
+        Ok(lock(&self.con).query_row("SELECT name FROM people_names WHERE id=?1 AND name<>''", [id], |r| r.get(0)).optional()?)
     }
     /// Who holds this session, as the list is now: what an owner changes is true for the next request.
     pub fn session_person(&self, s: &str) -> Res<Option<Person>> {
@@ -345,6 +383,7 @@ mod tests {
             ("DELETE", "/api/cards/a/work"),
             ("GET", "/api/cards/a/comments"),
             ("POST", "/api/cards/a/comments"),
+            ("DELETE", "/api/cards/a/comments/1"),
             ("GET", "/api/cards/a/history"),
             ("POST", "/api/cards/a/archive"),
             ("DELETE", "/api/cards/a/archive"),
@@ -368,7 +407,8 @@ mod tests {
             ("POST", "/api/t3/find"),
             ("GET", "/api/cards/a/something-new"),
             ("POST", "/api/cards/a/work/more"),
-            ("DELETE", "/api/cards/a/comments/1"),
+            ("GET", "/api/cards/a/comments/1"),
+            ("DELETE", "/api/cards/a/comments/1/more"),
             ("POST", "/api/archive"),
             ("PATCH", "/api/rules"),
             ("GET", "/api/something-new"),
@@ -388,6 +428,30 @@ mod tests {
         a.set_person("bo@example.com", true, false, &[], By::Board(None)).unwrap();
         assert!(a.remove_person("Ana@Example.com", By::Board(None)).unwrap() && a.remove_person("bo@example.com", By::Terminal).unwrap());
         assert!(!a.remove_person("bo@example.com", By::Terminal).unwrap() && a.people().unwrap().is_empty());
+    }
+    #[test]
+    fn an_address_is_never_a_name() {
+        let own = Some("ana.souza@example.com");
+        for (name, email, want) in [
+            ("Ana Souza", own, "Ana Souza"),
+            ("Ana de Souza", None, "Ana de Souza"),
+            ("ana.souza@example.com", own, "ana"),
+            ("Ana.Souza@Example.com", own, "ana"),
+            ("Ana Souza (ana.souza@example.com)", own, "ana"),
+            ("ana.souza\u{200b}@\u{200b}example.com", own, "ana"),
+            ("ana.souza\u{ff20}example.com", own, "ana"),
+            ("ana.souza at example.com", own, "ana"),
+            ("ana.souza%40example.com", own, "ana"),
+            ("Ana.Souza", own, "ana"),
+            ("another@example.org", own, "ana"),
+            ("", own, "ana"),
+            ("Bo", Some("bo@example.com"), "Bo"),
+            ("bo.lima@example.com", None, "bo"),
+            ("Bo Lima <bo.lima@example.com>", None, "bo"),
+            ("2024@example.com", Some("2024@example.com"), ""),
+        ] {
+            assert_eq!(shown(name, email), want, "{name:?} {email:?}");
+        }
     }
     #[test]
     fn a_name_is_of_one_person_or_of_nobody() {

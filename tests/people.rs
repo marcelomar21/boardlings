@@ -37,7 +37,7 @@ async fn status(port: u16, method: &str, path: &str, who: &(&str, String), body:
 /// Any answer but a refusal: the route itself has tests of its own.
 const DOES: u16 = 0;
 /// Method, path, body, and what comes of it for: nobody, an agent of the studio, a guest of the studio, an owner.
-/// `{here}` is a new card of the studio, with the comment `{said}`, `{done}` one that is done, and `{there}` one of the main space.
+/// `{here}` is a new card of the studio, with the comment `{said}` of somebody and `{own}` of the guest, `{done}` one that is done, and `{there}` one of the main space.
 const TABLE: &[(&str, &str, &str, [u16; 4])] = &[
     // Open to anyone.
     ("GET", "/health", "", [200, 200, 200, 200]),
@@ -105,6 +105,7 @@ const TABLE: &[(&str, &str, &str, [u16; 4])] = &[
     ("DELETE", "/api/cards/{there}/archive?space=studio", "", [401, 403, 404, 404]),
     // Only for the owners.
     ("DELETE", "/api/cards/{here}/comments/{said}?space=studio", "", [401, 403, 403, 200]),
+    ("DELETE", "/api/cards/{here}/comments/{own}?space=studio", "", [401, 403, 200, 200]),
     ("DELETE", "/api/cards/{there}/comments/{said}?space=main", "", [401, 404, 404, 404]),
     ("POST", "/api/archive?space=studio", "", [401, 403, 403, 200]),
     ("POST", "/api/archive?space=main", "", [401, 404, 404, 200]),
@@ -165,7 +166,9 @@ async fn every_route_for_every_role() {
             let card = |space: &str, column: &str| b.app.spaces.get(space).unwrap().store.create(&Actor::You(None), &json!({ "title": "A card", "column": column })).unwrap().id;
             let here = card("studio", "next");
             let said = b.app.spaces.get("studio").unwrap().store.comment(&Actor::You(None), &here, &json!({ "text": "A comment" })).unwrap()["id"].to_string();
-            let path = path.replace("{here}", &here).replace("{said}", &said).replace("{done}", &card("studio", "done")).replace("{there}", &card("main", "next"));
+            let bo = Actor::Guest(b.app.access.person(BO).unwrap().unwrap().id);
+            let own = b.app.spaces.get("studio").unwrap().store.comment(&bo, &here, &json!({ "text": "Of the guest" })).unwrap()["id"].to_string();
+            let path = path.replace("{here}", &here).replace("{said}", &said).replace("{own}", &own).replace("{done}", &card("studio", "done")).replace("{there}", &card("main", "next"));
             b.app.access.set_person(CY, false, false, &["main".into()], By::Terminal).unwrap();
             let who = match *role {
                 "nobody" => ("Cookie", String::new()),
@@ -697,6 +700,169 @@ async fn a_card_says_who_to_each_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn comments_the_history_the_proof_and_the_archive_say_who() {
+    let (b, p) = with_guest(Setup { spare_key: true, ..Default::default() }).await;
+    p.set(|o| o.claims = Box::new(|c| c["name"] = json!("Ana Souza")));
+    let (ana, bo) = (b.inside(&p, ANA).await, cookie(&b, BO));
+    b.app.access.set_person(CY, false, false, &["studio".into()], By::Terminal).unwrap();
+    let cy = cookie(&b, CY);
+    let key = b.app.access.new_key("printer", false, "studio").unwrap();
+    let access_key = b.app.access.new_access_key().unwrap();
+    let spare = session(&b.at("", "POST", "/enter", Some(json!({ "key": access_key }))).await);
+    let (you, someone, agent) = (json!({ "kind": "you" }), json!({ "kind": "person" }), json!({ "kind": "agent", "name": "printer" }));
+    let person = |n: &str| json!({ "kind": "person", "name": n });
+    let tool = async |name: &str, args: Value| {
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
+        b.with_key(&key, "POST", "/mcp", call).await.json()["result"]["structuredContent"].clone()
+    };
+    // Bo is the person this space belongs to, which gives no right over what the others wrote.
+    b.at(&ana, "PATCH", "/api/rules?space=studio", Some(json!({ "owner": "Bo", "personTag": "needs-bo" }))).await;
+
+    let mut his = line(&b, &bo, "studio").await;
+    let made = b.at(&bo, "POST", "/api/cards", Some(json!({ "title": "Water the plants", "column": "done", "proof": "Seen on Monday" }))).await.json();
+    assert_eq!((&made["madeBy"], &made["provedBy"], made.get("changedBy")), (&you, &you, None));
+    let id = made["id"].as_str().unwrap().to_string();
+    let path = |more: &str| format!("/api/cards/{id}{more}?space=studio");
+    let mut said = vec![];
+    for (who, text) in [(&bo, "One"), (&ana, "Two"), (&spare, "Three")] {
+        let r = b.at(who, "POST", &path("/comments"), Some(json!({ "text": text }))).await;
+        assert_eq!((r.status, &r.json()["who"]), (201, if text == "Three" { &someone } else { &you }), "{}", r.body);
+        said.push(r.json()["id"].to_string());
+    }
+    let four = tool("comment_add", json!({ "id": id, "text": "Four" })).await;
+    assert_eq!(four["who"], agent);
+    said.push(four["id"].to_string());
+    let heard = his.until("Four").await;
+    for who in [&you, &person("Ana Souza"), &someone, &agent] {
+        assert!(heard.contains(&format!("\"who\":{who}")), "{who}: {heard}");
+    }
+
+    let whos = |v: &Value| v.as_array().unwrap().iter().map(|l| l["who"].clone()).collect::<Vec<_>>();
+    let talk = async |who: &str| whos(&b.at(who, "GET", &path("/comments"), None).await.json()["comments"]);
+    assert_eq!(talk(&bo).await, [you.clone(), person("Ana Souza"), someone.clone(), agent.clone()]);
+    assert_eq!(talk(&ana).await, [person("bo"), you.clone(), someone.clone(), agent.clone()]);
+    for who in [&cy, &spare] {
+        assert_eq!(talk(who).await, [person("bo"), person("Ana Souza"), someone.clone(), agent.clone()]);
+    }
+
+    // The proof is of whoever gave it, and changing something else does not make it somebody else's.
+    b.at(&bo, "PATCH", &path(""), Some(json!({ "proof": "Seen on Tuesday" }))).await;
+    b.at(&cy, "PATCH", &path(""), Some(json!({ "note": "The big ones" }))).await;
+    let away = b.at(&ana, "POST", &path("/archive"), Some(json!({}))).await.json();
+    assert_eq!((&away["archivedBy"], &away["provedBy"], &away["changedBy"]), (&you, &person("bo"), &person("cy")));
+    let stored = async |who: &str| b.at(who, "GET", "/api/archive?space=studio", None).await.json()["cards"][0].clone();
+    let (by_bo, by_ana) = (stored(&bo).await, stored(&ana).await);
+    assert_eq!((&by_bo["archivedBy"], &by_bo["provedBy"], &by_ana["archivedBy"], &by_ana["provedBy"]), (&person("Ana Souza"), &you, &you, &person("bo")));
+    assert_eq!(tool("archive_read", json!({})).await["cards"][0]["archivedBy"], person("Ana Souza"));
+    let story = async |who: &str| whos(&b.at(who, "GET", &path("/history"), None).await.json()["history"]);
+    assert_eq!(story(&bo).await, [you.clone(), you.clone(), person("cy"), person("Ana Souza")]);
+    assert_eq!(story(&ana).await, [person("bo"), person("bo"), person("cy"), you.clone()]);
+    let read = tool("card_read", json!({ "id": id })).await;
+    assert_eq!((whos(&read["comments"]), whos(&read["history"])), (talk(&cy).await, vec![person("bo"), person("bo"), person("cy"), person("Ana Souza")]));
+    assert_eq!((&read["card"]["provedBy"], &read["card"]["archivedBy"]), (&person("bo"), &person("Ana Souza")));
+    // Back on the board nobody put it away, and another proof is of somebody else.
+    let back = b.at(&bo, "DELETE", &path("/archive"), Some(json!({}))).await.json();
+    assert!(back.get("archivedBy").is_none() && back["provedBy"] == you, "{back}");
+    let again = b.at(&ana, "PATCH", &path(""), Some(json!({ "proof": "Seen on Friday" }))).await.json();
+    assert_eq!(again["provedBy"], you);
+    assert!(b.at(&ana, "PATCH", &path(""), Some(json!({ "column": "next" }))).await.json().get("provedBy").is_none());
+
+    // No address and no id gets to a guest, to an agent or into the page of an owner.
+    let ids: Vec<String> = b.app.access.people().unwrap().into_iter().map(|p| p.id).collect();
+    let mut all = vec![heard, read.to_string(), by_bo.to_string(), by_ana.to_string()];
+    for more in ["/comments", "/history"] {
+        for who in [&bo, &ana] {
+            all.push(b.at(who, "GET", &path(more), None).await.body);
+        }
+        all.push(b.with_key(&key, "GET", &path(more), json!({})).await.body);
+    }
+    for text in &all {
+        assert!(!text.contains('@') && !text.contains("account") && !ids.iter().any(|i| text.contains(i)), "{text}");
+    }
+
+    // Each one takes out what they wrote, and an owner takes out any.
+    let gone = async |who: &str, n: usize| {
+        let r = b.at(who, "DELETE", &path(&format!("/comments/{}", said[n])), Some(json!({}))).await;
+        (r.status, r.json()["error"].as_str().unwrap_or("").to_string())
+    };
+    let no = || (403, "not_yours".to_string());
+    assert_eq!((gone(&bo, 1).await, gone(&bo, 2).await, gone(&bo, 3).await, gone(&cy, 0).await), (no(), no(), no(), no()));
+    assert_eq!(b.with_key(&key, "DELETE", &path(&format!("/comments/{}", said[3])), json!({})).await.json()["error"], "person_only");
+    assert_eq!(talk(&ana).await.len(), 4);
+    assert_eq!((gone(&bo, 0).await.0, gone(&bo, 0).await.0, gone(&ana, 1).await.0, gone(&ana, 2).await.0, gone(&spare, 3).await.0), (200, 404, 200, 200, 200));
+    assert!(talk(&ana).await.is_empty());
+    // Whoever left the list and came back is somebody new, also for what they wrote.
+    let last = b.at(&bo, "POST", &path("/comments"), Some(json!({ "text": "Five" }))).await.json()["id"].to_string();
+    b.app.access.remove_person(BO, By::Terminal).unwrap();
+    b.app.access.set_person(BO, false, false, &["studio".into()], By::Terminal).unwrap();
+    let bo = cookie(&b, BO);
+    assert_eq!(b.at(&bo, "DELETE", &path(&format!("/comments/{last}")), Some(json!({}))).await.status, 403);
+    assert_eq!(talk(&bo).await, [person("bo")]);
+}
+
+/// Some providers send the address where the name goes. Only the owners may see an address.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_in_the_place_of_a_name_reaches_nobody() {
+    let (b, p) = with_guest(Setup::default()).await;
+    let address = "ana.souza@example.com";
+    b.app.access.set_person(address, true, false, &[], By::Terminal).unwrap();
+    let (bo, key) = (cookie(&b, BO), b.app.access.new_key("printer", false, "studio").unwrap());
+    let person = json!({ "kind": "person", "name": "ana" });
+    let mut his = line(&b, &bo, "studio").await;
+    let look = async |id: &str| {
+        let path = |more: &str| format!("/api/cards/{id}{more}");
+        let mut all = vec![];
+        for path in ["/api/archive".to_string(), path("/comments"), path("/history")] {
+            all.push(b.at(&bo, "GET", &path, None).await.body);
+            all.push(b.with_key(&key, "GET", &path, json!({})).await.body);
+        }
+        for (name, args) in [("card_read", json!({ "id": id })), ("archive_read", json!({})), ("board_read", json!({ "column": "done" }))] {
+            let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
+            all.push(b.with_key(&key, "POST", "/mcp", call).await.body);
+        }
+        all.push(b.with_key(&key, "GET", "/api/board", json!({})).await.body);
+        // On the board they read their own, and only that one.
+        all.push(b.at(&bo, "GET", "/api/board", None).await.body.replace(BO, ""));
+        all
+    };
+    let safe = |all: &[String]| {
+        for text in all {
+            assert!(!text.contains('@') && !text.contains("example.com") && !text.contains("souza") && !text.contains("Souza"), "{text}");
+        }
+    };
+    let mut id = String::new();
+    for (n, name) in ["ana.souza@example.com", "Ana.Souza@Example.com", "Ana Souza <ana.souza@example.com>", "ana.souza at example.com", "ana.souza"].into_iter().enumerate() {
+        p.set(|o| o.claims = Box::new(move |c| c["name"] = json!(name)));
+        let ana = b.inside(&p, address).await;
+        let title = format!("Card {n}");
+        id = b.at(&ana, "POST", "/api/cards?space=studio", Some(json!({ "title": title, "column": "done", "proof": "Seen" }))).await.json()["id"].as_str().unwrap().into();
+        b.at(&ana, "POST", &format!("/api/cards/{id}/comments?space=studio"), Some(json!({ "text": format!("Comment {n}") }))).await;
+        if n % 2 == 0 {
+            b.at(&ana, "POST", &format!("/api/cards/{id}/archive?space=studio"), Some(json!({}))).await;
+        }
+        let said = b.at(&bo, "GET", &format!("/api/cards/{id}/comments"), None).await.json();
+        assert_eq!(said["comments"][0]["who"], person, "{name}");
+        safe(&look(&id).await);
+        safe(&[his.until(&format!("Comment {n}")).await]);
+        // An owner has the address, where the list of people is.
+        assert!(b.at(&ana, "GET", "/api/people", None).await.body.contains(address));
+    }
+    // One that was already stored like that, also of somebody who has left the list since.
+    let file = b.dir.0.join("board.db");
+    let sql = rusqlite::Connection::open(&file).unwrap();
+    for left in [false, true] {
+        if left {
+            b.app.access.remove_person(address, By::Terminal).unwrap();
+        }
+        assert_eq!(sql.execute("UPDATE people_names SET name=?1 WHERE name='ana' AND id<>(SELECT id FROM people_names WHERE email=?2)", [address, ANA]).unwrap(), 1);
+        assert!(look(&id).await.join("").contains(address), "the test would see it");
+        boardlings::access::Access::open(Some(&file)).unwrap();
+        safe(&look(&id).await);
+        assert_eq!(sql.query_row("SELECT count(*) FROM people_names WHERE instr(name,'@')>0", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn without_accounts_a_card_says_nothing_new() {
     let b = board(Setup::default()).await;
     let key = b.app.access.new_key("printer", false, "main").unwrap();
@@ -704,7 +870,10 @@ async fn without_accounts_a_card_says_nothing_new() {
     b.app.access.set_person(ANA, true, false, &[], By::Terminal).unwrap();
     let ana = b.app.access.person(ANA).unwrap().unwrap().id;
     let store = &b.app.spaces.get("main").unwrap().store;
-    let old = store.create(&boardlings::store::Actor::You(Some(ana.clone())), &json!({ "title": "From before" })).unwrap().id;
+    let old = store.create(&Actor::You(Some(ana.clone())), &json!({ "title": "From before" })).unwrap().id;
+    let done = store.create(&Actor::Guest(ana.clone()), &json!({ "title": "Done before", "column": "done", "proof": "Seen" })).unwrap().id;
+    store.comment(&Actor::Guest(ana.clone()), &done, &json!({ "text": "It went well" })).unwrap();
+    store.archive(&Actor::You(Some(ana.clone())), &done).unwrap();
     let mut live = Live::open(b.port, &format!("/api/live?since={}", b.state().await["seq"]), "").await;
     let answers = [
         b.send("POST", "/api/cards", json!({ "title": "Mine" })).await,
@@ -712,9 +881,18 @@ async fn without_accounts_a_card_says_nothing_new() {
         b.send("PATCH", &format!("/api/cards/{old}"), json!({ "title": "The last one" })).await,
         b.get("/api/board").await,
         b.get("/api/board?space=all").await,
+        b.get("/api/archive").await,
+        b.get("/api/queue").await,
+        b.get(&format!("/api/cards/{done}/comments")).await,
+        b.get(&format!("/api/cards/{done}/history")).await,
+        b.with_key(&key, "GET", &format!("/api/cards/{done}/comments"), json!({})).await,
+        b.send("DELETE", &format!("/api/cards/{done}/archive"), json!({})).await,
+        b.send("DELETE", &format!("/api/cards/{done}/comments/1"), json!({})).await,
     ];
+    assert_eq!((answers[7].json()["comments"][0]["who"].clone(), answers[8].json()["history"][1]["who"].clone()), (json!({ "kind": "you" }), json!({ "kind": "you" })));
+    assert_eq!(answers[11].status, 200);
     let heard = live.until("The last one").await;
     for text in answers.iter().map(|r| &r.body).chain([&heard]) {
-        assert!(!text.contains("madeBy") && !text.contains("changedBy") && !text.contains(&ana), "{text}");
+        assert!(!["madeBy", "changedBy", "provedBy", "archivedBy", "account", "person\"", &ana].iter().any(|x| text.contains(x)), "{text}");
     }
 }

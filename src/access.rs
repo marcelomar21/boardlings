@@ -110,8 +110,9 @@ impl Access {
              INSERT OR IGNORE INTO spaces(id) VALUES('main');",
         )?;
         c.execute_batch(crate::people::TABLES)?;
-        // People from before names.
-        c.execute("INSERT INTO people_names SELECT lower(hex(randomblob(8))),email,substr(email,1,instr(email,'@')-1) FROM people WHERE email NOT IN (SELECT email FROM people_names WHERE email IS NOT NULL)", [])?;
+        // People from before names. `clean_names` finds them one that can be shown.
+        c.execute("INSERT INTO people_names SELECT lower(hex(randomblob(8))),email,email FROM people WHERE email NOT IN (SELECT email FROM people_names WHERE email IS NOT NULL)", [])?;
+        crate::people::clean_names(&c)?;
         // Keys from before this column see no T3 Code either.
         add_column(&c, "keys", "t3", "INTEGER NOT NULL DEFAULT 0")?;
         // Keys from before this column open the main space.

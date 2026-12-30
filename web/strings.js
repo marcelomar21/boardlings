@@ -86,7 +86,7 @@ const en = {
   errRefused: "The questions of this space changed. Your text is still here: try again.", errSameAsk: "Two questions have the same name.", errTags: "A card has up to 10 tags, each of up to 30 characters.",
 
   comments: "Comments", commentsNone: "No comments yet.", commentCount: { one: "{n} comment", other: "{n} comments" }, fieldComment: "Write a comment", commentAdd: "Comment", needComment: "Write the comment.",
-  commentRemove: "Delete the comment by {name}", commentRemoveAsk: "Delete this comment? It cannot be undone.", byYou: "You", byBoard: "The board", errComments: "A card has up to 500 comments.",
+  commentRemove: "Delete the comment by {name}", commentRemoveAsk: "Delete this comment? It cannot be undone.", byYou: "You", bySomeone: "Someone", provedBy: "Proof given by", archivedBy: "Put away by", byBoard: "The board", errComments: "A card has up to 500 comments.",
   sayComment: "{name} commented on {title}",
   history: "History", historyNone: "Nothing changed since the board started to keep a history.", whatCreated: "Created the card.", whatArchived: "Put it in the archive.", whatUnarchived: "Brought it back from the archive.",
   changeFrom: "{field}: from {from} to {to}", changeTo: "{field}: {to}", changeGone: "{field}: removed. It was {from}",
@@ -300,7 +300,7 @@ const pt = {
   errRefused: "As perguntas deste espaço mudaram. Seu texto continua aqui: tente de novo.", errSameAsk: "Duas perguntas têm o mesmo nome.", errTags: "Um cartão tem até 10 etiquetas, cada uma com até 30 letras.",
 
   comments: "Comentários", commentsNone: "Nenhum comentário ainda.", commentCount: { one: "{n} comentário", other: "{n} comentários" }, fieldComment: "Escrever um comentário", commentAdd: "Comentar", needComment: "Escreva o comentário.",
-  commentRemove: "Apagar o comentário de {name}", commentRemoveAsk: "Apagar este comentário? Não dá para desfazer.", byYou: "Você", byBoard: "O painel", errComments: "Um cartão tem até 500 comentários.",
+  commentRemove: "Apagar o comentário de {name}", commentRemoveAsk: "Apagar este comentário? Não dá para desfazer.", byYou: "Você", bySomeone: "Alguém", provedBy: "Prova dada por", archivedBy: "Guardado por", byBoard: "O painel", errComments: "Um cartão tem até 500 comentários.",
   sayComment: "{name} comentou em {title}",
   history: "Histórico", historyNone: "Nada mudou desde que o painel passou a guardar o histórico.", whatCreated: "Criou o cartão.", whatArchived: "Guardou no arquivo.", whatUnarchived: "Trouxe de volta do arquivo.",
   changeFrom: "{field}: de {from} para {to}", changeTo: "{field}: {to}", changeGone: "{field}: retirado. Era {from}",

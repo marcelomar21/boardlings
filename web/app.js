@@ -2,6 +2,7 @@
 import { Source, RequestError, cardIn, inTheSpace } from "/data.js";
 import { S, current, here, guest, showPick, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName, missingNames } from "/board.js";
 import { mountPanel, openCard, openNew, openT3, openSettings, openFinish, openArchive, openResting, refresh, explain } from "/panel.js";
+import { author } from "/talk.js";
 import { forgetText } from "/form.js";
 import { counts } from "/machines.js";
 import { mountPeople } from "/people.js";
@@ -130,7 +131,7 @@ function receive(event) {
     if (event.agent) S.agents.set(event.agent.id, event.agent);
     if (event.t3) S.t3 = event.t3;
     if (event.card) place(event.card, event.type); else render();
-    if (event.comment && event.card && here(event.card) && event.comment.who.kind !== "you") say(t("sayComment", { name: event.comment.who.name, title: event.card.title }));
+    if (event.comment && event.card && here(event.card) && event.comment.who.kind !== "you") say(t("sayComment", { name: author(event.comment.who), title: event.card.title }));
   }
   refresh();
 }

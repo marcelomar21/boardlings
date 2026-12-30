@@ -93,17 +93,21 @@ if ("signin-unlink-panel signin-other-account signin-people-panel".includes(only
   accounts.renewed.add("eve@example.com");
 }
 // A card of hers, which he changed.
-const BY = "Order the frames";
-if ("signin-by-panel".includes(only)) {
+const BY = "Encomendar as molduras";
+if (["signin-by-panel", "signin-by-talk-panel", "signin-by-archive-panel"].some((name) => name.includes(only))) {
   accounts.names["ana@example.com"] = "Ana Souza";
   accounts.names["bo@example.com"] = "Bo Lima";
   const write = (method, path, body) => fetch(path, { method, headers: { "X-Boardlings": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json());
-  let id;
-  for (const [email, ask] of [["ana@example.com", () => ["POST", "/api/cards?space=studio", { title: BY, note: "Three of 30 by 40.", column: "you" }]], ["bo@example.com", () => ["PATCH", `/api/cards/${id}?space=studio`, { note: "Three of 30 by 40, in oak." }]], ["ana@example.com", null]]) {
+  let id, other;
+  for (const [email, ask] of [["ana@example.com", () => ["POST", "/api/cards?space=studio", { title: BY, note: "Três de 30 por 40.", column: "you" }]], ["bo@example.com", () => ["PATCH", `/api/cards/${id}?space=studio`, { note: "Três de 30 por 40, em carvalho." }]], ["ana@example.com", null]]) {
     const p = await browser.page({ anyCertificate: true });
     await p.go(signed.url);
     await enterAs(p, email);
     if (ask) id = (await p.run(write, ...ask())).id;
+    if (ask) await p.run(write, "POST", `/api/cards/${id}/comments?space=studio`, { text: email.startsWith("ana") ? "Pode ser em carvalho?" : "Pode. Já pedi três." });
+    // He finished another one, and she put it away.
+    if (email.startsWith("bo")) other = (await p.run(write, "POST", "/api/cards?space=studio", { title: "Lixar o batente", column: "done", proof: "Vi pronto na terça." })).id;
+    if (!ask) await p.run(write, "POST", `/api/cards/${other}/archive?space=studio`, {});
     await p.close();
   }
 }
@@ -186,6 +190,8 @@ try {
     await shoot(`signin-remove-panel-${look}`, signed, door, [as("ana@example.com"), people, (p) => p.click(".person:nth-child(2) .button.danger", "Tirar")]);
     await shoot(`signin-unlink-panel-${look}`, signed, door, [as("ana@example.com"), people, (p) => p.click(".person:nth-child(4) .button.danger", "Desvincular")]);
     await shoot(`signin-by-panel-${look}`, signed, door, [as("bo@example.com"), (p) => p.click(".card-open", BY)]);
+    await shoot(`signin-by-archive-panel-${look}`, signed, door, [as("bo@example.com"), cards, tab("done"), (p) => p.click("#column-done .stored-open"), (p) => p.click(".stored summary", "Lixar o batente"), (p) => p.click(".stored .fold > summary", "Histórico"), (p) => p.has(".stored .said li", "Criou")]);
+    await shoot(`signin-by-talk-panel-${look}`, signed, door, [as("bo@example.com"), (p) => p.click(".card-open", BY), (p) => p.has(".talk li", "carvalho"), (p) => p.click(".fold > summary", "Histórico"), (p) => p.has(".said li", "Criou"), (p) => p.run(() => document.querySelector(".talk").scrollIntoView())]);
     await shoot(`signin-other-account-${look}`, signed, door, [(p) => p.click("#account-go"), (p) => p.click("a", "eve@"), (p) => p.until("the refusal", () => document.querySelector(".after"))]);
     await shoot(`machines-working-${look}`, group, page, [cards, tab("working")]);
     await shoot(`machines-card-${look}`, group, page, [(p) => p.click(".card-open", "Which units")]);

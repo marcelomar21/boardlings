@@ -151,7 +151,8 @@ Good to know:
 - A session lasts seven days on each device. **Sign out** ends that one, and **Sign out of all devices** ends all of that person.
 - Closing an account at the provider does not end a session that is already here. Remove the person from the list too.
 - The list knows people by email address, and keeps the first account that comes in with each one. If your provider gives an old address to somebody new, they do not get in. When it is the same person with a new account, unlink the old one: **Unlink account** under **People**, or `boardlings people release`. Each provider has accounts of its own, so after a change of provider the first one to come in counts again.
-- Each card says who made it and who changed it last, by the name of their account. The others on the board read that name, and only the owners see the addresses.
+- Each card says who made it, who changed it, who gave the proof and who put it away, and so do its comments and its history, by the name of their account. The others on the board read that name, and only the owners see the addresses. When the account has no name, or has the address in its place, the others read the first word of the address: `ana` for `ana.souza@example.com`.
+- Each person deletes their own comments, and an owner deletes any.
 - If the provider stops answering, whoever is inside goes on working. Only new sign-ins wait.
 - `--spare-key` keeps the access key as a second door, for the day the provider is the problem. Whoever has the key enters as an owner. Without this option the key opens nothing.
 - To go back to one key for everybody, start without `--sign-in`. The list stays, and lets nobody in meanwhile.

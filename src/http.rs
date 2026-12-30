@@ -5,7 +5,7 @@ use crate::people::{guest_may, owner_only, sign_in_first, Person};
 use crate::said::Notice;
 use crate::signin::{self, SignIn};
 use crate::spaces::{no_space, Space, Spaces};
-use crate::store::{Actor, Card, Fail, News, Res, Source};
+use crate::store::{Actor, Card, Fail, News, Res, Source, ACCOUNT, BY};
 use crate::t3::T3;
 use crate::util::lock;
 use axum::body::Body;
@@ -135,47 +135,58 @@ impl App {
         b["t3"] = if sees.t3 { json!(self.t3.status(Some(&s.id))) } else { Value::Null };
         b["rules"] = self.rules(s, sees, b["rules"].take());
         sees.trim(&mut b);
-        self.sign(&mut b, sees)?;
+        self.sign(&mut b, sees);
         self.tell_who(&mut b, sees);
         Ok(b)
     }
     /// One card, as the answer to whoever changed it.
-    pub fn card(&self, sees: &Sees, c: &Card) -> Res<Value> {
-        let mut v = json!({ "card": c });
-        self.sign(&mut v, sees)?;
-        Ok(v["card"].take())
+    pub fn card(&self, sees: &Sees, c: &Card) -> Value {
+        self.signed(sees, json!({ "card": c }))["card"].take()
     }
-    /// Says who made each card in `v` and who changed it last: `you` to that person, and a name to the others. Somebody is only ever named to
-    /// whoever sees a card of theirs, and only by that name. Without accounts nobody is told apart, so nothing is said.
-    fn sign(&self, v: &mut Value, sees: &Sees) -> Res<()> {
-        let mut names: HashMap<String, Option<String>> = HashMap::new();
+    pub fn signed(&self, sees: &Sees, mut v: Value) -> Value {
+        self.sign(&mut v, sees);
+        v
+    }
+    /// Says who did each thing in `v`: who made, changed, proved and put away a card, who wrote a comment and who is in a line of the history.
+    /// `you` to that person, and a name to the others. Somebody is only ever named to whoever sees something they did, and only by that name.
+    /// Without accounts nobody is told apart, so all of it is as it was before them.
+    fn sign(&self, v: &mut Value, sees: &Sees) {
         let me = sees.person.as_ref().map(|p| p.id.as_str());
-        let sign = |card: &mut Value| {
-            let Some(card) = card.as_object_mut() else { return Ok(()) };
-            for field in ["madeBy", "changedBy"] {
-                let Some(who) = card.get_mut(field) else { continue };
-                if self.signin.is_none() {
-                    card.remove(field);
-                } else if who["kind"] == "person" {
-                    let id = who["id"].as_str().unwrap_or_default().to_string();
-                    if me == Some(id.as_str()) {
-                        *who = json!({ "kind": "you" });
-                        continue;
+        let mut names: HashMap<String, Option<String>> = HashMap::new();
+        let mut person = |id: &str| -> Option<Value> {
+            if me == Some(id) {
+                return Some(json!({ "kind": "you" }));
+            }
+            // A name that cannot be read now is as good as not known. An id never takes its place.
+            let name = names.entry(id.into()).or_insert_with(|| self.access.name_of(id).ok().flatten());
+            name.as_ref().map(|n| json!({ "kind": "person", "name": n }))
+        };
+        for (key, all) in v.as_object_mut().into_iter().flatten() {
+            let all: Vec<&mut Value> = match all {
+                Value::Array(l) => l.iter_mut().collect(),
+                one => vec![one],
+            };
+            let of_card = matches!(key.as_str(), "card" | "cards");
+            if !of_card && !matches!(key.as_str(), "comment" | "comments" | "history") {
+                continue;
+            }
+            for x in all.into_iter().filter_map(Value::as_object_mut) {
+                for field in BY.iter().filter(|_| of_card) {
+                    let Some(who) = x.remove(*field).filter(|_| self.signin.is_some()) else { continue };
+                    let who = if who["kind"] == "person" { person(who["id"].as_str().unwrap_or_default()) } else { Some(who) };
+                    if let Some(who) = who {
+                        x.insert((*field).into(), who);
                     }
-                    if !names.contains_key(&id) {
-                        names.insert(id.clone(), self.access.name_of(&id)?);
-                    }
-                    match &names[&id] {
-                        Some(name) => *who = json!({ "kind": "person", "name": name }),
-                        None => _ = card.remove(field),
+                }
+                if !of_card {
+                    let account = x.remove(ACCOUNT);
+                    if self.signin.is_some() && x.get("who").is_some_and(|w| w["kind"] == "you") {
+                        // From before accounts, or with the access key: it was a person, and that is all that is known.
+                        let who = account.as_ref().and_then(Value::as_str).and_then(&mut person);
+                        x.insert("who".into(), who.unwrap_or(json!({ "kind": "person" })));
                     }
                 }
             }
-            Ok::<_, Fail>(())
-        };
-        match v.get_mut("cards").and_then(Value::as_array_mut) {
-            Some(all) => all.iter_mut().try_for_each(sign),
-            None => v.get_mut("card").map_or(Ok(()), sign),
         }
     }
     /// The rules of a space. A guest also hears whether they are the person that the space belongs to.
@@ -229,7 +240,7 @@ impl App {
         }
         let mut b = json!({ "seq": seq, "now": crate::util::now(), "locked": self.locked, "spaces": list, "list": mark, "rules": rules, "cards": cards, "agents": agents, "t3": t3 });
         sees.trim(&mut b);
-        self.sign(&mut b, sees)?;
+        self.sign(&mut b, sees);
         self.tell_who(&mut b, sees);
         Ok(b)
     }
@@ -441,12 +452,12 @@ async fn board(State(a): S, Extension(scope): In, Extension(sees): E) -> Res<Jso
     if scope.all { a.boards(&scope, &sees) } else { a.board(scope.one()?, &sees) }.map(Json)
 }
 async fn create(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Input(b): Input) -> Res<Response> {
-    Ok((StatusCode::CREATED, Json(a.card(&sees, &scope.one()?.store.create(&who, &b)?)?)).into_response())
+    Ok((StatusCode::CREATED, Json(a.card(&sees, &scope.one()?.store.create(&who, &b)?))).into_response())
 }
 async fn edit(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok(Json(a.card(&sees, &s.store.edit(&who, &id, &b)?)?).into_response())
+    Ok(Json(a.card(&sees, &s.store.edit(&who, &id, &b)?)).into_response())
 }
 async fn remove(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
     let s = scope.one()?;
@@ -457,55 +468,56 @@ async fn remove(Extension(scope): In, Extension(who): Extension<Actor>, Extensio
 async fn work(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok(Json(a.card(&sees, &s.store.work(&who, &id, &b["step"])?)?).into_response())
+    Ok(Json(a.card(&sees, &s.store.work(&who, &id, &b["step"])?)).into_response())
 }
 async fn stop_work(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Response> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok(Json(a.card(&sees, &s.store.stop_work(&who, &id)?)?).into_response())
+    Ok(Json(a.card(&sees, &s.store.stop_work(&who, &id)?)).into_response())
 }
-async fn comments(Extension(scope): In, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
+async fn comments(State(a): S, Extension(scope): In, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok(Json(json!({ "comments": s.store.comments(&id)? })))
+    Ok(Json(a.signed(&sees, json!({ "comments": s.store.comments(&id)? }))))
 }
-async fn comment(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
+async fn comment(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok((StatusCode::CREATED, Json(s.store.comment(&who, &id, &b)?)).into_response())
+    Ok((StatusCode::CREATED, Json(a.signed(&sees, json!({ "comment": s.store.comment(&who, &id, &b)? }))["comment"].take())).into_response())
 }
 async fn delete_comment(Extension(scope): In, Extension(sees): E, Path((id, n)): Path<(String, i64)>) -> Res<Json<Value>> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    s.store.delete_comment(&id, n)?;
+    let only = sees.person.as_ref().filter(|p| !p.owner).map(|p| p.id.as_str());
+    s.store.delete_comment(&id, n, only)?;
     Ok(Json(json!({ "ok": true })))
 }
-async fn history(Extension(scope): In, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
+async fn history(State(a): S, Extension(scope): In, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok(Json(json!({ "history": s.store.history(&id)? })))
+    Ok(Json(a.signed(&sees, json!({ "history": s.store.history(&id)? }))))
 }
-async fn archived(Extension(scope): In, Query(q): Q) -> Res<Json<Value>> {
+async fn archived(State(a): S, Extension(scope): In, Extension(sees): E, Query(q): Q) -> Res<Json<Value>> {
     let after = q.get("after").map_or(Ok(0), |a| a.parse()).map_err(|_| Fail(422, "bad_field", "after is a number.".into()))?;
-    Ok(Json(scope.one()?.store.archived(q.get("search").map_or("", String::as_str), after)?))
+    Ok(Json(a.signed(&sees, scope.one()?.store.archived(q.get("search").map_or("", String::as_str), after)?)))
 }
 async fn archive_done(Extension(scope): In, Extension(who): Extension<Actor>) -> Res<Json<Value>> {
     Ok(Json(json!({ "archived": scope.one()?.store.archive_done(&who)? })))
 }
-async fn archive(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
+async fn archive(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok(Json(json!(s.store.archive(&who, &id)?)))
+    Ok(Json(a.card(&sees, &s.store.archive(&who, &id)?)))
 }
-async fn unarchive(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
+async fn unarchive(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok(Json(json!(s.store.unarchive(&who, &id)?)))
+    Ok(Json(a.card(&sees, &s.store.unarchive(&who, &id)?)))
 }
-async fn queue(Extension(scope): In) -> Res<Json<Value>> {
-    Ok(Json(json!({ "now": crate::util::now(), "cards": scope.one()?.store.queue()? })))
+async fn queue(State(a): S, Extension(scope): In, Extension(sees): E) -> Res<Json<Value>> {
+    Ok(Json(a.signed(&sees, json!({ "now": crate::util::now(), "cards": scope.one()?.store.queue()? }))))
 }
-async fn take(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Input(b): Input) -> Res<Json<Value>> {
+async fn take(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Input(b): Input) -> Res<Json<Value>> {
     let s = scope.one()?;
     if !b["id"].is_null() && !b["id"].is_string() {
         return Err(Fail(422, "bad_field", "The id has to be text.".into()));
@@ -514,7 +526,7 @@ async fn take(Extension(scope): In, Extension(who): Extension<Actor>, Extension(
     if let Some(id) = id {
         reach(s, &sees, id)?;
     }
-    Ok(Json(json!({ "card": s.store.take(&who, id, &b["step"])? })))
+    Ok(Json(a.signed(&sees, json!({ "card": s.store.take(&who, id, &b["step"])? }))))
 }
 async fn rules(State(a): S, Extension(scope): In, Extension(sees): E) -> Res<Json<Value>> {
     let s = scope.one()?;
@@ -637,12 +649,7 @@ async fn live(State(a): S, Extension(scope): In, Extension(sees): E, h: HeaderMa
     let (who, app) = (sees.clone(), a.clone());
     let change = move |at: &[i64], n: usize, mut v: Value| {
         who.trim(&mut v);
-        if app.sign(&mut v, &who).is_err() {
-            // A name that could not be read now comes with the next reading of the board.
-            for field in ["madeBy", "changedBy"] {
-                v["card"].as_object_mut().map(|c| c.remove(field));
-            }
-        }
+        app.sign(&mut v, &who);
         let id = if all {
             v["space"] = json!(ids[n]);
             ids.iter().zip(at).map(|(id, s)| format!("{id}:{s}")).collect::<Vec<_>>().join(",")

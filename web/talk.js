@@ -4,22 +4,22 @@ import { t, day, when, list } from "/strings.js";
 import { askName, columnName } from "/board.js";
 
 const button = (key, fn, extra = "") => h("button", { type: "button", class: "button " + extra, text: t(key), on: { click: fn } });
-/** You, an agent by its name, or the board itself. */
-const author = (who) => (who?.kind === "you" ? t("byYou") : who?.kind === "agent" ? who.name : t("byBoard"));
+/** You, somebody else or an agent by the name, or the board itself. Of a person from before accounts there is no name. */
+export const author = (who) => (who?.kind === "you" ? t("byYou") : who?.kind === "agent" ? who.name : who?.kind === "person" ? who.name || t("bySomeone") : t("byBoard"));
 const signed = (line, ...more) => h("div", { class: "signed" }, h("strong", { text: author(line.who) }), h("time", { datetime: line.at, text: when(line.at) }), ...more);
 
 /**
  * The comments of a card. `read` brings them, `write` adds one and `erase` takes one out; without those two it is only for reading.
- * `loaded` runs when they are on the screen.
+ * `own`: only the comments of whoever is looking can be taken out.
  */
-export function comments(card, { read, write, erase, explain }) {
+export function comments(card, { read, write, erase, own, explain }) {
   const all = h("ul", { class: "said" }), none = h("p", { class: "quiet", text: t("commentsNone"), hidden: true }), problem = h("p", { class: "problem", role: "alert" }), count = h("span", { class: "hint" });
   const text = h("textarea", { id: "field-comment", rows: 2, maxlength: 4000, "aria-describedby": "problem-comment" }), go = h("button", { class: "button", text: t("commentAdd") });
   problem.id = "problem-comment";
   let shown = -1, turn = 0;
   const line = (x) => {
     const row = h("li", { data: { comment: x.id } }), words = h("p", { class: "note", text: x.text });
-    const bin = erase && h("button", { type: "button", class: "button square small", "aria-label": t("commentRemove", { name: author(x.who) }), title: t("remove"), on: { click: () => {
+    const bin = erase && (!own || x.who.kind === "you") && h("button", { type: "button", class: "button square small", "aria-label": t("commentRemove", { name: author(x.who) }), title: t("remove"), on: { click: () => {
       const no = button("keep", () => { row.replaceChildren(...line(x).childNodes); row.querySelector("button").focus(); });
       row.replaceChildren(signed(x), words, h("div", { class: "actions" }, h("p", { class: "question", role: "alert", text: t("commentRemoveAsk") }), button("remove", async () => {
         try { await erase(x.id); await load(); (text.isConnected ? text : summary).focus(); } catch (error) { problem.textContent = explain(error); }

@@ -4,7 +4,7 @@ import { t, when } from "/strings.js";
 import { refusal, t3Notice } from "/said.js";
 import { cardForm, field } from "/form.js";
 import { rulesForm } from "/settings.js";
-import { comments, history } from "/talk.js";
+import { author, comments, history } from "/talk.js";
 import { archive, proofOf, storable } from "/archive.js";
 import { resting } from "/resting.js";
 import { drawMachines, machineOf, lostText } from "/machines.js";
@@ -44,8 +44,8 @@ function facts(card) {
   else add("state", lostText(card));
   for (const pull of card.pulls || []) add("pull", externalLink(pull.url, {}, pullLabel(pull)));
   // Only where people have accounts. Without them the board does not know who it was.
-  const by = (who) => who && (who.kind === "you" ? t("byYou") : who.name);
-  add("created", when(card.createdAt)); add("createdBy", by(card.madeBy)); add("updated", when(card.updatedAt)); add("updatedBy", by(card.changedBy)); add(card.column === "resting" ? "stopped" : "finished", card.doneAt && when(card.doneAt));
+  const by = (who) => who && author(who);
+  add("created", when(card.createdAt)); add("createdBy", by(card.madeBy)); add("updated", when(card.updatedAt)); add("updatedBy", by(card.changedBy)); add(card.column === "resting" ? "stopped" : "finished", card.doneAt && when(card.doneAt)); add("provedBy", by(card.provedBy));
   return h("dl", { class: "facts" }, ...rows);
 }
 const fold = (key, ...content) => h("details", { class: "fold" }, h("summary", { text: t(key) }), ...content);
@@ -75,7 +75,7 @@ export function openCard(id) {
     return;
   }
   const mine = { kind: "card", id, sig: JSON.stringify(card), version: card.version };
-  const talk = comments(card, { ...said(card), write: (text) => act.comment(card, text), erase: !guest() && ((n) => act.uncomment(card, n)) });
+  const talk = comments(card, { ...said(card), write: (text) => act.comment(card, text), erase: (n) => act.uncomment(card, n), own: guest() });
   const past = card.source !== "demo" && history(card, said(card, "history")); // the example has none
   const f = cardForm(card, async () => {
     const current = S.cards.get(id) || card, changed = f.changes();

@@ -21,7 +21,9 @@ Only with `--sign-in`. Without it none of this exists: `/api/people` is a 404 fo
 - `POST /enter` answers 403 `no_access_key`, unless the board has `--spare-key`. Whoever enters with the key has the rights of an owner.
 - `GET /api/board` also has `signIn: true` and `me: { email, role: "owner" | "guest", t3 }`, or `null` for the access key. A key of an agent does not get these.
 
-A card also has `madeBy`, who made it, and `changedBy`, who changed it last: `{ kind: "you" }` for that person, `{ kind: "person", name }` for the others, and `{ kind: "agent", name }`. The answer, the live line and MCP all say it. The field is not there when nobody knows: a card from before accounts, one of the example or of T3 Code, and what was done with the access key or by the board itself. `source` goes on being `you` for a card of any person.
+A card also has `madeBy`, who made it, `changedBy`, who changed it last, `provedBy`, who gave its `proof`, and `archivedBy`, who put it in the archive: `{ kind: "you" }` for that person, `{ kind: "person", name }` for the others, and `{ kind: "agent", name }`. The `who` of a comment and of a line of the history says the same. Every answer, the live line and MCP do it. When nobody knows who it was, a field of the card is not there, and `who` is `{ kind: "person" }` without a name: from before accounts, or with the access key. What the board does by itself, the example and the cards of T3 Code have no such fields. `source` goes on being `you` for a card of any person.
+
+`name` is what the account provider calls the person. An email address is never one: when the provider sends the address there, whole or inside a name, or sends nothing, `name` is the first word of the address, such as `ana` for `ana.souza@example.com`. Addresses are only for the owners, in `GET /api/people`, and each person gets their own in `me`.
 
 An owner opens everything. A guest opens only the spaces they were given. For a guest, `?space=all` is all of theirs, no `space` is the first of theirs, any other space is a 404 `no_space`, and `spaces`, `list` and `threads` count only theirs. A guest who may not see T3 Code gets `t3: null` and none of its cards, neither at rest nor in the counts, and each of those cards answers 404 by its id.
 
@@ -30,7 +32,7 @@ An owner opens everything. A guest opens only the spaces they were given. For a 
 | Board, live line, comments, history, archive, queue and rules: reading | yes | in their spaces | in its space |
 | Cards: adding, changing, deleting | yes | yes, but see below | see [what an agent cannot do](#what-an-agent-cannot-do) |
 | Comments: writing | yes | yes | yes |
-| Comments: deleting | yes | 403 `owner_only` | 403 `person_only` |
+| Comments: deleting | yes, of anybody | their own; 403 `not_yours` for others | 403 `person_only` |
 | One card into the archive, and back | yes | yes | 403 `person_only` |
 | Everything done into the archive, at once | yes | 403 `owner_only` | 403 `person_only` |
 | `POST /api/queue/take`, `POST /api/cards/:id/work` | 403 `agents_only` | 403 `agents_only` | yes |
@@ -126,7 +128,7 @@ On any card, an agent cannot take `for` away (409 `for_stays`), nor turn into `f
 One per live conversation. `said` comes when the step is a sentence of the board and not of the agent: `{ code: "finished", title, example?: true }`, where `example` means a title of the example, or `{ code: "silent" }`. `name` is ready to show: `Claude`, `Codex`. `kind` is the provider instance as T3 Code says it, often with the nickname of an account (`codex`, `claudeAgent_corner_desk`), and empty when T3 Code did not say it: do not show it. `model` is the id of the model; the page shows `claude-opus-5-6` as `Opus 5.6`. The page picks the character from `id`.
 
 ### Comments and history
-Comment: `{ id, at, who, text }`. `who` is `{ kind: "you" }` or `{ kind: "agent", name }`. The text is plain, and the page shows it as it is.
+Comment: `{ id, at, who, text }`. `who` is `{ kind: "you" }` or `{ kind: "agent", name }`, and with accounts also `{ kind: "person", name? }`, see [People](#people). The text is plain, and the page shows it as it is.
 
 Line of the history: `{ id, at, who, what: "created" | "changed" | "archived" | "unarchived", changes: [{ field, from, to }] }`. `who` may also be `{ kind: "board" }`, when the board took a silent agent off the card. An answer of the `brief` is the field `brief.<question>`. A text longer than 200 characters is cut. A card keeps its last 300 lines. The mirrors and the example have none, and neither does what happened before the board kept a history.
 
@@ -143,7 +145,7 @@ Line of the history: `{ id, at, who, what: "created" | "changed" | "archived" | 
 - `GET /api/queue` → `{ now, cards[] }`, what an agent can take: cards in `next` for an agent, complete and with nobody on them. The closest `due` first, then the oldest. A card the person added without `for` is not there
 - `POST /api/queue/take` `{ id?, step? }` (agents) → `{ card }`, the first of the queue or the one named, already in `working`. `card` is `null` when the queue is empty. No two agents get the same card. 409 `taken`, 409 `not_ready` for a card that is not in the queue, 409 `on_a_card` while the agent still has another one. From there it goes on with `/work`, as any other card
 - `GET /api/rules` → Rules · `PATCH /api/rules` `{ owner?, personTag?, asks?, proof? }` (the person) → Rules. In `asks`, up to 6: `"context"`, `"deliver"`, `"check"`, or `{ id?, name, example? }`. Keep the `id` to rename a question without losing its answers
-- `GET /api/cards/:id/comments` → `{ comments[] }` · `POST` the same `{ text }` → Comment, up to 4,000 characters and 500 per card. It leaves the `version` of the card alone. `DELETE /api/cards/:id/comments/:n` (the person)
+- `GET /api/cards/:id/comments` → `{ comments[] }` · `POST` the same `{ text }` → Comment, up to 4,000 characters and 500 per card. It leaves the `version` of the card alone. `DELETE /api/cards/:id/comments/:n` (the person; a guest only what they wrote)
 - `GET /api/cards/:id/history` → `{ history[] }`, the first line first
 - `POST /api/cards/:id/archive` (the person) puts a card that is done in the archive: 409 `not_done` for any other. `DELETE` the same brings it back to `done`. `POST /api/archive` (the person) → `{ archived: n }`, all that is done, except the mirrors and the example
 - `GET /api/archive?search=&after=` → `{ total, cards[] }`, the last to enter first, 50 at a time. `after` is how many to skip. `search` wants all its words, whatever the accents. A card in the archive is read by its id as any other, and changing it answers 409 `archived`. Only the person may delete it. Nothing goes in or out by itself, and it holds 20,000

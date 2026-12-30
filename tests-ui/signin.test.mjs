@@ -112,12 +112,14 @@ test("a card says \"you\" to whoever made it, and a name to the others", async (
   await ana.type("#field-title", "Order the frames");
   await ana.key("Enter");
   await ana.click(".card-open", "Order the frames");
+  await ana.click(".fold > summary", "About this card");
   await ana.has("#drawer .facts", "Created by");
   const facts = (p) => p.run(() => Object.fromEntries([...document.querySelectorAll("#drawer .facts dt")].map((x) => [x.textContent, x.nextElementSibling.textContent])));
   assert.equal((await facts(ana))["Created by"], "You");
   assert.ok(!("Updated by" in await facts(ana)), "nobody changed it yet");
   await bo.until("the card", () => [...document.querySelectorAll(".card")].some((c) => c.textContent.includes("Order the frames")));
   await bo.run(() => [...document.querySelectorAll(".card-open")].find((c) => c.textContent.includes("Order the frames")).click());
+  await bo.click(".fold > summary", "Sobre este cartão");
   await bo.has("#drawer .facts", "Criado por");
   assert.equal((await facts(bo))["Criado por"], "Ana Souza");
   assert.ok(await fits(bo));
@@ -126,9 +128,31 @@ test("a card says \"you\" to whoever made it, and a name to the others", async (
   // Ana still has the card open, and reads who changed it without opening it again.
   await ana.has("#drawer .facts", "Updated by");
   assert.deepEqual([(await facts(ana))["Created by"], (await facts(ana))["Updated by"]], ["You", "bo"]);
+  // What each one said, to each one. Only an owner takes out what others wrote.
+  const talk = (p) => p.run(() => [...document.querySelectorAll(".talk .said li")].map((x) => [x.querySelector("strong").textContent, !!x.querySelector("button")]));
+  await ana.click(".talk > summary");
+  await ana.type("#field-comment", "In oak?");
+  await ana.click(".talk form .button");
+  await ana.has(".talk li", "In oak?");
+  await bo.until("the comment", () => [...document.querySelectorAll(".card")].some((c) => c.textContent.includes("Order the frames") && c.querySelector(".talked")));
+  await bo.run(() => [...document.querySelectorAll(".card-open")].find((c) => c.textContent.includes("Order the frames")).click());
+  await bo.has(".talk li", "In oak?");
+  await bo.type("#field-comment", "Carvalho claro");
+  await bo.click(".talk form .button");
+  await bo.has(".talk li", "Carvalho claro");
+  await ana.has(".talk li", "Carvalho claro");
+  assert.deepEqual([await talk(ana), await talk(bo)], [[["You", true], ["bo", true]], [["Ana Souza", false], ["Você", true]]]);
+  await bo.click(".fold > summary", "Histórico");
+  await bo.has(".fold .said li", "Criou o cartão.");
+  assert.deepEqual(await bo.run(() => [...document.querySelectorAll(".fold:not(.talk) .said strong")].map((x) => x.textContent)), ["Você", "Ana Souza"]);
+  await bo.click(".talk .said li button");
+  await bo.click(".talk .said .button.danger");
+  await bo.until("one comment", () => document.querySelectorAll(".talk .said li").length === 1);
+  assert.ok(await fits(bo));
   // A card from before the accounts says nobody.
   await ana.key("Escape");
   await ana.click(".card-open", "Water the plants");
+  await ana.click(".fold > summary", "About this card");
   await ana.has("#drawer .facts", "Created");
   assert.ok(!("Created by" in await facts(ana)));
   clean(ana); clean(bo);
@@ -164,7 +188,7 @@ test("a guest sees whose a card is, and what only the owners change is not there
     assert.deepEqual(await visible(bo, "#settings, #t3-open, #people, #resting"), []);
     assert.ok(await fits(bo));
 
-    // The card of another person: it is read and commented, and not deleted. Of a comment, only an owner deletes.
+    // The card of another person: it is read and commented, and not deleted. See above for whose comments.
     await bo.click(".space-pick", "Studio");
     await bo.click(".card-open", "Sign for the studio");
     await bo.has(".drawer", "Só Cy Reis resolve");
