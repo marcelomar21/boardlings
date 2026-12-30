@@ -257,6 +257,7 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
     await check(p, "a search that finds one in the archive");
     await p.click("#archive-found button");
     await p.click(".stored summary");
+    await p.has(".stored .talk", "Ask for a sample"); // here too: they move the button
     await p.click(".stored .button", say.bringBack);
     await p.has(".toast", say.broughtBack);
     await check(p, "a card that came back");
