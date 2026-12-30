@@ -2,15 +2,16 @@
 //   load()                              every space, in one answer
 //   listen({ change, reload, status })  live events, with reconnection
 //   ask(method, path, body)             reads and writes; rejects with a RequestError
+import { localAgent, localCard } from "./said.js";
 
 export class RequestError extends Error {
-  constructor(status, code, message) { super(message || code || "Request failed"); this.status = status; this.code = code || null; this.said = message || null; }
+  constructor(status, code, message) { super(message || code || "Request failed"); this.status = status; this.code = code || null; }
 }
 
 /** Two spaces may use the same id: the example does. On the page an id has its space in front, and `own` is the one the server knows. */
 const inSpace = (space, id) => space + "/" + id;
-const tagAgent = (agent, space) => ({ ...agent, id: inSpace(space, agent.id), own: agent.id, space, card: agent.card && inSpace(space, agent.card) });
-const tagCard = (card, space) => ({ ...card, id: inSpace(space, card.id), own: card.id, space, agent: card.agent && tagAgent(card.agent, space) });
+const tagAgent = (agent, space) => ({ ...localAgent(agent), id: inSpace(space, agent.id), own: agent.id, space, card: agent.card && inSpace(space, agent.card) });
+const tagCard = (card, space) => ({ ...localCard(card), id: inSpace(space, card.id), own: card.id, space, agent: card.agent && tagAgent(card.agent, space) });
 /** The card a write answers with: the request already knew the space. */
 export const cardIn = tagCard;
 function tagEvent(event) {

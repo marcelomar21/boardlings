@@ -1,6 +1,7 @@
 // The side panel: a card, a new card, or the T3 Code connection. One <dialog>, so focus stays inside and Escape closes it.
 import { h, icon, byId, memory, safeUrl, isLoopback, externalLink } from "/util.js";
 import { t, when } from "/strings.js";
+import { refusal, t3Notice } from "/said.js";
 import { cardForm } from "/form.js";
 import { rulesForm } from "/settings.js";
 import { S, many, current, spaceName, columnName, agentStateName, reasonName, pullLabel, linkName, stepOf, toast, cardEl, whyLines, missingNames } from "/board.js";
@@ -9,12 +10,10 @@ let act = {}, view = null; // view: { kind: "card" | "new" | "t3" | "rules", id,
 const drawer = () => byId("drawer");
 const button = (key, fn, extra = "") => h("button", { type: "button", class: "button " + extra, text: t(key), on: { click: fn } });
 
-/** What to say when a write fails. The server's own sentence is used only for refused values. */
+/** What to say when a write fails. */
 export function explain(error) {
   if (!error || !("status" in error)) { console.error(error); return t("errOther"); }
-  if (error.code === "no_space") return t("spaceGone");
-  if ((error.status === 400 || error.status === 422) && error.said) return error.said;
-  return [0, 401, 403, 404, 409, 413, 429, 503].includes(error.status) ? t("err" + error.status) : t("errOther");
+  return refusal(error);
 }
 
 function openWith(next, title, ...content) {
@@ -160,7 +159,7 @@ async function run(work) {
   for (const b of box.querySelectorAll("button")) b.disabled = true;
   let problem = "";
   try { problem = (await work()) || ""; }
-  catch (error) { problem = error.code === "example_only" ? t("t3Example") : error.status > 401 && error.said ? error.said : explain(error); }
+  catch (error) { problem = explain(error); }
   if (!view || view.kind !== "t3") return problem && toast(problem, { bad: true });
   view.busy = false; view.key = null; view.problem = problem;
   drawT3();
@@ -228,7 +227,7 @@ function drawT3() {
     h("div", { class: "t3-status", role: "status" }, icon(T3_ICON[state]), h("div", {},
       h("h3", { text: t(HEAD[state] + "Head") }), h("p", { class: "t3-text", text: t(HEAD[state] + "Text", { n: s.threads }) }),
       state !== "not_found" && s.origin && h("p", { class: "hint", text: [s.origin, s.since && state === "connected" && t("t3Since", { when: when(s.since) })].filter(Boolean).join(" · ") }),
-      s.message && h("p", { class: "hint", text: s.message }))),
+      s.message && h("p", { class: "hint", text: t3Notice(s) }))),
     h("p", { class: "problem", id: "t3-problem", role: "alert", text: view.problem || "" }),
     buttons.length && actions, state === "not_found" && lookAgain(),
     ["found", "connecting", "expired"].includes(state) && codeHelp(state === "connecting"),

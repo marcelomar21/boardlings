@@ -73,7 +73,7 @@ export function rulesForm(first, submit, { explain, shut }) {
       if (half) return empty.focus();
       if (!dirty()) return shut();
       go.disabled = true;
-      try { await submit(space(), changes()); } catch (error) { notice.textContent = error.status === 422 ? t("errRefused") : explain(error); } finally { go.disabled = false; }
+      try { await submit(space(), changes()); } catch (error) { notice.textContent = explain(error); } finally { go.disabled = false; }
     },
   } },
     pick && field("space", "fieldSpace", pick),

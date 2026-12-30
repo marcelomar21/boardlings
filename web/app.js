@@ -3,7 +3,7 @@ import { Source, RequestError, cardIn, inTheSpace } from "/data.js";
 import { S, current, here, showPick, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName, missingNames } from "/board.js";
 import { mountPanel, openCard, openNew, openT3, openSettings, refresh, explain } from "/panel.js";
 import { forgetText } from "/form.js";
-import { t, translate } from "/strings.js";
+import { t } from "/strings.js";
 import { h, byId, memory } from "/util.js";
 import * as gestures from "/choreography.js";
 import { toggle as toggleTheme } from "/theme.js";
@@ -223,7 +223,6 @@ function dragging() {
   addEventListener("keydown", (event) => { if (event.key === "Escape") end(false); });
 }
 
-translate();
 mount(actions);
 mountPanel(actions);
 dragging();

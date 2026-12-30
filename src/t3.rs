@@ -3,6 +3,7 @@
 use crate::access::{Access, MAIN};
 use crate::client::{self, Answer, Line, Origin, Owner, Silence};
 use crate::paths;
+use crate::said::Notice;
 use crate::spaces::Spaces;
 use crate::store::{fail, Card, Column, Fail, Pull, Reason, Res, Source, State as Doing, Worker};
 use crate::util::{self, clip, lock};
@@ -22,17 +23,12 @@ const ANSWER: Duration = Duration::from_secs(10);
 const SLOWEST: Duration = Duration::from_secs(60);
 const PAGES: usize = 20;
 const RECENT_S: i64 = 24 * 3600;
-const REVOKE_THERE: &str = "Revoke it in T3 Code, under Settings, Sharing & access.";
-/// How every message that leaves something to revoke ends.
-const SHARING: &str = "under Settings, Sharing & access.";
-const STRANGER: &str = "Another user of this computer answers at the address of T3 Code. Boardlings sent nothing there.";
-const UNPROVEN: &str = "Boardlings could not confirm in time that T3 Code runs as your user, so it sent nothing there. T3 Code may be busy, or another user of this computer may be using its address.";
 /// What the person is told when the other side was not trusted.
-fn distrust(s: Silence) -> Option<&'static str> {
+fn distrust(s: Silence) -> Option<Notice> {
     match s {
         Silence::Down => None,
-        Silence::Unproven => Some(UNPROVEN),
-        Silence::Stranger => Some(STRANGER),
+        Silence::Unproven => Some(Notice::Unproven),
+        Silence::Stranger => Some(Notice::Stranger),
     }
 }
 
@@ -52,7 +48,9 @@ pub struct Status {
     pub origin: Option<String>,
     pub since: Option<String>,
     pub threads: usize,
-    pub message: Option<String>,
+    pub message: Option<&'static str>,
+    /// Of the message: the page has the same sentence in the language of the person.
+    pub code: Option<Notice>,
 }
 /// What the token file holds. It has no `Debug`, so it cannot be printed by accident.
 #[derive(Serialize, Deserialize, Clone)]
@@ -198,7 +196,7 @@ impl T3 {
             spaces.main().store.forget_strays()?;
             spaces.each(|s| s.store.forget_strays()).or_else(only_log)?;
         }
-        let status = Status { state: if saved.is_some() { Link::Connecting } else { Link::NotFound }, origin: origin.as_ref().map(Origin::to_string), since: Some(util::now()), threads: 0, message: None };
+        let status = Status { state: if saved.is_some() { Link::Connecting } else { Link::NotFound }, origin: origin.as_ref().map(Origin::to_string), since: Some(util::now()), threads: 0, message: None, code: None };
         let inner = Inner { status, counts: HashMap::new(), projects: BTreeMap::new(), origin, saved, turn: 0, pending: HashMap::new() };
         Ok(Self { config, spaces, access, inner: Mutex::new(inner), wake: Notify::new() })
     }
@@ -211,9 +209,9 @@ impl T3 {
         lock(&self.inner).status.state
     }
     /// Changes the state and announces it, in each space where it is news.
-    fn set(&self, i: &mut Inner, state: Link, counts: HashMap<String, usize>, message: Option<&str>) {
+    fn set(&self, i: &mut Inner, state: Link, counts: HashMap<String, usize>, notice: Option<Notice>) {
         let since = if i.status.state == state { i.status.since.clone() } else { Some(util::now()) };
-        let new = Status { state, origin: i.origin.as_ref().map(Origin::to_string), since, threads: counts.values().sum(), message: message.map(String::from) };
+        let new = Status { state, origin: i.origin.as_ref().map(Origin::to_string), since, threads: counts.values().sum(), message: notice.map(Notice::sentence), code: notice };
         let same = Status { threads: new.threads, ..i.status.clone() } == new;
         let _ = self.spaces.each(|s| {
             let (old, now) = (i.counts.get(&s.id).copied().unwrap_or(0), counts.get(&s.id).copied().unwrap_or(0));
@@ -257,9 +255,9 @@ impl T3 {
         for s in &open {
             counts.insert(s.id.clone(), s.store.count(Some(Source::T3))? as usize);
         }
-        let (state, said) = (i.status.state, i.status.message.clone());
+        let (state, notice) = (i.status.state, i.status.code);
         if !i.counts.is_empty() {
-            self.set(&mut i, state, counts, said.as_deref());
+            self.set(&mut i, state, counts, notice);
         }
         Ok(())
     }
@@ -346,20 +344,19 @@ impl T3 {
         if i.saved.is_none() {
             let waiting = i.status.state == Link::Connecting && !i.pending.is_empty();
             // What the person still has to revoke stays on the screen until they look again or connect.
-            let left = i.status.message.clone().filter(|m| !thorough && m.ends_with(SHARING));
+            let left = i.status.code.filter(|n| !thorough && n.left_access());
             match &doors {
                 Some(d) => {
                     i.origin = Some(d.origin.clone());
                     // The reason a sign-in failed stays on the screen until something else happens.
-                    let (state, said) = if waiting { (Link::Connecting, None) } else { (Link::Found, left.or_else(|| i.status.message.clone().filter(|_| i.status.state == Link::Found && !thorough))) };
-                    self.set(&mut i, state, HashMap::new(), said.as_deref());
+                    let (state, notice) = if waiting { (Link::Connecting, None) } else { (Link::Found, left.or_else(|| i.status.code.filter(|_| i.status.state == Link::Found && !thorough))) };
+                    self.set(&mut i, state, HashMap::new(), notice);
                 }
                 None => {
                     i.origin = None;
                     i.pending.clear();
                     // The state says the rest.
-                    let said = left.as_deref().or(why);
-                    self.set(&mut i, Link::NotFound, HashMap::new(), said);
+                    self.set(&mut i, Link::NotFound, HashMap::new(), left.or(why));
                 }
             }
         }
@@ -436,27 +433,27 @@ impl T3 {
     pub fn expects(&self, state: &str) -> bool {
         lock(&self.inner).pending.get(state).is_some_and(|p| p.until > Instant::now())
     }
-    /// Finishes a sign-in. The message is ours, never text that came in the address.
-    pub async fn callback(&self, q: &HashMap<String, String>) -> Result<(), String> {
+    /// Finishes a sign-in. What it answers is ours, never text that came in the address.
+    pub async fn callback(&self, q: &HashMap<String, String>) -> Result<(), Notice> {
         let get = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
         // Taken out first: a state works once, whatever happens next.
         let p = lock(&self.inner).pending.remove(get("state")).filter(|p| p.until > Instant::now());
-        let Some(p) = p else { return Err("This sign-in link is not valid any more. Start again from the board.".into()) };
-        let refuse = |m: &str| {
+        let Some(p) = p else { return Err(Notice::OldLink) };
+        let refuse = |n: Notice| {
             let mut i = lock(&self.inner);
             if i.saved.is_none() {
-                self.set(&mut i, Link::Found, HashMap::new(), Some(m));
+                self.set(&mut i, Link::Found, HashMap::new(), Some(n));
             }
-            Err(m.to_string())
+            Err(n)
         };
         if q.contains_key("iss") && get("iss") != p.doors.origin.to_string() {
-            return refuse("The answer did not come from the T3 Code you connected. Try again.");
+            return refuse(Notice::OtherIssuer);
         }
         if get("error") == "access_denied" {
-            return refuse("The connection was not approved in T3 Code.");
+            return refuse(Notice::Denied);
         }
         if get("code").is_empty() {
-            return refuse("T3 Code did not finish the sign-in. Try again.");
+            return refuse(Notice::Unfinished);
         }
         let f = util::form(&[
             ("grant_type", "authorization_code"),
@@ -468,25 +465,28 @@ impl T3 {
         ]);
         // The code and the verifier are as good as the token, so whoever gets them is checked too.
         let a = Line::new(&p.doors.origin, self.config.owner).call(Method::POST, &p.doors.token, &[("content-type", "application/x-www-form-urlencoded")], f, ANSWER).await;
-        if let Some(m) = a.as_ref().err().and_then(|s| distrust(*s)) {
-            return refuse(m);
+        if let Some(n) = a.as_ref().err().and_then(|s| distrust(*s)) {
+            return refuse(n);
         }
-        let Some(v) = a.ok().filter(|a| a.status == 200).and_then(|a| a.json()) else { return refuse("T3 Code did not finish the sign-in. Try again.") };
+        let Some(v) = a.ok().filter(|a| a.status == 200).and_then(|a| a.json()) else { return refuse(Notice::Unfinished) };
         let token = v["access_token"].as_str().unwrap_or("");
         if token.is_empty() || token.len() > 8192 || !token.bytes().all(|b| b.is_ascii_graphic()) || !v["token_type"].as_str().unwrap_or("").eq_ignore_ascii_case("bearer") {
-            return refuse("T3 Code did not finish the sign-in. Try again.");
+            return refuse(Notice::Unfinished);
         }
-        let give_back = |why: &'static str| {
+        let give_back = |given: Notice, left: Notice| {
             let (doors, token, owner) = (p.doors.clone(), token.to_string(), self.config.owner);
             async move {
-                let done = revoke(&doors.origin, owner, &doors.revoke, &token).await;
-                format!("{why} {}", if done { "Boardlings gave the access back." } else { REVOKE_THERE })
+                if revoke(&doors.origin, owner, &doors.revoke, &token).await {
+                    given
+                } else {
+                    left
+                }
             }
         };
         let scopes: HashSet<&str> = v["scope"].as_str().unwrap_or("").split_whitespace().collect();
         if scopes != HashSet::from([SCOPE]) {
-            let m = give_back("Boardlings only accepts Read only access. Connect again and choose Read only.").await;
-            return refuse(&m);
+            let n = give_back(Notice::NotReadOnly, Notice::NotReadOnlyLeft).await;
+            return refuse(n);
         }
         let expires = util::now_s() + v["expires_in"].as_f64().filter(|s| *s > 0.0).map_or(30 * 86400, |s| s.min(366.0 * 86400.0) as i64);
         let saved = Saved { origin: p.doors.origin.to_string(), mcp: p.doors.mcp.clone(), revoke: p.doors.revoke.clone(), token: token.into(), expires };
@@ -504,8 +504,8 @@ impl T3 {
             wrote
         };
         if !kept {
-            let m = give_back("Boardlings could not keep this connection.").await;
-            return refuse(&m);
+            let n = give_back(Notice::NotKept, Notice::NotKeptLeft).await;
+            return refuse(n);
         }
         // Real work replaces the example.
         if self.spaces.each(|s| s.demo.set(false)).is_err() {
@@ -532,7 +532,7 @@ impl T3 {
         let mut i = lock(&self.inner);
         if i.saved.is_none() {
             let state = if i.origin.is_some() { Link::Found } else { Link::NotFound };
-            self.set(&mut i, state, HashMap::new(), (!revoked).then_some("T3 Code could not be reached. Revoke Boardlings there, under Settings, Sharing & access."));
+            self.set(&mut i, state, HashMap::new(), (!revoked).then_some(Notice::RevokeThere));
         }
         drop(i);
         purged.map(|()| revoked)
@@ -561,7 +561,7 @@ impl T3 {
                     let had = !i.pending.is_empty();
                     i.pending.retain(|_, p| p.until > Instant::now());
                     if had && i.pending.is_empty() {
-                        self.set(&mut i, Link::Found, HashMap::new(), Some("The approval took more than ten minutes. Try again."));
+                        self.set(&mut i, Link::Found, HashMap::new(), Some(Notice::TooSlow));
                     }
                     !matches!(i.status.state, Link::Connecting | Link::Expired)
                 };
@@ -608,9 +608,7 @@ impl T3 {
             Err(Trouble::Expired | Trouble::Refused) => {
                 self.drop_token(&mut i);
                 let _ = self.purge();
-                let said = "T3 Code ended this connection. Connect again to keep watching.";
-                let there = format!("{said} If Boardlings is still listed in T3 Code, revoke it there, under Settings, Sharing & access.");
-                self.set(&mut i, Link::Expired, HashMap::new(), Some(if left { &there } else { said }));
+                self.set(&mut i, Link::Expired, HashMap::new(), Some(if left { Notice::EndedLeft } else { Notice::Ended }));
                 return None;
             }
             Err(t) => {
@@ -619,13 +617,13 @@ impl T3 {
                 if *fails >= 2 {
                     let _ = self.spaces.each(|s| s.store.mirror_away(Source::T3));
                     let counts = i.counts.clone();
-                    let said = match t {
-                        Trouble::Down => "T3 Code is not answering. Boardlings keeps trying.",
-                        Trouble::Unproven => UNPROVEN,
-                        Trouble::Stranger => STRANGER,
-                        _ => "T3 Code answered in a way Boardlings does not understand. One of them may need an update.",
+                    let notice = match t {
+                        Trouble::Down => Notice::Silent,
+                        Trouble::Unproven => Notice::Unproven,
+                        Trouble::Stranger => Notice::Stranger,
+                        _ => Notice::Strange,
                     };
-                    self.set(&mut i, Link::Lost, counts, Some(said));
+                    self.set(&mut i, Link::Lost, counts, Some(notice));
                 }
                 (self.config.every * 2u32.pow((*fails).min(6))).min(SLOWEST)
             }
@@ -871,8 +869,10 @@ pub fn to_cards(rows: &[Value], projects: &HashMap<String, String>, now: i64) ->
         // Ids go in addresses: anything unusual is replaced by its digest.
         let plain = id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
         let card_id = format!("t3-{}", if plain { id.to_string() } else { util::sha(id)[..32].to_string() });
-        let title = first(r, &["title"]).map_or("Untitled".into(), |t| clip(&t, crate::store::TITLE));
-        let mut c = Card::new(card_id.clone(), Source::T3, title, column);
+        let title = first(r, &["title"]).map(|t| clip(&t, crate::store::TITLE));
+        let untitled = title.is_none();
+        let mut c = Card::new(card_id.clone(), Source::T3, title.unwrap_or("Untitled".into()), column);
+        c.untitled = untitled;
         c.t3_project = r["projectId"].as_str().filter(|p| !p.is_empty()).map(String::from);
         c.project = r["projectId"].as_str().and_then(|p| projects.get(p)).map(|n| clip(n, 80));
         c.link = r["link"].as_str().and_then(util::web_link);

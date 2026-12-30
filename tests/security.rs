@@ -112,7 +112,7 @@ async fn off_loopback_everything_needs_the_key() {
         async move { raw(p, "GET", path, &[("Host", &host)], None).await }
     };
     // Open, and exactly these. A file that does not exist yet answers 404, never 401.
-    for path in ["/enter", "/enter.js", "/enter.css", "/base.css", "/strings.js", "/theme.js", "/favicon.svg", "/health"] {
+    for path in ["/enter", "/enter.js", "/enter.css", "/back.js", "/base.css", "/strings.js", "/theme.js", "/favicon.svg", "/health"] {
         assert!([200, 404].contains(&at(path).await.status), "{path}");
     }
     assert_eq!((at("/enter").await.status, at("/health").await.status), (200, 200));
