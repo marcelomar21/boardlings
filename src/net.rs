@@ -87,7 +87,7 @@ pub async fn serve(l: TcpListener, r: Router, stalled: Duration) {
         let io = match l.accept().await {
             Ok((io, _)) => io,
             Err(e) => {
-                eprintln!("could not accept a connection: {e}");
+                crate::err!("could not accept a connection: {e}");
                 sleep(Duration::from_millis(100)).await;
                 continue;
             }

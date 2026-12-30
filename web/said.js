@@ -2,13 +2,24 @@
 // which is which, and a text is never judged by its words.
 import { t, example } from "./strings.js";
 
+/** `claude-opus-5-6` is "Opus 5.6", `gpt-5.1-codex` is "GPT-5.1 Codex". A model that is not known stays as it came. */
+export function modelName(id) {
+  if (!id) return id;
+  const word = (s) => s[0].toUpperCase() + s.slice(1), wide = id.endsWith("[1m]"), bare = wide ? id.slice(0, -4) : id;
+  let m = /^claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?:-\d{8}|-latest)?$/.exec(bare), name = m && [m[1], m[2], m[3]];
+  if (!name && (m = /^claude-(\d)(?:-(\d{1,2}))?-([a-z]+)(?:-\d{8}|-latest)?$/.exec(bare))) name = [m[3], m[1], m[2]];
+  if (name) return `${word(name[0])} ${name[1]}${name[2] ? "." + name[2] : ""}${wide ? " (1M)" : ""}`;
+  m = /^gpt-(\d+(?:\.\d+)?)((?:-[a-z]+)*)$/.exec(id);
+  return m ? "GPT-" + m[1] + m[2].split("-").map((x) => x && " " + word(x)).join("") : id;
+}
 export function localAgent(agent) {
   const { id, kind, said } = agent;
   let step = agent.step;
   if (id.startsWith("demo-")) step = example(step);
   if (id.startsWith("t3-")) step = ""; // only repeats the state, which the page says by itself
   if (said) step = said.code === "finished" ? t("stepFinished", { title: said.example ? example(said.title) : said.title }) : t("stepSilent");
-  return { ...agent, name: kind === "" ? t("agent") : agent.name, step }; // T3 Code did not say who it is
+  const nobody = id.startsWith("t3-") && /^(agent)?([^\p{L}\p{N}]|$)/iu.test(kind); // T3 Code did not say who it is, or only the nickname of the account
+  return { ...agent, name: nobody ? t("agent") : agent.name, modelName: modelName(agent.model), step };
 }
 export function localCard(card) {
   const { untitled, example: ours = [] } = card, words = (field) => (ours.includes(field) ? example(card[field]) : card[field]);
