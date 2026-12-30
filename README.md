@@ -4,9 +4,9 @@
 
 **A living board for your coding agents.** Every conversation running in [T3 Code](https://github.com/pingdotgg/t3code) becomes a card, with a small character working on it. You see at a glance who is working, who is waiting and who needs you.
 
-![The board in motion, with invented agents: characters carry their cards from column to column, and one waits for an answer](docs/media/demo.webp)
+![The board in motion, with invented agents: characters carry their cards from column to column, and one waits for an answer](docs/media/demo-en.webp)
 
-[Download the video](https://github.com/marcelomar21/boardlings/raw/main/docs/media/demo.mp4) (MP4, 20 seconds, no sound; the board is in Portuguese here, and speaks English too).
+[Download the video](https://github.com/marcelomar21/boardlings/raw/main/docs/media/demo-en.mp4) (MP4, 20 seconds, no sound).
 
 It runs on your computer. No account, no cloud, no telemetry.
 
