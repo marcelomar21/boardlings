@@ -149,7 +149,7 @@ fn forms() -> &'static [Vec<Form>; 2] {
         // The name of a field that ends in a short one. `inside`: what a name is made of there. `gap`: what is between its words.
         let short = |inside: &str, gap: &str| format!("(?:{inside}*(?:{gap}|{GLUED}|{TOLD}))?{SHORT}|{inside}*{HUMP}|{inside}*(?:redis|neo4j)[ _.-]?auth|_auth");
         let named = format!(r"(?:(?:{SECRET})[\w.-]*|{start}(?:{SHORT}|_auth|(?:redis|neo4j)[_-]?auth)|{GLUED}{SHORT}|(?-i:SSHPASS|PGPASS)|{HUMP})");
-        let (in_quotes, in_pair, in_tag) = (short(r"[\w .-]", "[ _.-]"), short(r#"[^"'\n]"#, r#"[^A-Za-z0-9"'\n]"#), short(r"[\w:.-]", "[:_.-]"));
+        let (in_quotes, in_line, in_pair, in_tag) = (short(r"[\w .-]", "[ _.-]"), short(r"[\w :.-]", "[ :_.-]"), short(r#"[^"'\n]"#, r#"[^A-Za-z0-9"'\n]"#), short(r"[\w:.-]", "[:_.-]"));
         let comment = r"#(?:[^\n\\]|\\[^nr])*(?:\n|\\n)";
         // `key="DbPassword"`, inside a tag.
         let attribute = format!(r#"\b(?:name|key)\s*=\s*\\*["'](?:[^"'\n]*(?:{SECRET}|authorization|cookie)[^"'\n]*|{in_pair})\\*["']"#);
@@ -164,7 +164,13 @@ fn forms() -> &'static [Vec<Form>; 2] {
             after("authorization", &["authorization", "cookie", "x-"], &format!(r"(?i)(?:{header}){then}"), read::header, said),
             form("password", &["://"], r#"(?i)[a-z][a-z0-9+.-]*://([^\s/"'<>@:]*:[^\s"'<>]*|[^\s/"'<>@]+)@"#, said),
             after("password", SECRETS, &format!(r"(?i){named}{then}"), read::value, said),
-            after("password", NAMES, &format!(r#"(?i)(?:--[\w.-]*(?:{SECRET}|cookie|authorization)[\w.-]*|(?:^|[^\w-])--?(?:(?:[\w.-]*[_.-]|{GLUED}|{TOLD}|store|key)?{SHORT}|[\w.-]*_auth|[\w.-]*(?:redis|neo4j)-?auth)) +"#), read::value, said),
+            after(
+                "password",
+                NAMES,
+                &format!(r#"(?i)(?:--[\w.-]*(?:{SECRET}|cookie|authorization)[\w.-]*|(?:^|[^\w-])--?(?:(?:[\w.-]*[_.-]|{GLUED}|{TOLD}|store|key)?{SHORT}|[\w.-]*_auth|[\w.-]*(?:redis|neo4j)-?auth)) +"#),
+                read::value,
+                said,
+            ),
             // With an `=`, or with quotes around both, to say what they are.
             after("password", &["sshpass", "pgpass", "api.key"], &format!(r#"(?i)(?:{TOLD}pass|api\.key)["']?[ \t]*=>?[ \t]*"#), read::value, said),
             after("password", &["sshpass", "pgpass", "api.key"], &format!(r#"(?i)\\*["'][\w.-]*(?:{TOLD}pass|api\.key)\\*["'][ \t]*:[ \t]*"#), read::text, said),
@@ -175,13 +181,7 @@ fn forms() -> &'static [Vec<Form>; 2] {
             form("password", &["password"], r"(?i)\bwith[ \t]+(?:encrypted[ \t]+)?password[ \t]+('(?:[^'\n]|'')*')", said),
             // A pair: `('password', 'x')`. In a list the next word may be another name, so there it has to look like a value.
             after("password", NAMES, &format!(r#"(?i)\([ \t]*(?:b|u)?\\*["'](?:[\w .-]*(?:{SECRET}|authorization|cookie)[\w .-]*|{in_quotes})\\*["'][ \t]*,[ \t]*"#), read::last, said),
-            after(
-                "password",
-                NAMES,
-                &format!(r#"(?i)\\*["'](?:[\w .-]*(?:{SECRET}|authorization|cookie)[\w .-]*|{in_quotes})\\*["'][ \t]*,\s*"#),
-                read::text,
-                numbered,
-            ),
+            after("password", NAMES, &format!(r#"(?i)\\*["'](?:[\w .-]*(?:{SECRET}|authorization|cookie)[\w .-]*|{in_quotes})\\*["'][ \t]*,\s*"#), read::text, numbered),
             after("password", &["value"], &format!(r#"(?i)\\*["'](?:name|key)\\*["'][ \t]*:[ \t]*\\*["'](?:[^"'\n]*(?:{SECRET}|authorization|cookie)[^"'\n]*|{in_pair})\\*["'][ \t]*,\s*\\*["']value\\*["'][ \t]*:[ \t]*"#), read::text, said),
             // The name in one attribute and the value in another, whichever comes first.
             after("password", &["value"], &format!(r#"(?i)<[^<>]*?{attribute}[^<>]*?\bvalue\s*=\s*"#), read::text, said),
@@ -190,12 +190,12 @@ fn forms() -> &'static [Vec<Form>; 2] {
             after(
                 "password",
                 &["value"],
-                &format!(r#"(?i)(?:^|[\s{{,-]|\\n)(?:name|key)[ \t]*:[ \t]*["']?(?:[\w:.-]*(?:{SECRET}|authorization|cookie)[\w:.-]*|{in_tag})["']?[ \t]*(?:,|\n|\\n|{comment})(?:\s|\\n|{comment})*value[ \t]*:[ \t]*"#),
+                &format!(r#"(?i)(?:^|[\s{{,-]|\\n)(?:name|key)[ \t]*:[ \t]*["']?(?:[\w :.-]*(?:{SECRET}|authorization|cookie)[\w :.-]*|{in_line})["']?[ \t]*(?:,|\n|\\n|{comment})(?:\s|\\n|{comment})*value[ \t]*:[ \t]*"#),
                 read::line,
                 said,
             ),
-            form("password", &["<![cdata["], &format!(r"(?i)<(?:[\w:.-]*(?:{SECRET}|authorization)[\w:.-]*|{in_tag})(?:\s[^<>]*)?>\s*<!\[CDATA\[([\s\S]*?)(?:\]\]>|$)"), said),
-            form("password", &["</"], &format!(r"(?i)<(?:[\w:.-]*(?:{SECRET}|authorization)[\w:.-]*|{in_tag})(?:[ \t][^<>\n]*)?>([^<]+)</"), said),
+            form("password", &["<![cdata["], &format!(r"(?i)<(?:[\w:.-]*(?:{SECRET}|authorization|cookie)[\w:.-]*|{in_tag})(?:\s[^<>]*)?>\s*<!\[CDATA\[([\s\S]*?)(?:\]\]>|$)"), said),
+            form("password", &["</"], &format!(r"(?i)<(?:[\w:.-]*(?:{SECRET}|authorization|cookie)[\w:.-]*|{in_tag})(?:[ \t][^<>\n]*)?>([^<]+)</"), said),
             // The signature of an address is what opens it.
             form("password", &["sig=", "signature=", "hmac="], r#"(?i)[?&;](?:sig|signature|x-amz-signature|x-goog-signature|hmac)=([^&\s"'<>\\]{8,})"#, said),
             form("password", &["-u", "--user"], &format!(r#"(?:^|[^\w-])(?:-u|--user)[ =]+({})"#, login(r"[^\s:]")), said),
@@ -496,6 +496,8 @@ pub fn clean_to(text: &str, most: usize) -> Option<Clean> {
     clean(text).map(|c| Clean { text: util::clip(&c.text, most), ..c })
 }
 
+#[cfg(test)]
+mod mixed;
 #[cfg(test)]
 mod tests {
     use super::*;

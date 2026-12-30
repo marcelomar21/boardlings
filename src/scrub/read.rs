@@ -20,14 +20,19 @@ pub fn value(t: &str, from: usize) -> Option<(usize, usize)> {
     if let Some(end) = quoted(s) {
         return Some((from, from + end));
     }
-    // The first of a list, as in `["x y"]`, and the letters that code puts before a text, as in `b'x y'`.
+    // A list, as in `["x y", "z"]`, and the letters that code puts before a text, as in `b'x y'`.
     let word = |i: usize| s[i..].find(char::is_whitespace).map_or(s.len(), |n| i + n);
     let open = if s.starts_with(['[', '(', '{']) { s.len() - s.trim_start_matches(|c: char| "[({".contains(c) || c.is_whitespace()).len() } else { 0 };
     let start = open + letters(&s[open..]);
     // With a space after the `{`, a text that has its own value is a name, and not the value.
     let name = |end: usize| s[..open].contains(char::is_whitespace) && s[end..].trim_start().starts_with([':', '=']);
     let text = Some(start).filter(|n| *n > 0).and_then(|n| quoted(&s[n..]).map(|end| n + end)).filter(|end| !name(*end));
-    Some((from, from + text.map_or(word(0), word)))
+    let more = |end: usize| {
+        let rest = s[end..].trim_start().strip_prefix(',')?.trim_start();
+        quoted(rest).map(|n| s.len() - rest.len() + n).filter(|end| !s[*end..].trim_start().starts_with([':', '=']))
+    };
+    let end = text.map(|end| if open > 0 { std::iter::successors(Some(end), |end| more(*end)).last().unwrap_or(end) } else { end });
+    Some((from, from + end.map_or(word(0), word)))
 }
 /// How many letters say what kind of text comes in the quotes after them.
 fn letters(s: &str) -> usize {
@@ -92,7 +97,7 @@ fn quoted(s: &str) -> Option<usize> {
 fn closed(s: &str) -> Option<usize> {
     let mut end = pair(s)?;
     while s[end..].starts_with(['"', '\'']) && inside(&s[end + 1..]) {
-        end += pair(&s[end..]).unwrap_or(1);
+        end += pair(&s[end..]).unwrap_or_else(|| s[end..].find('\n').unwrap_or(s.len() - end));
     }
     let word = s[end..].starts_with(char::is_alphanumeric);
     Some(if word { end + s[end..].find('\n').unwrap_or(s.len() - end) } else { end })
