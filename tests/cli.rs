@@ -1,6 +1,6 @@
 //! The program itself, as a person runs it.
 mod common;
-use boardlings::paths;
+use boardlings::{paths, util};
 use common::*;
 use serde_json::json;
 use std::io::{BufRead, BufReader, ErrorKind, Read};
