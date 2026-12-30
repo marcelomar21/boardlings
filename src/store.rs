@@ -318,7 +318,7 @@ const BULK: usize = 12;
 pub struct Store {
     con: Mutex<Connection>,
     /// The rules as the open pages know them.
-    told: Mutex<Option<String>>,
+    told: Mutex<rules::Kept>,
     pub live: broadcast::Sender<News>,
 }
 
@@ -393,8 +393,12 @@ fn find(t: &Connection, id: &str) -> Res<Option<Card>> {
 fn setting(t: &Connection, k: &str) -> Res<Option<String>> {
     Ok(t.query_row("SELECT v FROM settings WHERE k=?1", [k], |r| r.get(0)).optional()?)
 }
+fn kept_rules(t: &Connection) -> rusqlite::Result<rules::Kept> {
+    let one = |k: &str| t.query_row("SELECT v FROM settings WHERE k=?1", [k], |r| r.get(0)).optional();
+    Ok([one(rules::SETTING)?, one(rules::HIDDEN)?])
+}
 fn rules_of(t: &Connection) -> Res<Rules> {
-    Rules::parse(setting(t, rules::SETTING)?.as_deref())
+    Rules::parse(&kept_rules(t)?)
 }
 fn card(t: &Connection, id: &str) -> Res<Card> {
     find(t, id)?.ok_or(Fail(404, "not_found", "This card does not exist.".into()))
@@ -777,7 +781,7 @@ impl Store {
         )?;
         reports::tables(&c)?;
         rename_agents(&mut c)?;
-        let told = c.query_row("SELECT v FROM settings WHERE k=?1", [rules::SETTING], |r| r.get(0)).optional()?;
+        let told = kept_rules(&c)?;
         Ok(Self { con: Mutex::new(c), told: Mutex::new(told), live: broadcast::channel(256).0 })
     }
     /// A space made by hand starts empty, and its events do not start at 1: see `spaces::first_number`.
@@ -835,27 +839,32 @@ impl Store {
             let old = rules_of(t)?;
             let mut r = old.clone();
             r.change(body)?;
-            let v = serde_json::to_string(&r)?;
-            if setting(t, rules::SETTING)?.as_ref() == Some(&v) {
+            let kept = r.kept()?;
+            if kept_rules(t)? == kept {
                 return Ok(r);
             }
-            t.execute("INSERT INTO settings VALUES(?1,?2) ON CONFLICT(k) DO UPDATE SET v=?2", [rules::SETTING, &v])?;
+            for (k, v) in [rules::SETTING, rules::HIDDEN].into_iter().zip(&kept) {
+                match v {
+                    Some(v) => t.execute("INSERT INTO settings VALUES(?1,?2) ON CONFLICT(k) DO UPDATE SET v=?2", [k, v])?,
+                    None => t.execute("DELETE FROM settings WHERE k=?1", [k])?,
+                };
+            }
             // What the person passed on was about the tag and the name of before.
             if !r.same_person(&old) {
                 t.execute("UPDATE cards SET more=json_remove(more,'$.said') WHERE more->>'$.said'", [])?;
             }
-            *lock(&self.told) = Some(v);
+            *lock(&self.told) = kept;
             event(t, evs, None, "reset", Value::Null)?;
             Ok(r)
         })
     }
     /// Tells the open pages when a `boardlings space set` changed the rules in the file.
     pub fn follow_rules(&self) -> Res<()> {
-        if self.setting(rules::SETTING)? == *lock(&self.told) {
+        if kept_rules(&lock(&self.con))? == *lock(&self.told) {
             return Ok(());
         }
         self.change(|t, evs| {
-            *lock(&self.told) = setting(t, rules::SETTING)?;
+            *lock(&self.told) = kept_rules(t)?;
             event(t, evs, None, "reset", Value::Null)
         })
     }

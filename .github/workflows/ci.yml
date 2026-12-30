@@ -116,6 +116,8 @@ jobs:
         run: |
           cargo test --locked --test cli doors_and_their_cards_survive -- --nocapture 2>&1 | tee "$RUNNER_TEMP/back.txt"
           grep -qF 'went to 0.4.0 and came back' "$RUNNER_TEMP/back.txt"
+          cargo test --locked --test cli a_board_of_version_0_4_0 -- --nocapture 2>&1 | tee "$RUNNER_TEMP/tags.txt"
+          grep -qF 'the tags came back from 0.4.0' "$RUNNER_TEMP/tags.txt"
       - name: Page tests
         if: runner.os == 'Linux' && hashFiles('tests-ui/run.mjs') != ''
         run: node tests-ui/run.mjs
