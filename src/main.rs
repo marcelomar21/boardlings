@@ -537,7 +537,7 @@ async fn serve(o: Options, example: bool) -> Out<()> {
     };
     let t3 = Arc::new(
         t3::T3::new(
-            t3::Config { token, candidates, cli, port, every: Duration::from_secs(3), look_again: Duration::from_secs(30), machines: Duration::from_secs(15), public: o.public.clone(), owner: client::owner },
+            t3::Config { token, candidates, cli, port, every: Duration::from_secs(3), look_again: Duration::from_secs(30), machines: Duration::from_secs(15), slowest: t3::SLOWEST, public: o.public.clone(), owner: client::owner },
             spaces.clone(),
             access.clone(),
         )

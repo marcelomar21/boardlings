@@ -165,6 +165,8 @@ pub async fn board_in(dir: Arc<Temp>, s: Setup) -> Board {
         every: Duration::from_millis(s.every.unwrap_or(40)),
         look_again: Duration::from_millis(s.look_again.unwrap_or(30_000)),
         machines: Duration::from_millis(s.machines.unwrap_or(40)),
+        // On a computer in a hurry one reading may take a second, and the rest after it is ten times that.
+        slowest: Duration::from_secs(1),
         public: s.public.map(|p| http::public_host(p).unwrap()),
         owner,
     };

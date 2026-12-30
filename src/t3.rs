@@ -23,7 +23,8 @@ pub const SCOPE: &str = "orchestration:read";
 const APPROVAL: Duration = Duration::from_secs(10 * 60);
 const PENDING: usize = 8;
 const ANSWER: Duration = Duration::from_secs(10);
-const SLOWEST: Duration = Duration::from_secs(60);
+/// For `Config::slowest`, except in tests.
+pub const SLOWEST: Duration = Duration::from_secs(60);
 /// The last one lists the linked machines, and asks each of them if it is there.
 const TOOLS: [&str; 3] = ["t3_thread_list", "t3_project_list", "t3_environment_links"];
 const PAGES: usize = 20;
@@ -182,6 +183,8 @@ pub struct Config {
     pub look_again: Duration,
     /// Time between two readings of each of the other machines, and of the list of them.
     pub machines: Duration,
+    /// The longest rest between two readings, however slow they are or however many failed.
+    pub slowest: Duration,
     /// What `--public-url` gave, without `https://`. The person comes back there from the approval.
     pub public: Option<String>,
     /// `client::owner`, except in tests.
@@ -1039,7 +1042,7 @@ impl T3 {
                     reader = None;
                 }
                 // As with the connected one, reading never takes more than a tenth of the time.
-                rest = (rest * 2u32.pow(fails.saturating_sub(1).min(4))).max(if good { took * 10 } else { Duration::ZERO }).min(SLOWEST.max(rest));
+                rest = (rest * 2u32.pow(fails.saturating_sub(1).min(4))).max(if good { took * 10 } else { Duration::ZERO }).min(self.config.slowest.max(rest));
             }
             tokio::time::sleep(rest).await;
         }
@@ -1093,7 +1096,7 @@ impl T3 {
                 i.projects = by_key(&key, projects);
                 self.show(&mut i);
                 // A large T3 Code is read less often, so reading never takes more than a tenth of the time.
-                self.config.every.max(took * 10).min(SLOWEST)
+                self.config.every.max(took * 10).min(self.config.slowest)
             }
             Err(Trouble::Expired | Trouble::Refused) => {
                 self.drop_token(&mut i);
@@ -1120,7 +1123,7 @@ impl T3 {
                 }
                 // Knocking at a door of this computer where nobody is costs nothing, and the person who just opened T3 Code is watching.
                 let nobody = t == Trouble::Down && took < Duration::from_secs(1) && i.origin.as_ref().is_some_and(Origin::local);
-                (self.config.every * 2u32.pow((*fails).min(if nobody { 2 } else { 6 }))).min(SLOWEST)
+                (self.config.every * 2u32.pow((*fails).min(if nobody { 2 } else { 6 }))).min(self.config.slowest)
             }
         };
         Some(rest)
