@@ -103,8 +103,9 @@ pub struct Card {
     pub updated_at: String,
     pub done_at: Option<String>,
     pub version: i64,
-    /// The T3 Code project it came from, by id. It decides the space, has a column of its own and never leaves the server.
-    #[serde(skip)]
+    /// The T3 Code project it came from, by id. It decides the space, and only `put` writes it: it never leaves the server.
+    /// Version 0.1.0 does not know it, so a card that it wrote or changed is left without one.
+    #[serde(default, skip_serializing)]
     pub t3_project: Option<String>,
 }
 impl Card {
@@ -217,7 +218,11 @@ fn card(t: &Connection, id: &str) -> Res<Card> {
     find(t, id)?.ok_or(Fail(404, "not_found", "This card does not exist.".into()))
 }
 fn put(t: &Transaction, c: &Card) -> Res<()> {
-    t.execute("INSERT INTO cards(id,source,data,t3_project) VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET data=?3", params![c.id, c.source.key(), serde_json::to_string(c)?, c.t3_project])?;
+    let mut data = serde_json::to_value(c)?;
+    if let Some(p) = &c.t3_project {
+        data["t3Project"] = json!(p);
+    }
+    t.execute("INSERT INTO cards(id,source,data) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET data=?3", params![c.id, c.source.key(), data.to_string()])?;
     Ok(())
 }
 fn agent(t: &Connection, id: &str) -> Res<Option<Agent>> {
@@ -348,7 +353,6 @@ impl Store {
         )?;
         // The agent that made the card. Empty for the others, and for cards from before this column.
         add_column(&c, "cards", "maker", "TEXT")?;
-        add_column(&c, "cards", "t3_project", "TEXT")?;
         Ok(Self { con: Mutex::new(c), live: broadcast::channel(256).0 })
     }
     /// A space made by hand starts empty, and its events do not start at 1: see `spaces::first_number`.
@@ -562,8 +566,8 @@ impl Store {
                     Some(o) => {
                         save(t, evs, &o, &mut c)?;
                         // Not in what `save` compares: nobody sees it.
-                        if c.t3_project.is_some() {
-                            t.execute("UPDATE cards SET t3_project=?2 WHERE id=?1 AND t3_project IS NOT ?2", params![c.id, c.t3_project])?;
+                        if c.t3_project != o.t3_project {
+                            t.execute("UPDATE cards SET data=json_set(data,'$.t3Project',?2) WHERE id=?1", params![c.id, c.t3_project])?;
                         }
                         if let Some(w) = c.agent.clone() {
                             put_agent(t, evs, source, &Agent { worker: w, card: Some(c.id.clone()), seen_at: c.updated_at.clone() })?;
@@ -615,9 +619,8 @@ impl Store {
     /// Takes out the cards of a T3 Code project, to give them to another space.
     pub fn take_project(&self, project: &str) -> Res<Vec<Card>> {
         let cards = self.change(|t, evs| {
-            let mut cards: Vec<Card> = all(t, "SELECT data FROM cards WHERE source='t3' AND t3_project=?1 ORDER BY ord", [project])?;
-            for c in &mut cards {
-                c.t3_project = Some(project.into());
+            let cards: Vec<Card> = all(t, "SELECT data FROM cards WHERE source='t3' AND data->>'$.t3Project'=?1 ORDER BY ord", [project])?;
+            for c in &cards {
                 t.execute("DELETE FROM cards WHERE id=?1", [&c.id])?;
                 t.execute("DELETE FROM agents WHERE id=?1", [&c.id])?;
             }
@@ -642,8 +645,13 @@ impl Store {
             Ok(())
         })
     }
-    pub fn forget_t3_events(&self) -> Res<()> {
-        self.change(forget_t3_events)?;
+    /// Lets go of the T3 Code cards without a known project, which may belong to another space, and of every T3 Code event.
+    pub fn forget_strays(&self) -> Res<()> {
+        self.change(|t, evs| {
+            t.execute("DELETE FROM cards WHERE source='t3' AND data->>'$.t3Project' IS NULL", [])?;
+            t.execute("DELETE FROM agents WHERE source='t3' AND id NOT IN (SELECT id FROM cards)", [])?;
+            forget_t3_events(t, evs)
+        })?;
         self.settle()
     }
     /// The write-ahead log would keep the old pages around.

@@ -99,6 +99,8 @@ boardlings uninstall          # mantém seus cartões
 boardlings uninstall --purge  # apaga seus cartões também
 ```
 
+A versão 0.1.0 não conhece os espaços: se você voltar a ela, o `--purge` dela deixa os arquivos `space-*.db` na pasta que mostrar. Apague-os você.
+
 Os dois apagam o programa e as linhas que o instalador pôs no arquivo do seu shell. No Windows, `%LOCALAPPDATA%\Boardlings\bin` continua no PATH: tire nas variáveis de ambiente da sua conta.
 
 ## Ajuda

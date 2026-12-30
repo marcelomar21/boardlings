@@ -685,10 +685,11 @@ pub fn background(a: &Arc<App>) {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(30)).await;
+            // A space that does not open is already in the log. One that fails leaves the others to be swept.
             let done = a.access.keys().and_then(|k| {
-                a.spaces.each(|s| {
+                a.spaces.all()?.0.iter().fold(Ok(()), |done, s| {
                     let here: Vec<String> = k.iter().filter(|k| k.space == s.id).map(|k| k.name.clone()).collect();
-                    s.store.sweep(crate::util::now_s(), &here)
+                    done.and(s.store.sweep(crate::util::now_s(), &here))
                 })
             });
             if let Err(e) = done {

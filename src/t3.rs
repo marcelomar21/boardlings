@@ -192,9 +192,11 @@ impl T3 {
             None => spaces.each(|s| s.store.purge(Source::T3)),
         };
         ready.or_else(only_log)?;
-        // An earlier version, which puts everything in the main space, may have used this folder in between.
+        // An earlier version, which puts everything in the main space, may have used this folder in between. What it left waits for
+        // the first answer from T3 Code, which says where it goes.
         if spaces.list()?.len() > 1 {
-            spaces.each(|s| s.store.forget_t3_events()).or_else(only_log)?;
+            spaces.main().store.forget_strays()?;
+            spaces.each(|s| s.store.forget_strays()).or_else(only_log)?;
         }
         let status = Status { state: if saved.is_some() { Link::Connecting } else { Link::NotFound }, origin: origin.as_ref().map(Origin::to_string), since: Some(util::now()), threads: 0, message: None };
         let inner = Inner { status, counts: HashMap::new(), projects: BTreeMap::new(), origin, saved, turn: 0, pending: HashMap::new() };

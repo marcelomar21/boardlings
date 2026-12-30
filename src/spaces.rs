@@ -3,9 +3,9 @@
 use crate::access::{Access, Row, MAIN};
 use crate::demo::Demo;
 use crate::paths;
-use crate::store::{fail, Fail, Res, Store};
+use crate::store::{fail, Fail, Res, Source, Store};
 use crate::util::{self, lock};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
@@ -20,6 +20,8 @@ pub struct Spaces {
     dir: Option<PathBuf>,
     access: Arc<Access>,
     open: Mutex<HashMap<String, Arc<Space>>>,
+    /// Those that did not open the last time, so the log hears of it once.
+    bad: Mutex<HashSet<String>>,
     seen: Mutex<Vec<Row>>,
     /// Goes up when a space is made, renamed or deleted.
     pub changes: watch::Sender<u64>,
@@ -31,8 +33,11 @@ pub fn no_space() -> Fail {
 fn broken(id: &str) -> impl Fn(rusqlite::Error) -> Fail + '_ {
     move |e| {
         eprintln!("could not open the space {id}: {e}");
-        Fail(503, "storage", "The board could not reach its database. Try again.".into())
+        storage()
     }
+}
+fn storage() -> Fail {
+    Fail(503, "storage", "The board could not reach its database. Try again.".into())
 }
 
 impl Spaces {
@@ -40,7 +45,7 @@ impl Spaces {
     pub fn open(dir: Option<PathBuf>, access: Arc<Access>, example: bool, connected: bool) -> Res<Self> {
         let main = Arc::new(Store::open(dir.as_ref().map(|d| d.join(paths::DATABASE)).as_deref()).map_err(broken(MAIN))?);
         let main = Space { id: MAIN.into(), demo: Demo::new(main.clone(), example, connected)?, store: main };
-        let s = Self { dir, access, open: Mutex::new(HashMap::from([(MAIN.into(), Arc::new(main))])), seen: Default::default(), changes: watch::channel(0).0 };
+        let s = Self { dir, access, open: Mutex::new(HashMap::from([(MAIN.into(), Arc::new(main))])), bad: Default::default(), seen: Default::default(), changes: watch::channel(0).0 };
         s.sync()?;
         for r in s.list()?.iter().filter(|r| r.id != MAIN) {
             // One that does not open leaves the others alone: whoever asks for it gets the error.
@@ -66,7 +71,11 @@ impl Spaces {
             return Ok(s.clone());
         }
         let file = self.dir.as_ref().ok_or_else(no_space)?.join(paths::space_file(id));
-        let store = Arc::new(Store::open_existing(&file).map_err(broken(id))?);
+        let store = Store::open_existing(&file).map_err(|e| if lock(&self.bad).insert(id.into()) { broken(id)(e) } else { storage() })?;
+        if lock(&self.bad).remove(id) {
+            eprintln!("the space {id} opens again");
+        }
+        let store = Arc::new(store);
         let s = Arc::new(Space { id: id.into(), demo: Demo::new(store.clone(), false, false)?, store });
         open.insert(id.into(), s.clone());
         Ok(s)
@@ -113,8 +122,7 @@ impl Spaces {
 
 /// Makes a space and returns its id, which comes from the name.
 pub fn create(dir: &Path, access: &Access, name: &str) -> Res<String> {
-    let name = access.free_name(name)?;
-    let base = slug(&name);
+    let base = slug(name);
     for n in 1..1000 {
         let id = if n == 1 { base.clone() } else { format!("{base}-{n}") };
         let file = dir.join(paths::space_file(&id));
@@ -122,13 +130,23 @@ pub fn create(dir: &Path, access: &Access, name: &str) -> Res<String> {
         if [MAIN, "all"].contains(&id.as_str()) || access.used_id(&id)? || !paths::create_private(&file).map_err(|e| Fail(503, "storage", format!("Could not create the file of the space: {e}")))? {
             continue;
         }
-        let made = Store::open_existing(&file).map_err(broken(&id)).and_then(|s| s.begin()).and_then(|()| access.add_space(&id, &name));
+        let made = Store::open_existing(&file).map_err(broken(&id)).and_then(|s| s.begin()).and_then(|()| access.add_space(&id, name));
         if made.is_err() {
             let _ = remove_files(dir, &id);
         }
         return made.map(|()| id);
     }
     fail(409, "name_taken", "Choose another name.")
+}
+/// Deletes what came from T3 Code in every space. It only opens the files: a `Space` would start the example again, over what the person
+/// changed in it.
+pub fn forget_t3(dir: &Path, access: &Access) -> Res<()> {
+    let mut done = Ok(());
+    for r in access.spaces()? {
+        let file = if r.id == MAIN { paths::DATABASE.into() } else { paths::space_file(&r.id) };
+        done = done.and(Store::open_existing(&dir.join(file)).map_err(broken(&r.id)).and_then(|s| s.purge(Source::T3)));
+    }
+    done
 }
 fn remove_files(dir: &Path, id: &str) -> std::io::Result<()> {
     let file = paths::space_file(id);
@@ -173,8 +191,8 @@ fn slug(name: &str) -> String {
     let s = s.trim_end_matches('-');
     if s.is_empty() { "space" } else { s }.into()
 }
-/// Where the events of a new space start: the clock, in milliseconds. An id may come back after its space was deleted, and with numbers
-/// that never repeat a page left open on the old one reads everything again.
+/// Where the events of a new space start: the clock, in milliseconds. So a number from one space is never taken for one of another, and
+/// whoever sends it reads the board again.
 pub fn first_number() -> i64 {
     util::now_ms()
 }

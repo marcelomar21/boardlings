@@ -99,6 +99,8 @@ boardlings uninstall          # keeps your cards
 boardlings uninstall --purge  # deletes your cards too
 ```
 
+Version 0.1.0 does not know spaces: if you go back to it, its `--purge` leaves the `space-*.db` files in the folder it shows. Delete them yourself.
+
 Both delete the program and the lines the installer added to your shell file. On Windows, `%LOCALAPPDATA%\Boardlings\bin` stays in your PATH: remove it in the environment variables of your account.
 
 ## Get help

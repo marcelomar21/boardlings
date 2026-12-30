@@ -1,4 +1,4 @@
-use boardlings::{access::Access, access::MAIN, client, client::Origin, http, net, paths, shell, spaces, spaces::Spaces, store::Fail, store::Source, t3, util};
+use boardlings::{access::Access, access::MAIN, client, client::Origin, http, net, paths, shell, spaces, spaces::Spaces, store::Fail, t3, util};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -236,7 +236,7 @@ async fn disconnect() -> Out<()> {
     let r = t3::disconnect_file(&d.join(paths::TOKEN)).await.map_err(io("Could not delete the token file"))?;
     if d.join(paths::DATABASE).exists() {
         // A running board notices that the file is gone and clears its screen by itself.
-        Spaces::open(Some(d), Arc::new(access()?), false, false).and_then(|s| s.each(|s| s.store.purge(Source::T3))).map_err(say)?;
+        spaces::forget_t3(&d, &access()?).map_err(say)?;
     }
     println!(
         "{}",

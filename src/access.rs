@@ -44,6 +44,22 @@ fn kept(key: &str, space: &str) -> String {
 fn has_space(c: &Connection, id: &str) -> Res<bool> {
     Ok(c.query_row("SELECT 1 FROM spaces WHERE id=?1 AND gone=0", [id], |_| Ok(())).optional()?.is_some())
 }
+fn spaces(c: &Connection) -> Res<Vec<Row>> {
+    let mut q = c.prepare("SELECT id,name FROM spaces WHERE gone=0 ORDER BY ord")?;
+    let r = q.query_map([], |r| Ok(Row { id: r.get(0)?, name: r.get(1)? }))?.collect::<Result<_, _>>()?;
+    Ok(r)
+}
+/// The name without spaces around it, if the space `id` can have it.
+fn free_name(c: &Connection, name: &str, id: &str) -> Res<String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > SPACE_NAME || name.chars().any(char::is_control) {
+        return fail(422, "bad_name", "The name of a space has 1 to 40 characters.");
+    }
+    if spaces(c)?.iter().any(|s| s.id != id && s.title().to_lowercase() == name.to_lowercase()) {
+        return fail(409, "name_taken", "There is already a space with this name.");
+    }
+    Ok(name.into())
+}
 pub struct Access {
     con: Mutex<Connection>,
 }
@@ -104,41 +120,30 @@ impl Access {
     }
     // ---- spaces ----
     pub fn spaces(&self) -> Res<Vec<Row>> {
-        let c = lock(&self.con);
-        let mut q = c.prepare("SELECT id,name FROM spaces WHERE gone=0 ORDER BY ord")?;
-        let r = q.query_map([], |r| Ok(Row { id: r.get(0)?, name: r.get(1)? }))?.collect::<Result<_, _>>()?;
-        Ok(r)
+        spaces(&lock(&self.con))
     }
     pub fn has_space(&self, id: &str) -> Res<bool> {
         has_space(&lock(&self.con), id)
     }
-    /// Also true for one that was deleted and still has a file.
+    /// Also true for one that was deleted: an id is never used again, so nothing that still knows the old space mistakes the new one for it.
     pub fn used_id(&self, id: &str) -> Res<bool> {
         Ok(lock(&self.con).query_row("SELECT 1 FROM spaces WHERE id=?1", [id], |_| Ok(())).optional()?.is_some())
     }
-    /// The name without spaces around it, if it can be used.
-    pub fn free_name(&self, name: &str) -> Res<String> {
-        let name = name.trim();
-        if name.is_empty() || name.chars().count() > SPACE_NAME || name.chars().any(char::is_control) {
-            return fail(422, "bad_name", "The name of a space has 1 to 40 characters.");
-        }
-        if self.spaces()?.iter().any(|s| s.title().to_lowercase() == name.to_lowercase()) {
-            return fail(409, "name_taken", "There is already a space with this name.");
-        }
-        Ok(name.into())
-    }
+    /// Two commands at the same moment do not get the same name: it is checked in the step that writes it.
     pub fn add_space(&self, id: &str, name: &str) -> Res<()> {
-        lock(&self.con).execute("INSERT INTO spaces(id,name) VALUES(?1,?2)", [id, name])?;
-        Ok(())
+        let mut c = lock(&self.con);
+        let t = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        t.execute("INSERT INTO spaces(id,name) VALUES(?1,?2)", [id, &free_name(&t, name, id)?])?;
+        Ok(t.commit()?)
     }
     /// Changes the name. The id, which keys and projects point to, stays.
     pub fn rename_space(&self, id: &str, name: &str) -> Res<()> {
-        let same = self.spaces()?.iter().any(|s| s.id == id && s.title().to_lowercase() == name.trim().to_lowercase());
-        let name = if same { name.trim().into() } else { self.free_name(name)? };
-        if lock(&self.con).execute("UPDATE spaces SET name=?2 WHERE id=?1 AND gone=0", [id, &name])? == 0 {
+        let mut c = lock(&self.con);
+        let t = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if t.execute("UPDATE spaces SET name=?2 WHERE id=?1 AND gone=0", [id, &free_name(&t, name, id)?])? == 0 {
             return Err(no_space());
         }
-        Ok(())
+        Ok(t.commit()?)
     }
     /// Closes a space: its keys stop working, and its projects go back to the main one. The files go next, with `spaces::clean`.
     pub fn delete_space(&self, id: &str) -> Res<()> {
@@ -160,8 +165,9 @@ impl Access {
         let r = q.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
         Ok(r)
     }
+    /// Its files are gone too. Only the id stays, so that no other space gets it.
     pub fn forget_space(&self, id: &str) -> Res<()> {
-        lock(&self.con).execute("DELETE FROM spaces WHERE id=?1 AND gone=1", [id])?;
+        lock(&self.con).execute("UPDATE spaces SET gone=2, name=NULL WHERE id=?1 AND gone=1", [id])?;
         Ok(())
     }
     /// The T3 Code projects that do not go to the main space, by project id.
