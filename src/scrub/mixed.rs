@@ -46,6 +46,9 @@ const WAYS: &[(&str, &[&str])] = &[
     ("~: >-\n    ?\n", ALL),
     ("~: |\\n  ?", ALL),
     ("~: | # why\n\n  ?", ALL),
+    ("~: # why\n  ?", ALL),
+    ("~: !!str ?", ALL),
+    ("~: !vault |\n  ?", ALL),
     ("?a=1&~=?", BARE),
     ("--~=?", ALL),
     ("--~ ?", ALL),
@@ -56,6 +59,7 @@ const WAYS: &[(&str, &[&str])] = &[
     ("<~>?</~>", BARE),
     ("<~><![CDATA[?]]></~>", ALL),
     ("<a name=\"~\" value=?/>", TAG),
+    ("<~ value=?/>", TAG),
     ("<a value=? name=\"~\"/>", TAG),
     ("{\"name\":\"~\",\"value\":?}", QUOTED),
     ("- name: ~\n  value: ?", ALL),
@@ -117,7 +121,7 @@ fn written(way: &str, name: &str, quotes: &str, value: &str) -> String {
 }
 /// What nobody writes: a name with spaces in a flag or in a tag, and in an address the signs that end it.
 fn nobody(way: &str, name: &str, value: &str) -> bool {
-    let word = ["--~", "<~>"].iter().any(|w| way.contains(w));
+    let word = ["--~", "<~"].iter().any(|w| way.contains(w));
     word && name.contains(' ') || (way.contains("://") || way.contains("@tcp") || way.contains("<~>?") || way.contains('&')) && value.contains(['>', '{', ';', '/'])
 }
 

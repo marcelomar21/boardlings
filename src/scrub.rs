@@ -141,13 +141,13 @@ fn forms() -> &'static [Vec<Form>; 2] {
         // In quotes, in quotes that are escaped, or in quotes that never close.
         let quoted = r#""""[\s\S]*?"""|\\+"(?:.*?)\\+"|"(?:[^"\\\n]|\\.|"")*"|'(?:[^'\\\n]|\\.|''|'\\'')*'|["'][^\n]*"#;
         // After a name: `:`, `=` or `=>`, with a line of its own for the value when that one goes further in.
-        let then = r#"[\\"'\]]*[ \t]*(?:=>|:=|[:=])[ \t]*(?:(?:\\+r)?(?:\n|\\+n)[ \t]+(?:-[ \t]+)?)?(?:string\(\d+\)[ \t]*)?"#;
+        let then = r#"[\\"'\]]*[ \t]*(?:=>|:=|[:=])[ \t]*(?:(?:(?:\\+r)?(?:\n|\\+n)[ \t]*)+[ \t](?:-[ \t]+)?)?(?:string\(\d+\)[ \t]*)?"#;
         let header = r"authorization|cookies?|\bx-[\w-]*(?:key|token|auth|secret)[\w-]*";
         let part = format!(r#"[^\s@<>"'(),;:=\[\]\\/|{M}]"#);
         let line = r"[ \t]*\n[ \t]*";
         let start = r"(?:^|[^A-Za-z0-9]|\\[nrt])";
         // The name of a field that ends in a short one. `inside`: what a name is made of there. `gap`: what is between its words.
-        let short = |inside: &str, gap: &str| format!("(?:{inside}*(?:{gap}|{GLUED}|{TOLD}))?{SHORT}|{inside}*{HUMP}|{inside}*(?:redis|neo4j)[ _.-]?auth|_auth");
+        let short = |inside: &str, gap: &str| format!("(?:{inside}*(?:{gap}|{GLUED}|{TOLD}))?{SHORT}|{inside}*{HUMP}|{inside}*(?:redis|neo4j)[ _.-]?auth|-*_auth");
         let named = format!(r"(?:(?:{SECRET})[\w.-]*|{start}(?:{SHORT}|_auth|(?:redis|neo4j)[_-]?auth)|{GLUED}{SHORT}|(?-i:SSHPASS|PGPASS)|{HUMP})");
         let (in_quotes, in_line, in_pair, in_tag) = (short(r"[\w .-]", "[ _.-]"), short(r"[\w :.-]", "[ :_.-]"), short(r#"[^"'\n]"#, r#"[^A-Za-z0-9"'\n]"#), short(r"[\w:.-]", "[:_.-]"));
         let comment = r"#(?:[^\n\\]|\\[^nr])*(?:\n|\\n)";
@@ -164,13 +164,7 @@ fn forms() -> &'static [Vec<Form>; 2] {
             after("authorization", &["authorization", "cookie", "x-"], &format!(r"(?i)(?:{header}){then}"), read::header, said),
             form("password", &["://"], r#"(?i)[a-z][a-z0-9+.-]*://([^\s/"'<>@:]*:[^\s"'<>]*|[^\s/"'<>@]+)@"#, said),
             after("password", SECRETS, &format!(r"(?i){named}{then}"), read::value, said),
-            after(
-                "password",
-                NAMES,
-                &format!(r#"(?i)(?:--[\w.-]*(?:{SECRET}|cookie|authorization|_auth|(?:redis|neo4j)-?auth)[\w.-]*|(?:^|[^\w-])--?(?:[\w.-]*[_.-]|{GLUED}|{TOLD}|store|key)?{SHORT}) +"#),
-                read::value,
-                said,
-            ),
+            after("password", NAMES, &format!(r#"(?i)(?:--[\w.-]*(?:{SECRET}|cookie|authorization|_auth|(?:redis|neo4j)-?auth)[\w.-]*|(?:^|[^\w-])--?(?:[\w.-]*[_.-]|{GLUED}|{TOLD}|store|key)?{SHORT}) +"#), read::value, said),
             // With an `=`, or with quotes around both, to say what they are.
             after("password", &["sshpass", "pgpass", "api.key"], &format!(r#"(?i)(?:{TOLD}pass|api\.key)["']?[ \t]*=>?[ \t]*"#), read::value, said),
             after("password", &["sshpass", "pgpass", "api.key"], &format!(r#"(?i)\\*["'][\w.-]*(?:{TOLD}pass|api\.key)\\*["'][ \t]*:[ \t]*"#), read::text, said),
@@ -183,6 +177,7 @@ fn forms() -> &'static [Vec<Form>; 2] {
             after("password", NAMES, &format!(r#"(?i)\([ \t]*(?:b|u)?\\*["'](?:[\w .-]*(?:{SECRET}|authorization|cookie)[\w .-]*|{in_quotes})\\*["'][ \t]*,[ \t]*"#), read::second, said),
             after("password", NAMES, &format!(r#"(?i)\\*["'](?:[\w .-]*(?:{SECRET}|authorization|cookie)[\w .-]*|{in_quotes})\\*["'][ \t]*,\s*"#), read::text, numbered),
             after("password", &["value"], &format!(r#"(?i)\\*["'](?:name|key)\\*["'][ \t]*:[ \t]*\\*["'](?:[^"'\n]*(?:{SECRET}|authorization|cookie)[^"'\n]*|{in_pair})\\*["'][ \t]*,\s*\\*["']value\\*["'][ \t]*:[ \t]*"#), read::text, said),
+            after("password", &["value"], &format!(r#"(?i)<(?:[\w:.-]*(?:{SECRET}|authorization|cookie)[\w:.-]*|{in_tag})\s[^<>]*?\bvalue\s*=\s*"#), read::text, said),
             // The name in one attribute and the value in another, whichever comes first.
             after("password", &["value"], &format!(r#"(?i)<[^<>]*?{attribute}[^<>]*?\bvalue\s*=\s*"#), read::text, said),
             form("password", &["value"], &format!(r#"(?i)<[^<>]*?\bvalue\s*=\s*(\\+"[^"\n]*\\+"|"[^"\n]*"|'[^'\n]*')[^<>]*?{attribute}"#), said),

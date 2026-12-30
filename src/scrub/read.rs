@@ -49,6 +49,14 @@ pub fn value(p: &Page, from: usize) -> Option<(usize, usize)> {
     if s.starts_with(char::is_whitespace) || s.is_empty() {
         return None;
     }
+    // What YAML says of a value before it, `!vault |` and `&main x`, or a note, `# why`, with the value on the next line.
+    if s.starts_with(['!', '&']) || s.starts_with("# ") {
+        let end = if s.starts_with('#') { p.line(from) } else { p.word(from) };
+        let rest = p.text[end..].trim_start();
+        let next = p.text.len() - rest.len();
+        let near = p.text[end..next].ends_with([' ', '\t']) && !rest.starts_with(['!', '&', '#']);
+        return Some((from, value(p, next).filter(|_| near).map_or(end, |v| v.1)));
+    }
     if let Some(range) = block(p, from) {
         return Some(range);
     }
@@ -100,7 +108,11 @@ pub fn text(p: &Page, from: usize) -> Option<(usize, usize)> {
 pub fn second(p: &Page, from: usize) -> Option<(usize, usize)> {
     let (_, end) = text(p, from)?;
     let closed = p.text[end..].trim_start_matches([' ', '\t']).starts_with(')') || end == p.line(end);
-    if closed { Some((from, end)) } else { p.closing(end).map(|end| (from, end)) }
+    if closed {
+        Some((from, end))
+    } else {
+        p.closing(end).map(|end| (from, end))
+    }
 }
 
 /// How many letters say what kind of text comes in the quotes after them.
