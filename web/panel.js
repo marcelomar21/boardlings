@@ -61,7 +61,7 @@ export function openCard(id) {
   }
   const mine = { kind: "card", id, sig: JSON.stringify(card), version: card.version };
   const f = cardForm(card, async () => {
-    const current = S.cards.get(id) || card, changed = f.changes(current);
+    const current = S.cards.get(id) || card, changed = f.changes();
     if (!Object.keys(changed).length) { f.settle(); return shut(); }
     const now = await act.edit(id, changed, mine.version);
     f.settle(); shut();

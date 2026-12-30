@@ -38,6 +38,8 @@ A character moves only because of an event. An agent that says nothing for 20 mi
 
 The person or an agent says that a card is for an agent. The space says what such a card has to answer. `rules.rs` puts both together when a card is read, and nothing of it is stored: a draft is stored in `next` like any other card, and shows in `you` while an answer is missing. So a change of the rules reaches every card at once, and open pages hear a `reset`. The same goes for the cards that only the person can settle.
 
+What an agent may not do with such a card is decided in one place, `Rules::open_to_agents` and `Rules::agent_may`, which look at the stored card and not at the column it shows in. Every way to start, change or delete a card passes there, inside the transaction that writes.
+
 The queue is a question to the same table, not a second list. Taking a card is `work_start` in the same transaction that looked for it, and SQLite lets one writer in at a time, so two agents never get the same one. An agent that goes silent for 20 minutes is taken off the card, which returns to the queue.
 
 These fields are in a column of their own, `more`, that version 0.2.0 does not touch. It opens the board and leaves out what it does not know: there, a draft and a card for the person look like any other card in `next`. Back in the new version, the fields are where they were.

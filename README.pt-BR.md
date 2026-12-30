@@ -63,7 +63,7 @@ boardlings space set main --ask context --ask deliver --ask "Orçamento: Até 20
 boardlings space set main --owner Ana --person-tag precisa-ana
 ```
 
-Com o segundo, um cartão com a etiqueta `precisa-ana` e Ana como responsável vai para **Com você** e fica fora da fila.
+Com o segundo, um cartão com a etiqueta `precisa-ana` e Ana como responsável vai para **Com você** e fica fora da fila. Um agente não consegue começar, concluir nem tirar a etiqueta. Para passar o cartão aos agentes, mova-o você para **A seguir**.
 
 ## Mais de um espaço
 

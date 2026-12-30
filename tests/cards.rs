@@ -56,11 +56,51 @@ impl Desk {
         assert_eq!(find(&self.b.state().await, id(card)), &c);
         c
     }
+    /// What an agent gets for trying: the code of the refusal, or nothing when it goes through.
+    async fn tries(&self, way: Way, card: &Value, what: &Try) -> String {
+        let path = format!("/api/cards/{}", id(card));
+        let with = |more: &Value| {
+            let mut o = json!({ "id": card["id"] });
+            o.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap());
+            o
+        };
+        if way == Way::Mcp {
+            let r = match what {
+                Try::Start => self.mcp("work_start", with(&json!({ "step": "Reading" }))).await,
+                Try::Done => self.mcp("card_done", with(&json!({ "note": "Checked" }))).await,
+                Try::Take => self.mcp("queue_take", with(&json!({}))).await,
+                Try::Stop => self.mcp("work_stop", with(&json!({}))).await,
+                Try::Patch(body) => self.mcp("card_update", with(body)).await,
+            };
+            let said = r["content"][0]["text"].as_str().unwrap();
+            assert!(r["isError"].is_boolean(), "{r}");
+            return if r["isError"] == true { said.rsplit_once('(').unwrap().1.trim_end_matches(')').into() } else { String::new() };
+        }
+        let r = match what {
+            Try::Start => self.b.with_key(&self.key, "POST", &format!("{path}/work"), json!({ "step": "Reading" })).await,
+            Try::Done => self.b.with_key(&self.key, "PATCH", &path, json!({ "column": "done", "note": "Checked" })).await,
+            Try::Take => self.b.with_key(&self.key, "POST", "/api/queue/take", with(&json!({}))).await,
+            Try::Stop => self.b.with_key(&self.key, "DELETE", &format!("{path}/work"), json!({})).await,
+            Try::Patch(body) => self.b.with_key(&self.key, "PATCH", &path, body.clone()).await,
+        };
+        let code = r.json()["error"].as_str().unwrap_or("").to_string();
+        assert_eq!(r.status, if code.is_empty() { 200 } else { 409 }, "{}", r.body);
+        code
+    }
     async fn queue(&self) -> Vec<String> {
         let r = self.b.with_key(&self.key, "GET", "/api/queue", json!({})).await.json();
         assert_eq!(self.mcp("queue_read", json!({})).await["structuredContent"]["cards"], r["cards"]);
         titles(&r)
     }
+}
+/// What an agent can try on a card.
+#[derive(Debug)]
+enum Try {
+    Start,
+    Done,
+    Take,
+    Stop,
+    Patch(Value),
 }
 async fn mcp(b: &Board, key: &str, name: &str, args: Value) -> Value {
     b.with_key(key, "POST", "/mcp", json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } })).await.json()["result"].clone()
@@ -82,10 +122,11 @@ async fn new_fields_come_only_when_filled() {
     for way in WAYS {
         let c = d.add(way, full.clone()).await;
         assert_eq!((c["due"].as_str(), c["nextStep"].as_str(), c["assignee"].as_str(), &c["tags"]), (Some("2027-02-28"), Some("Ask for two prices"), Some("Ana"), &json!(["paper", "shop"])));
-        let c = d.change(way, &c, json!({ "due": null, "nextStep": "", "assignee": null, "tags": [], "for": null })).await;
-        for k in ["due", "nextStep", "assignee", "tags", "for", "brief", "missing", "why", "waitingFor", "said"] {
+        let c = d.change(way, &c, json!({ "due": null, "nextStep": "", "assignee": null, "tags": [] })).await;
+        for k in ["due", "nextStep", "assignee", "tags", "brief", "missing", "why", "waitingFor", "said"] {
             assert!(c.get(k).is_none(), "{way:?} {k}: {c}");
         }
+        assert!(d.change(Way::Page, &c, json!({ "for": null })).await.get("for").is_none(), "only the person takes it away");
     }
     let card = d.add(Way::Page, json!({ "title": "x" })).await;
     for (body, code) in [
@@ -215,11 +256,11 @@ async fn what_only_the_person_settles_goes_to_the_person() {
                 let r = d.b.with_key(&d.key, "POST", "/api/queue/take", body).await;
                 assert!(r.json()["card"].is_null(), "{}", r.body);
             }
-            // An agent cannot say otherwise.
-            for way in [Way::Key, Way::Mcp] {
-                assert_eq!(place(&d.change(way, &c, json!({ "column": "next" })).await), ("you", "only_you"));
+            // An agent cannot say otherwise: see the table below. The person can.
+            for (way, body) in [(Way::Key, json!({ "column": "next" })), (Way::Mcp, json!({ "column": "next" })), (Way::Key, json!({ "tags": ["paper"] })), (Way::Mcp, json!({ "tags": ["paper"] }))] {
+                assert_eq!(d.tries(way, &c, &Try::Patch(body)).await, "only_you");
             }
-            assert_eq!(place(&d.change(way, &c, json!({ "tags": ["paper"] })).await), ("next", ""), "and back");
+            assert_eq!(place(&d.change(Way::Page, &c, json!({ "tags": ["paper"] })).await), ("next", ""), "and back");
             d.b.send("DELETE", &format!("/api/cards/{}", id(&c)), json!({})).await;
         }
         // Somebody else in charge, or a tag that only looks like it.
@@ -228,7 +269,7 @@ async fn what_only_the_person_settles_goes_to_the_person() {
         // What was written wins: a wait, an end, somebody at work.
         let c = d.add(way, json!({ "title": "x", "tags": tag, "assignee": who, "waitingFor": "Rui" })).await;
         assert_eq!(place(&c), ("waiting", ""), "{way:?}");
-        assert_eq!(place(&d.change(way, &c, json!({ "column": "done" })).await), ("done", ""));
+        assert_eq!(place(&d.change(Way::Page, &c, json!({ "column": "done" })).await), ("done", ""));
     }
     let working = d.add(Way::Mcp, json!({ "title": "Under way" })).await;
     d.mcp("work_start", json!({ "id": id(&working), "step": "Reading" })).await;
@@ -257,6 +298,213 @@ async fn what_only_the_person_settles_goes_to_the_person() {
         d.b.send("PATCH", "/api/rules", off).await;
         assert!(d.b.state().await["cards"].as_array().unwrap().iter().all(|c| c.get("why").is_none()));
     }
+}
+
+/// How a card can be when an agent tries something on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Is {
+    OnlyYou,
+    Draft,
+    OnlyYouWaiting,
+    DraftWaiting,
+    /// It became so while this agent was on it.
+    OnlyYouAtWork,
+    DraftAtWork,
+    /// The person added it without saying who it is for.
+    Reminder,
+    /// It has the tag, and the person passed it on by hand.
+    PassedOn,
+}
+const STATES: [Is; 8] = [Is::OnlyYou, Is::Draft, Is::OnlyYouWaiting, Is::DraftWaiting, Is::OnlyYouAtWork, Is::DraftAtWork, Is::Reminder, Is::PassedOn];
+impl Desk {
+    async fn card_that(&self, is: Is) -> Value {
+        let (theirs, ready) = (json!({ "tags": ["needs-ana"], "assignee": "Ana" }), json!({ "title": "x", "for": "agent", "brief": { "deliver": "x" } }));
+        let and = |a: &Value, b: Value| {
+            let mut a = a.clone();
+            a.as_object_mut().unwrap().extend(b.as_object().cloned().unwrap());
+            a
+        };
+        let first = match is {
+            Is::OnlyYou | Is::PassedOn => and(&ready, theirs.clone()),
+            Is::OnlyYouWaiting => and(&and(&ready, theirs.clone()), json!({ "waitingFor": "Rui" })),
+            Is::Draft => json!({ "title": "x", "for": "agent" }),
+            Is::DraftWaiting => json!({ "title": "x", "for": "agent", "waitingFor": "Rui" }),
+            Is::OnlyYouAtWork | Is::DraftAtWork => ready,
+            Is::Reminder => json!({ "title": "x" }),
+        };
+        let c = self.add(Way::Page, first).await;
+        let then = match is {
+            Is::OnlyYouAtWork => theirs,
+            Is::DraftAtWork => json!({ "brief": { "deliver": "" } }),
+            Is::PassedOn => json!({ "column": "next" }),
+            _ => return c,
+        };
+        if is != Is::PassedOn {
+            assert_eq!(self.tries(Way::Key, &c, &Try::Start).await, "");
+        }
+        self.change(Way::Page, &c, then).await
+    }
+}
+
+/// The whole promise in one table: what an agent tries × HTTP and MCP × how the card is. `yes`: it goes through.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_gets_nowhere_with_a_draft_or_with_what_only_the_person_settles() {
+    let d = anas().await;
+    let p = |v: Value| Try::Patch(v);
+    let (yes, you, draft) = ("yes", "only_you", "draft");
+    #[rustfmt::skip]
+    let table = [
+        //                                                      only you    draft        only you     draft        only you     draft        reminder      passed on
+        //                                                                               waiting      waiting      at work      at work
+        (Try::Start,                                            [you,       draft,       you,         draft,       you,         draft,       yes,          yes]),
+        (Try::Done,                                             [you,       draft,       you,         draft,       you,         draft,       yes,          yes]),
+        (Try::Take,                                             ["not_ready", "not_ready", "not_ready", "not_ready", "on_a_card", "on_a_card", "not_ready", yes]),
+        (Try::Stop,                                             [yes,       yes,         yes,         yes,         yes,         yes,         yes,          yes]),
+        (p(json!({ "column": "working" })),                     [you,       draft,       you,         draft,       yes,         yes,         yes,          yes]),
+        (p(json!({ "column": "waiting" })),                     [you,       draft,       yes,         yes,         you,         draft,       yes,          yes]),
+        (p(json!({ "waitingFor": "Bia" })),                     [you,       draft,       yes,         yes,         you,         draft,       yes,          yes]),
+        // A draft that is said to be next is still a draft.
+        (p(json!({ "column": "next" })),                        [you,       yes,         you,         yes,         you,         yes,         yes,          yes]),
+        (p(json!({ "column": "you" })),                         [yes,       yes,         yes,         yes,         yes,         yes,         yes,          yes]),
+        (p(json!({ "tags": [] })),                              [you,       yes,         you,         yes,         you,         yes,         yes,          yes]),
+        (p(json!({ "tags": ["needs-ana", "paper"] })),          [yes,       yes,         yes,         yes,         yes,         yes,         yes,          yes]),
+        (p(json!({ "assignee": "Rui" })),                       [you,       yes,         you,         yes,         you,         yes,         yes,          yes]),
+        (p(json!({ "assignee": null })),                        [you,       yes,         you,         yes,         you,         yes,         yes,          yes]),
+        (p(json!({ "tags": [], "column": "done" })),            [you,       draft,       you,         draft,       you,         draft,       yes,          yes]),
+        (p(json!({ "for": null })),                             ["for_stays", "for_stays", "for_stays", "for_stays", "for_stays", "for_stays", yes,        "for_stays"]),
+        (p(json!({ "for": "you" })),                            [yes,       draft,       yes,         draft,       yes,         draft,       yes,          yes]),
+        (p(json!({ "for": "agent", "brief": { "deliver": "y" } })), [yes,   yes,         yes,         yes,         yes,         yes,         "for_person", yes]),
+        // The answers and the end, all at once.
+        (p(json!({ "brief": { "deliver": "y" }, "column": "done" })), [you, draft,       you,         draft,       you,         draft,       yes,          yes]),
+        (p(json!({ "note": "Seen", "nextStep": "Call", "due": "2027-03-01" })), [yes, yes, yes,       yes,         yes,         yes,         yes,          yes]),
+    ];
+    for (what, row) in &table {
+        for (is, want) in STATES.into_iter().zip(row) {
+            for way in [Way::Key, Way::Mcp] {
+                let at = format!("{what:?}, {way:?}, {is:?}");
+                let c = d.card_that(is).await;
+                let before = find(&d.b.state().await, id(&c)).clone();
+                let got = d.tries(way, &c, what).await;
+                assert_eq!(if got.is_empty() { "yes" } else { &got }, *want, "{at}");
+                let after = find(&d.b.state().await, id(&c)).clone();
+                if *want != "yes" {
+                    assert_eq!(after, before, "{at}: a refusal leaves the card as it was");
+                }
+                // Whatever went through, the card is still the person's, or still says what it lacks.
+                let queued = !d.queue().await.is_empty();
+                match is {
+                    Is::OnlyYou | Is::OnlyYouWaiting | Is::OnlyYouAtWork => {
+                        assert!(!queued && after["assignee"] == "Ana" && after["tags"][0] == "needs-ana", "{at}: {after}");
+                        assert!(after["column"] != "done" && (after["column"] == before["column"] || place(&after) == ("you", "only_you")), "{at}: {after}");
+                    }
+                    Is::Draft | Is::DraftWaiting | Is::DraftAtWork if after["brief"].is_null() => {
+                        assert!(!queued && after["for"] == "agent", "{at}: {after}");
+                        assert!(after["column"] != "done" && (after["column"] == before["column"] || after["missing"] == json!(["deliver"])), "{at}: {after}");
+                    }
+                    Is::Reminder => assert!(!queued, "{at}: {after}"),
+                    _ => {}
+                }
+                assert_eq!(d.b.send("DELETE", &format!("/api/cards/{}", id(&c)), json!({})).await.status, 200);
+            }
+        }
+    }
+    // In words: whose it is, or what it lacks.
+    for (is, words) in [(Is::OnlyYou, "Only the person"), (Is::Draft, "brief.deliver (What to deliver)")] {
+        let c = d.card_that(is).await;
+        for (tool, args) in [("work_start", json!({ "id": c["id"], "step": "Reading" })), ("card_done", json!({ "id": c["id"] }))] {
+            let r = d.mcp(tool, args).await;
+            assert!(r["isError"] == true && r["content"][0]["text"].as_str().unwrap().contains(words), "{r}");
+        }
+    }
+    // Once a draft says everything, it is a card like any other.
+    let c = d.card_that(Is::Draft).await;
+    for what in [p(json!({ "brief": { "deliver": "y" } })), Try::Start, Try::Done] {
+        assert_eq!(d.tries(Way::Mcp, &c, &what).await, "", "{what:?}");
+    }
+    // What the person passed on stays passed on while the agent waits for somebody.
+    let c = d.card_that(Is::PassedOn).await;
+    for what in [Try::Start, p(json!({ "waitingFor": "Rui" })), Try::Start, p(json!({ "column": "next" })), p(json!({ "column": "working" })), Try::Done] {
+        assert_eq!(d.tries(Way::Key, &c, &what).await, "", "{what:?}");
+    }
+    // An agent that sends it back to the person gives it back.
+    let c = d.card_that(Is::PassedOn).await;
+    assert_eq!(d.tries(Way::Key, &c, &p(json!({ "column": "you" }))).await, "");
+    assert_eq!(d.tries(Way::Key, &c, &Try::Start).await, "only_you");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nor_by_making_a_card_or_making_it_again() {
+    let d = anas().await;
+    let theirs = json!({ "title": "x", "for": "agent", "brief": { "deliver": "x" }, "tags": ["needs-ana"], "assignee": "Ana" });
+    for way in [Way::Key, Way::Mcp] {
+        for (kind, body, code) in [("only you", &theirs, "only_you"), ("draft", &json!({ "title": "x", "for": "agent" }), "draft")] {
+            for column in ["next", "you", "working", "done"] {
+                let mut body = body.clone();
+                body["column"] = json!(column);
+                let c = d.add(way, body).await;
+                assert_eq!((c["column"].as_str(), c["doneAt"].is_null()), (Some("you"), true), "{way:?}, {kind}, {column}: {c}");
+                assert!(d.queue().await.is_empty());
+                assert_eq!(d.tries(way, &c, &Try::Start).await, code);
+                // Its own card, and still not one to delete and make again without the tag.
+                let r = d.b.with_key(&d.key, "DELETE", &format!("/api/cards/{}", id(&c)), json!({})).await;
+                assert_eq!((r.status, r.json()["error"].as_str()), (409, Some(code)), "{way:?}, {kind}, {column}");
+                assert_eq!(d.b.send("DELETE", &format!("/api/cards/{}", id(&c)), json!({})).await.status, 200);
+            }
+        }
+        // Started or finished is still fine for a card that is nobody's in particular.
+        for column in ["working", "done"] {
+            assert_eq!(place(&d.add(way, json!({ "title": "x", "column": column })).await), (column, ""));
+        }
+        // What an agent wrote down for the person, or the person for themselves, no agent turns into work.
+        for by in [Way::Page, way] {
+            let c = d.add(by, json!({ "title": "x", "for": "you" })).await;
+            assert_eq!(d.tries(way, &c, &Try::Patch(json!({ "for": "agent", "brief": { "deliver": "x" } }))).await, "for_person");
+        }
+        let c = d.add(way, json!({ "title": "Mine" })).await;
+        assert_eq!(d.change(way, &c, json!({ "for": "agent" })).await["missing"], json!(["deliver"]), "its own, that said nothing yet");
+    }
+    // To another space it does not go, whatever the field.
+    let c = d.card_that(Is::OnlyYou).await;
+    let r = d.b.with_key(&d.key, "PATCH", &format!("/api/cards/{}", id(&c)), json!({ "space": "studio" })).await;
+    assert_eq!((r.status, r.json()["error"].as_str()), (422, Some("unknown_field")));
+    // Once the person has chosen the questions, saying nothing about who it is for is no way out either.
+    d.b.send("PATCH", "/api/rules", json!({ "asks": ["context"] })).await;
+    for way in [Way::Key, Way::Mcp] {
+        for column in ["next", "working", "done"] {
+            let c = d.add(way, json!({ "title": "x", "column": column })).await;
+            assert_eq!((place(&c), &c["missing"]), (("you", ""), &json!(["context"])), "{way:?}, {column}");
+            assert_eq!(d.tries(way, &c, &Try::Done).await, "draft");
+        }
+    }
+}
+
+/// An earlier version knows nothing of this, and moves such a card like any other. Back here, it is still the person's.
+#[test]
+fn a_card_that_an_earlier_version_moved_is_still_refused() {
+    let t = Temp::new();
+    let file = t.0.join("board.db");
+    let me = Actor::Agent("builder".into());
+    let refused = |r: Result<boardlings::store::Card, boardlings::store::Fail>| r.err().map_or("", |f| f.1);
+    let s = Store::open(Some(&file)).unwrap();
+    s.change_rules(&json!({ "owner": "Ana", "personTag": "needs-ana" })).unwrap();
+    let theirs = s.create(&Actor::You, &json!({ "title": "Sign", "tags": ["needs-ana"], "assignee": "Ana" })).unwrap().id;
+    let draft = s.create(&Actor::You, &json!({ "title": "Draw", "for": "agent" })).unwrap().id;
+    drop(s);
+    for column in ["you", "next", "working", "waiting"] {
+        rusqlite::Connection::open(&file).unwrap().execute("UPDATE cards SET data=json_set(data,'$.column',?1)", [column]).unwrap();
+        let s = Store::open(Some(&file)).unwrap();
+        for (id, code) in [(&theirs, "only_you"), (&draft, "draft")] {
+            assert_eq!(refused(s.work(&me, id, &json!("Reading"))), code, "{column}");
+            assert_eq!(refused(s.edit(&me, id, &json!({ "column": "done" }))), code, "{column}");
+        }
+        assert!(s.queue().unwrap().is_empty(), "{column}");
+    }
+    // A change on top of what was read before is refused for being old, and not let through.
+    let s = Store::open(Some(&file)).unwrap();
+    let version = s.card(&theirs).unwrap().version;
+    s.edit(&Actor::You, &theirs, &json!({ "note": "Bring the pen" })).unwrap();
+    assert_eq!(refused(s.edit(&me, &theirs, &json!({ "tags": [], "version": version }))), "stale");
+    assert_eq!(refused(s.edit(&me, &theirs, &json!({ "tags": [], "version": version + 1 }))), "only_you");
 }
 
 #[tokio::test(flavor = "multi_thread")]

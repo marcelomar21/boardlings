@@ -145,6 +145,55 @@ test("what is being written survives closing, reloading and changing one's mind"
   assert.equal((await values())[0], "");
 });
 
+test("saving sends only what the person changed, and keeps what an agent did meanwhile", async (t) => {
+  const { b, p } = await scene(t);
+  const agent = mcp(b, "Juniper");
+  const { id } = await b.ask("POST", "/api/cards", { title: "Buy the paint", for: "agent", brief: { deliver: "Two cans" }, tags: ["paint"] });
+  await p.click(".card-open", "Buy the paint");
+  await p.type("#field-note", "The green one");
+  await agent("queue_take", { id, step: "Comparing prices" });
+  await agent("card_update", { id, nextStep: "Ask for a price", tags: ["paint", "shop"], brief: { deliver: "Two cans and a brush" }, due: "2027-03-04" });
+  await p.has(".notice", "This card changed while you were editing");
+  await p.click(".drawer .button.strong", "Save");
+  await closed(p);
+  const [card] = (await b.ask("GET", "/api/board")).cards;
+  assert.deepEqual([card.note, card.nextStep, card.tags, card.brief, card.due, card.column, card.agent?.name], ["The green one", "Ask for a price", ["paint", "shop"], { deliver: "Two cans and a brush" }, "2027-03-04", "working", "Juniper"]);
+  // What the person did change is sent, also when it is taken away.
+  await p.click(".card-open", "Buy the paint");
+  await p.type("#field-ask-deliver", "Three cans");
+  await p.type("#field-nextStep", "");
+  await p.click(".drawer .button.strong", "Save");
+  await closed(p);
+  const [now] = (await b.ask("GET", "/api/board")).cards;
+  assert.deepEqual([now.brief, now.nextStep, now.note, now.tags], [{ deliver: "Three cans" }, undefined, "The green one", ["paint", "shop"]]);
+});
+
+test("a card that is in the queue is not called a draft, and no answer is lost on the way", async (t) => {
+  const { b, p } = await scene(t);
+  const agent = mcp(b, "Juniper");
+  await agent("card_add", { title: "From an agent" });
+  assert.equal((await agent("queue_read")).cards.length, 1);
+  await lands(p, "From an agent", "next");
+  await p.click(".card-open", "From an agent");
+  await p.has(".drawer", "What to deliver");
+  assert.deepEqual([await marks(p), await p.run(() => document.querySelector(".standing").innerText.trim())], [[], ""]);
+  await p.key("Escape");
+  await closed(p);
+  // For an agent, and then for me after all: the answer is in sight, and goes with the card.
+  await p.click("#new");
+  await p.type("#field-title", "Paint the door");
+  await p.click(".choice", "For an agent");
+  await p.type("#field-ask-deliver", "A green door");
+  await p.click(".choice", "For me");
+  assert.ok(await p.run(() => document.getElementById("field-ask-deliver").getClientRects().length), "still in sight");
+  assert.deepEqual(await marks(p), []);
+  await p.click(".drawer .button.strong", "Add card");
+  await closed(p);
+  await lands(p, "Paint the door", "next");
+  const card = (await b.ask("GET", "/api/board")).cards.find((c) => c.title === "Paint the door");
+  assert.deepEqual([card.for, card.brief], ["you", { deliver: "A green door" }]);
+});
+
 test("only the person settles it: said on the card, and out of the queue", async (t) => {
   const { b, p } = await scene(t);
   const agent = mcp(b, "Juniper");
