@@ -270,8 +270,9 @@ async fn a_guest_learns_nothing_about_the_doors() {
         let want = if path.contains("space=main") || path.contains("nowhere") { "no_space" } else { "owner_only" };
         assert_eq!(one.json()["error"], want, "{method} {path}");
     }
-    let doors = b.app.access.doors().unwrap();
-    assert_eq!(doors.iter().map(|d| (d.name.as_str(), d.per_hour)).collect::<Vec<_>>(), [("shop", 1), ("press", 1)], "and it did nothing");
+    let mut doors: Vec<_> = b.app.access.doors().unwrap().into_iter().map(|d| (d.name, d.per_hour)).collect();
+    doors.sort();
+    assert_eq!(doors, [("press".to_string(), 1), ("shop".to_string(), 1)], "and it did nothing");
 
     let start = b.at(&bo, "GET", "/api/board?space=studio", None).await.json()["seq"].clone();
     let (mut his, mut every, mut hers) = (line(&b, &bo, "studio").await, line(&b, &bo, "all").await, line(&b, &ana, "studio").await);
