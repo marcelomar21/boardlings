@@ -671,6 +671,15 @@ async fn a_sign_in_is_set_up_from_the_terminal() {
     let r = start(&t.0, &all);
     let said = r.2.join("\n");
     assert!(said.contains("https://board.example/signin/back") && said.contains("people owner") && !said.contains("Access key") && !said.contains("made-up-client-secret"), "{said}");
+    // A secret that others can read is said, and nothing of it is.
+    #[cfg(unix)]
+    for (mode, warns) in [(0o600, false), (0o640, false), (0o644, true), (0o660, true)] {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(mode)).unwrap();
+        // It stops at the next problem, the port, which this other board has.
+        let (_, said) = run(&t.0.join("other"), &[&all[..], &["--port", &r.1.to_string(), "--no-open"]].concat());
+        assert_eq!((said.contains("chmod 600"), said.contains("made-up-client-secret"), said.contains("Could not listen")), (warns, false, true), "{mode:o}\n{said}");
+    }
     // The people change under a running board.
     assert!(run(&t.0, &["space", "new", "Studio"]).0);
     let (ok, said) = run(&t.0, &["people", "add", "Bo@Example.com", "--space", "studio"]);
@@ -681,9 +690,14 @@ async fn a_sign_in_is_set_up_from_the_terminal() {
     assert_eq!(said.lines().collect::<Vec<_>>(), ["ana@example.com  owner", "bo@example.com  guest  studio", "cy@example.com  guest  main,studio  sees T3 Code"]);
     assert!(run(&t.0, &["status"]).1.contains("People: ana@example.com (owner), bo@example.com (guest)"));
     let access = boardlings::access::Access::open(Some(&t.0.join(paths::DATABASE))).unwrap();
-    let cookie = format!("boardlings_session={}", access.open_session("bo@example.com").unwrap().unwrap());
+    let cookie = format!("__Host-boardlings_session={}", open_session(&access, "bo@example.com"));
     let ask = async || raw(r.1, "GET", "/api/board", &[("Host", "board.example"), ("Cookie", &cookie)], None).await.status;
     assert_eq!(ask().await, 200);
+    // Somebody who changed accounts at the provider: the terminal lets go of the old one, and whoever was in with it is out.
+    let (ok, said) = run(&t.0, &["people", "release", "bo@example.com"]);
+    assert!(ok && said.contains("signed out of every device") && !run(&t.0, &["people", "release", "nobody@example.com"]).0, "{said}");
+    assert_eq!(ask().await, 401);
+    assert!(matches!(access.open_session("bo@example.com", "https://made-up.example", "a new account").unwrap(), boardlings::people::Opened::In(_)));
     assert!(run(&t.0, &["people", "remove", "bo@example.com"]).0 && !run(&t.0, &["people", "remove", "bo@example.com"]).0);
     assert_eq!(ask().await, 401);
     // Another start with the same options finds the board. One that asks for something else is told so.
@@ -720,7 +734,7 @@ async fn copies_every_space_of_a_running_board_and_brings_it_back() {
     add(&r, "/api/cards", "In the main one").await;
     add(&r, "/api/cards?space=studio", "Only in the studio").await;
     let access = boardlings::access::Access::open(Some(&t.0.join(paths::DATABASE))).unwrap();
-    let session = access.open_session("ana@example.com").unwrap().unwrap();
+    let session = open_session(&access, "ana@example.com");
     access.set_connected("a-made-up-token", "near").unwrap();
     std::fs::write(t.0.join(paths::TOKEN), "{\"token\":\"a-made-up-token\"}").unwrap();
 
@@ -813,10 +827,90 @@ async fn a_copy_is_whole_or_there_is_none() {
         assert!(!ok && said.contains("space-studio.db"), "{said}");
         nothing_there();
     }
-    std::fs::write(&studio, good).unwrap();
+    std::fs::write(&studio, &good).unwrap();
+    // The folder of a board that still runs, or that was cut off: what is not in the files yet would be lost.
+    let waiting = copy.join("space-studio.db-wal");
+    std::fs::write(&waiting, "changes").unwrap();
+    let (ok, said) = run(&new.0, &["restore", copy.to_str().unwrap()]);
+    assert!(!ok && said.contains("not in its files yet"), "{said}");
+    nothing_there();
+    std::fs::remove_file(&waiting).unwrap();
     assert!(!run(&new.0, &["restore", new.0.to_str().unwrap()]).0);
     let (ok, said) = run(&new.0, &["restore", copy.to_str().unwrap()]);
     assert!(ok, "{said}");
+}
+#[test]
+fn a_restore_that_was_cut_short_starts_over() {
+    let (t, safe, new) = (Temp::new(), Temp::new(), Temp::new());
+    // Never opened: there is a list by now, and still nothing to copy.
+    for command in [&["people", "owner", "ana@example.com"][..], &["space", "new", "Studio"]] {
+        assert!(run(&t.0, command).0);
+        let (ok, said) = run(&t.0, &["backup", safe.0.to_str().unwrap()]);
+        assert!(!ok && said.contains("never opened") && std::fs::read_dir(&safe.0).unwrap().count() == 0, "{said}");
+    }
+    drop(start(&t.0, &[]));
+    assert!(run(&t.0, &["backup", safe.0.to_str().unwrap()]).0);
+    let copy = copy_in(&safe.0);
+    let c = copy.to_str().unwrap();
+    let names = |d: &Path| {
+        let mut l: Vec<_> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        l.sort();
+        l
+    };
+    // As it is when the computer goes off: at the very beginning, in the middle of a space, and in the middle of the last file.
+    for (pieces, last) in [(&[][..], &b""[..]), (&["space-studio.db"], b""), (&["space-studio.db", "space-garden.db", "space-garden.db-wal"], b"half of it")] {
+        let new = Temp::new();
+        std::fs::create_dir_all(&new.0).unwrap();
+        std::fs::write(new.0.join(paths::DATABASE), "").unwrap();
+        std::fs::write(new.0.join(paths::NEW_DATABASE), last).unwrap();
+        for p in pieces {
+            std::fs::write(new.0.join(p), "half of it").unwrap();
+        }
+        // Nothing else starts a board over it, not even a look.
+        let was = names(&new.0);
+        for command in [&["--no-open"][..], &["status"], &["people", "list"], &["space", "new", "Garden"], &["backup", safe.0.to_str().unwrap()]] {
+            let (ok, said) = run(&new.0, command);
+            assert!(!ok && said.contains("cut short"), "{command:?} {said}");
+        }
+        assert_eq!(names(&new.0), was);
+        let (ok, said) = run(&new.0, &["restore", c]);
+        assert!(ok && said.contains("Studio"), "{pieces:?} {said}");
+        let there = names(&new.0);
+        assert!(there.iter().all(|n| !n.contains("garden") && !n.contains(".new")) && there.contains(&"space-studio.db".into()), "{there:?}");
+        assert_eq!(run(&new.0, &["people", "list"]).1, "ana@example.com  owner\n");
+        drop(start(&new.0, &[]));
+    }
+    // The file of a space without that mark is somebody's.
+    std::fs::create_dir_all(&new.0).unwrap();
+    std::fs::write(new.0.join("space-studio.db"), "mine").unwrap();
+    let (ok, said) = run(&new.0, &["restore", c]);
+    assert!(!ok && said.contains("already a board") && std::fs::read(new.0.join("space-studio.db")).unwrap() == b"mine", "{said}");
+}
+#[test]
+fn a_folder_copied_by_hand_brings_no_session() {
+    let (t, by_hand, new) = (Temp::new(), Temp::new(), Temp::new());
+    assert!(run(&t.0, &["people", "owner", "ana@example.com"]).0);
+    drop(start(&t.0, &[]));
+    let (ana, key) = {
+        let access = boardlings::access::Access::open(Some(&t.0.join(paths::DATABASE))).unwrap();
+        access.set_connected("a-made-up-token", "near").unwrap();
+        let key = access.new_access_key().unwrap();
+        (open_session(&access, "ana@example.com"), access.enter(&key).unwrap().unwrap())
+    };
+    // Closed, so everything is in the file.
+    std::fs::create_dir_all(&by_hand.0).unwrap();
+    std::fs::copy(t.0.join(paths::DATABASE), by_hand.0.join(paths::DATABASE)).unwrap();
+    let (ok, said) = run(&new.0, &["restore", by_hand.0.to_str().unwrap()]);
+    assert!(ok, "{said}");
+    let file = std::fs::read(new.0.join(paths::DATABASE)).unwrap();
+    for s in [&ana, &key, "a-made-up-token"] {
+        let digest = boardlings::util::sha(s);
+        assert!(!file.windows(digest.len()).any(|w| w == digest.as_bytes()));
+    }
+    let there = boardlings::access::Access::open(Some(&new.0.join(paths::DATABASE))).unwrap();
+    assert!(there.session_person(&ana).unwrap().is_none() && !there.session(&key).unwrap() && there.connected("a-made-up-token").unwrap().is_none());
+    let person = there.person("ana@example.com").unwrap().unwrap();
+    assert!(person.owner && person.linked, "who the account is comes along: another one does not get in with a restore");
 }
 
 /// Needs version 0.2.0 as it was published. It knows nothing about people, so it must let none of them in, and lose nothing of theirs.
@@ -840,8 +934,8 @@ async fn a_folder_with_people_goes_to_the_version_before_and_back() {
 
     assert!(run(&t.0, &["people", "owner", "ana@example.com"]).0 && run(&t.0, &["people", "add", "bo@example.com", "--space", "studio"]).0);
     let access = boardlings::access::Access::open(Some(&t.0.join(paths::DATABASE))).unwrap();
-    let (ana, bo) = (access.open_session("ana@example.com").unwrap().unwrap(), access.open_session("bo@example.com").unwrap().unwrap());
-    let ask = async |r: &Running, s: &str| raw(r.1, "GET", "/api/board?space=all", &[("Host", "board.example"), ("Cookie", &format!("boardlings_session={s}"))], None).await;
+    let (ana, bo) = (open_session(&access, "ana@example.com"), open_session(&access, "bo@example.com"));
+    let ask = async |r: &Running, s: &str| raw(r.1, "GET", "/api/board?space=all", &[("Host", "board.example"), ("Cookie", &format!("boardlings_session={s}; __Host-boardlings_session={s}"))], None).await;
     let r = start_with(&old, &t.0, &locked);
     assert_eq!((ask(&r, &ana).await.status, ask(&r, &bo).await.status), (401, 401));
     drop(r);

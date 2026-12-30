@@ -72,13 +72,31 @@ test("an owner enters, changes the list, and a guest sees only what was chosen",
   await bo.has(".toast", "não está mais aberto");
   await bo.has(".card", "Water the plants");
 
-  // The keyboard stops at the safe answer first.
+  // Somebody who changed accounts at the provider is told so, until an owner unlinks the old one.
+  provider.renewed.add(BO);
+  await bo.click("#leave"); await at(bo, "/enter");
+  await bo.click("#account-go");
+  await bo.click("a", BO);
+  await bo.has("p", "já entrou com outra conta");
+  assert.ok(await fits(bo));
+  await ana.click(".person:nth-child(2) .button.danger", "Unlink account");
+  await ana.has(".person:nth-child(2) .question", "Unlink the account of " + BO);
+  assert.equal(await ana.run(() => document.activeElement.textContent), "Keep it");
   await ana.click(".person:nth-child(2) .button.danger");
+  await ana.has(".toast", "Unlinked");
+  assert.deepEqual(await visible(ana, ".person:nth-child(2) .button"), ["Change", "Remove"], "nothing to unlink any more");
+  await bo.click(".after a"); await at(bo, "/enter");
+  await bo.click("#account-go");
+  await bo.click("a", BO);
+  await bo.has(".card", "Water the plants");
+
+  // The keyboard stops at the safe answer first.
+  await ana.click(".person:nth-child(2) .button.danger", "Remove");
   assert.equal(await ana.run(() => document.activeElement.textContent), "Keep it");
   await ana.click(".person:nth-child(2) .button.danger");
   await ana.until("the list without them", () => document.querySelectorAll(".person").length === 1);
   await at(bo, "/enter");
-  await ana.click(".person .button.danger");
+  await ana.click(".person .button.danger", "Remove");
   await ana.click(".person .button.danger");
   await ana.has(".person .problem", "last owner");
   clean(ana); clean(bo);

@@ -1,5 +1,6 @@
 //! What each role gets from each door, and that a guest learns nothing about what is not theirs.
 mod common;
+use boardlings::people::By;
 use common::provider::*;
 use common::*;
 use serde_json::{json, Value};
@@ -14,12 +15,12 @@ const CY: &str = "cy@example.com";
 async fn with_guest(s: Setup) -> (Board, Provider) {
     let p = provider().await;
     let b = signed(&p, s).await;
-    b.app.access.set_person(BO, false, false, &["studio".into()], true).unwrap();
+    b.app.access.set_person(BO, false, false, &["studio".into()], By::Board(None)).unwrap();
     (b, p)
 }
 /// Somebody who is in, without the way through the provider.
 fn cookie(b: &Board, email: &str) -> String {
-    format!("boardlings_session={}", b.app.access.open_session(email).unwrap().unwrap())
+    format!("{SESSION}={}", open_session(&b.app.access, email))
 }
 /// Only the status: some answers never end.
 async fn status(port: u16, method: &str, path: &str, who: &(&str, String), body: &str) -> u16 {
@@ -78,6 +79,7 @@ const TABLE: &[(&str, &str, &str, [u16; 4])] = &[
     ("POST", "/api/demo?space=studio", "{\"on\":false}", [401, 403, 403, 200]),
     ("GET", "/api/people", "", [401, 403, 403, 200]),
     ("POST", "/api/people", "{\"email\":\"dee@example.com\",\"role\":\"owner\"}", [401, 403, 403, 200]),
+    ("DELETE", "/api/people/cy@example.com/account", "", [401, 403, 403, 200]),
     ("DELETE", "/api/people/cy@example.com", "", [401, 403, 403, 200]),
     ("GET", "/api/t3/projects", "", [401, 403, 403, 200]),
     ("POST", "/api/t3/projects", "{\"id\":\"x\",\"space\":\"studio\"}", [401, 403, 403, DOES]),
@@ -130,7 +132,7 @@ async fn every_route_for_every_role() {
         for (n, role) in ["nobody", "agent", "guest", "owner"].iter().enumerate() {
             let card = |space: &str| b.app.spaces.get(space).unwrap().store.create(&boardlings::store::Actor::You, &json!({ "title": "A card" })).unwrap().id;
             let path = path.replace("{here}", &card("studio")).replace("{there}", &card("main"));
-            b.app.access.set_person(CY, false, false, &["main".into()], false).unwrap();
+            b.app.access.set_person(CY, false, false, &["main".into()], By::Terminal).unwrap();
             let who = match *role {
                 "nobody" => ("Cookie", String::new()),
                 "agent" => ("Authorization", format!("Bearer {key}")),
@@ -217,8 +219,8 @@ async fn conversations_only_reach_a_guest_who_may_see_them() {
     let b = signed(&p, Setup { t3: Some(f.port), background: true, ..Default::default() }).await;
     let ana = cookie(&b, ANA);
     b.app.access.send_project("p2", "studio").unwrap();
-    b.app.access.set_person(BO, false, false, &["studio".into()], true).unwrap();
-    b.app.access.set_person(CY, false, true, &["studio".into()], true).unwrap();
+    b.app.access.set_person(BO, false, false, &["studio".into()], By::Board(None)).unwrap();
+    b.app.access.set_person(CY, false, true, &["studio".into()], By::Board(None)).unwrap();
     let r = b.at(&ana, "POST", "/api/t3/connect", Some(json!({}))).await;
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(b.at(&ana, "GET", &f.approve(r.json()["url"].as_str().unwrap()), None).await.status, 200);
@@ -275,23 +277,23 @@ async fn whoever_is_removed_stops_receiving_at_once() {
     }
     assert_eq!(b.come_in(&p, BO).await.status, 403);
     // Back on the list, the old sessions stay closed.
-    b.app.access.set_person(BO, false, false, &["studio".into()], true).unwrap();
+    b.app.access.set_person(BO, false, false, &["studio".into()], By::Board(None)).unwrap();
     assert_eq!(b.at(&one, "GET", "/api/board", None).await.status, 401);
 
     // From the terminal: another program, with its own connection to the same file.
     let terminal = boardlings::access::Access::open(Some(&b.dir.0.join("board.db"))).unwrap();
     let bo = cookie(&b, BO);
     let l = line(&b, &bo, "studio").await;
-    terminal.remove_person(BO, false).unwrap();
+    terminal.remove_person(BO, By::Terminal).unwrap();
     // The very next event, without waiting for the board to look at the list.
     b.at(&ana, "POST", "/api/cards?space=studio", Some(json!({ "title": "After the command" }))).await;
     assert!(!l.rest().await.contains("After the command"));
     // And with no event at all.
-    b.app.access.set_person(BO, false, false, &["studio".into()], true).unwrap();
+    b.app.access.set_person(BO, false, false, &["studio".into()], By::Board(None)).unwrap();
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let l = line(&b, &cookie(&b, BO), "studio").await;
     let t = std::time::Instant::now();
-    terminal.remove_person(BO, false).unwrap();
+    terminal.remove_person(BO, By::Terminal).unwrap();
     l.rest().await;
     assert!(t.elapsed() < Duration::from_secs(3));
 }
@@ -361,9 +363,10 @@ async fn the_list_of_people_says_no_in_words() {
     let ana = cookie(&b, ANA);
     let r = b.at(&ana, "GET", "/api/people", None).await.json();
     assert_eq!(r["me"], ANA);
-    assert_eq!(r["people"].as_array().unwrap().iter().map(|p| json!([p["email"], p["role"], p["spaces"], p["t3"]])).collect::<Vec<_>>(), [json!([ANA, "owner", [], true]), json!([BO, "guest", ["studio"], false])]);
+    assert_eq!(r["people"].as_array().unwrap().iter().map(|p| json!([p["email"], p["role"], p["spaces"], p["t3"], p["linked"]])).collect::<Vec<_>>(), [json!([ANA, "owner", [], true, true]), json!([BO, "guest", ["studio"], false, false])]);
     for (body, status, code) in [
         (json!({ "email": "bo", "role": "guest", "spaces": ["main"] }), 422, "bad_email"),
+        (json!({ "email": "bo@example.com\u{200b}", "role": "owner" }), 422, "bad_email"),
         (json!({ "email": BO, "role": "guest", "spaces": [] }), 422, "no_spaces"),
         (json!({ "email": BO, "role": "guest", "spaces": ["nowhere"] }), 404, "no_space"),
         (json!({ "email": BO, "role": "admin" }), 422, "bad_field"),
@@ -379,4 +382,95 @@ async fn the_list_of_people_says_no_in_words() {
     let (r, last) = (gone("nobody@example.com").await, gone(ANA).await);
     assert_eq!((r.status, last.status, last.json()["error"].as_str()), (404, 409, Some("last_owner")));
     assert_eq!(b.app.access.people().unwrap().len(), 2);
+}
+
+/// Everything but the body, which the board waits for. It has already looked at who is asking when this comes back.
+async fn begins(port: u16, method: &str, path: &str, who: (&str, &str), body: &str) -> tokio::net::TcpStream {
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    s.write_all(format!("{method} {path} HTTP/1.1\r\nHost: {NAME}\r\nConnection: close\r\n{}: {}\r\nX-Boardlings: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", who.0, who.1, body.len()).as_bytes()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    s
+}
+/// And now the body. The status, and the code of the refusal.
+async fn ends(mut s: tokio::net::TcpStream, body: &str) -> (u16, String) {
+    s.write_all(body.as_bytes()).await.unwrap();
+    let mut all = String::new();
+    tokio::time::timeout(Duration::from_secs(20), s.read_to_string(&mut all)).await.expect("no answer").unwrap();
+    let code = all.split("\"error\":\"").nth(1).and_then(|c| c.split('"').next()).unwrap_or_default();
+    (all[9..12].parse().unwrap(), code.into())
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_body_finds_the_rights_of_now() {
+    let (b, _) = with_guest(Setup::default()).await;
+    let ana = cookie(&b, ANA);
+    let terminal = boardlings::access::Access::open(Some(&b.dir.0.join("board.db"))).unwrap();
+    let cards = || b.app.spaces.get("studio").unwrap().store.count(None).unwrap();
+    let again = json!({ "email": CY, "role": "owner" }).to_string();
+    let owner = || b.app.access.set_person(CY, true, false, &[], By::Terminal).unwrap();
+    let is_owner = || b.app.access.person(CY).unwrap().map(|p| p.owner);
+
+    // With nothing in between, it goes through: the refusals below are not of the delay.
+    owner();
+    let cy = cookie(&b, CY);
+    assert_eq!(ends(begins(b.port, "POST", "/api/people", ("Cookie", &cy), &again).await, &again).await, (200, String::new()));
+    // An owner who is removed on the board puts themselves back.
+    let late = begins(b.port, "POST", "/api/people", ("Cookie", &cy), &again).await;
+    assert_eq!(raw(b.port, "DELETE", "/api/people/cy@example.com", &[("Host", NAME), ("Cookie", &ana), OURS], None).await.status, 200);
+    assert_eq!((ends(late, &again).await, is_owner()), ((401, "enter".into()), None));
+    // One who became a guest makes themselves an owner.
+    owner();
+    let cy = cookie(&b, CY);
+    let late = begins(b.port, "POST", "/api/people", ("Cookie", &cy), &again).await;
+    assert_eq!(b.at(&ana, "POST", "/api/people", Some(json!({ "email": CY, "role": "guest", "spaces": ["studio"] }))).await.status, 200);
+    assert_eq!((ends(late, &again).await, is_owner()), ((403, "owner_only".into()), Some(false)));
+    // One who is removed by another program, in the terminal.
+    owner();
+    let late = begins(b.port, "POST", "/api/people", ("Cookie", &cy), &again).await;
+    terminal.remove_person(CY, By::Terminal).unwrap();
+    assert_eq!((ends(late, &again).await, is_owner()), ((401, "enter".into()), None));
+
+    // A guest who is removed creates a card, and deletes one.
+    let made = b.at(&ana, "POST", "/api/cards?space=studio", Some(json!({ "title": "Stays" }))).await.json()["id"].as_str().unwrap().to_string();
+    let card = format!("/api/cards/{made}?space=studio");
+    let (bo, new) = (cookie(&b, BO), "{\"title\":\"Too late\"}");
+    let (one, two) = (begins(b.port, "POST", "/api/cards?space=studio", ("Cookie", &bo), new).await, begins(b.port, "DELETE", &card, ("Cookie", &bo), "{}").await);
+    terminal.remove_person(BO, By::Terminal).unwrap();
+    assert_eq!((ends(one, new).await, ends(two, "{}").await, cards()), ((401, "enter".into()), (401, "enter".into()), 1));
+    // One who is in another space by now gets the answer of a space that does not exist.
+    b.app.access.set_person(BO, false, false, &["studio".into()], By::Terminal).unwrap();
+    let bo = cookie(&b, BO);
+    let (one, two) = (begins(b.port, "POST", "/api/cards?space=studio", ("Cookie", &bo), new).await, begins(b.port, "DELETE", &card, ("Cookie", &bo), "{}").await);
+    b.app.access.set_person(BO, false, false, &["main".into()], By::Terminal).unwrap();
+    assert_eq!((ends(one, new).await, ends(two, "{}").await, cards()), ((404, "no_space".into()), (404, "no_space".into()), 1));
+    // And the key of an agent that is revoked.
+    let key = format!("Bearer {}", b.app.access.new_key("printer", false, "studio").unwrap());
+    let late = begins(b.port, "POST", "/api/cards", ("Authorization", &key), new).await;
+    b.app.access.revoke("printer").unwrap();
+    assert_eq!((ends(late, new).await, cards()), ((401, "bad_key".into()), 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_guest_only_holds_up_themselves() {
+    let (b, _) = with_guest(Setup::default()).await;
+    let (ana, bo) = (cookie(&b, ANA), cookie(&b, BO));
+    let key = b.app.access.new_key("printer", false, "studio").unwrap();
+    let started: Vec<_> = (0..40).map(|_| tokio::spawn(begins_owned(b.port, bo.clone()))).collect();
+    // Open until the end of the test.
+    let mut slow = vec![];
+    for s in started {
+        slow.push(s.await.unwrap());
+    }
+    let t = std::time::Instant::now();
+    for path in ["/api/board", "/api/people", "/"] {
+        assert_eq!(b.at(&ana, "GET", path, None).await.status, 200, "{path}");
+    }
+    assert_eq!(b.at(&ana, "POST", "/api/cards", Some(json!({ "title": "x" }))).await.status, 201);
+    assert_eq!(b.with_key(&key, "GET", "/api/board", json!({})).await.status, 200);
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    let r = b.at(&bo, "GET", "/api/board", None).await;
+    assert_eq!((r.status, r.json()["error"].as_str()), (503, Some("busy")));
+    drop(slow);
+}
+async fn begins_owned(port: u16, cookie: String) -> tokio::net::TcpStream {
+    begins(port, "POST", "/api/cards", ("Cookie", &cookie), "{\"title\":\"x\"}").await
 }

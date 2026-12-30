@@ -1,6 +1,6 @@
 // They panic when whoever reads leaves early. `out!` and `err!`, in src/util.rs, do not.
 #![deny(clippy::print_stdout, clippy::print_stderr)]
-use boardlings::{access::Access, access::MAIN, backup, client, client::Origin, err, http, net, out, paths, shell, signin, spaces, spaces::Spaces, store::Fail, t3, util};
+use boardlings::{access::Access, access::MAIN, backup, client, client::Origin, err, http, net, out, paths, people::By, shell, signin, spaces, spaces::Spaces, store::Fail, t3, util};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -28,6 +28,7 @@ Works with T3 Code. Not affiliated with or endorsed by T3 Code.
                                              --with-t3 also shows them the T3 Code cards
   boardlings people list                     list the people
   boardlings people remove <email>           take somebody off the list and end their sessions
+  boardlings people release <email>          let somebody come in with a new account of the same address
   boardlings backup <folder>    copy every space to a new folder inside this one; the board may be running
   boardlings restore <copy>     bring a copy back, where there is no board yet
   boardlings uninstall          delete the program; --purge also deletes your data
@@ -196,7 +197,7 @@ async fn run(o: Options) -> Out<()> {
         }
         ["space", "delete", id] => delete_space(id).await,
         ["people", "owner", email] => {
-            let p = access()?.set_person(email, true, false, &[], false).map_err(say)?;
+            let p = access()?.set_person(email, true, false, &[], By::Terminal).map_err(say)?;
             out!("{} is an owner now, and opens everything.", p.email);
             Ok(())
         }
@@ -204,7 +205,7 @@ async fn run(o: Options) -> Out<()> {
             let ids: Vec<String> = o.space.as_deref().ok_or("Say what this person opens, with --space <id>. See boardlings space list.")?.split(',').map(|s| s.trim().into()).collect();
             let access = access()?;
             // On the board, somebody else has to take over first. Here, it only takes a warning.
-            let p = access.set_person(email, false, o.with_t3, &ids, false).map_err(say)?;
+            let p = access.set_person(email, false, o.with_t3, &ids, By::Terminal).map_err(say)?;
             out!("{} is a guest now, and opens only: {}.{}", p.email, p.spaces.join(", "), if p.t3 { " They see the T3 Code cards there." } else { "" });
             no_owner(&access)
         }
@@ -216,11 +217,18 @@ async fn run(o: Options) -> Out<()> {
         }
         ["people", "remove", email] => {
             let access = access()?;
-            if !access.remove_person(email, false).map_err(say)? {
+            if !access.remove_person(email, By::Terminal).map_err(say)? {
                 return Err(format!("{email} is not on the list."));
             }
             out!("{email} is off the list, and signed out of every device.");
             no_owner(&access)
+        }
+        ["people", "release", email] => {
+            if !access()?.release_person(email, By::Terminal).map_err(say)? {
+                return Err(format!("{email} is not on the list."));
+            }
+            out!("{email} is signed out of every device. The next account that comes in with this address is the one that stays.");
+            Ok(())
         }
         ["backup", folder] => {
             let c = backup::backup(&paths::data_dir()?, folder.as_ref())?;
@@ -230,7 +238,9 @@ async fn run(o: Options) -> Out<()> {
             Ok(())
         }
         ["restore", copy] => {
-            let d = folder()?;
+            // Not `folder()`: this is the one command that goes on after a restore that was cut short.
+            let d = paths::data_dir()?;
+            paths::prepare(&d).map_err(io("Could not prepare the data folder"))?;
             let _lock = paths::lock(&d).map_err(io("Could not lock the data folder"))?.ok_or("Boardlings is running. Stop it first, then restore.")?;
             let c = backup::restore(copy.as_ref(), &d)?;
             tell(&c);
@@ -253,6 +263,9 @@ async fn run(o: Options) -> Out<()> {
 }
 fn folder() -> Out<PathBuf> {
     let d = paths::data_dir()?;
+    if backup::half(&d) {
+        return Err(backup::HALF.into());
+    }
     paths::prepare(&d).map_err(io("Could not prepare the data folder"))?;
     Ok(d)
 }

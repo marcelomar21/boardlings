@@ -1,7 +1,7 @@
 //! The doors: page, API, live events, T3 Code sign-in and MCP. Every request passes `guard` first.
 use crate::access::{Access, Row, MAIN, SESSION_DAYS};
 use crate::mcp;
-use crate::people::{guest_may, Person};
+use crate::people::{guest_may, owner_only, sign_in_first, Person};
 use crate::said::Notice;
 use crate::signin::{self, SignIn};
 use crate::spaces::{no_space, Space, Spaces};
@@ -23,12 +23,17 @@ use std::convert::Infallible;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast::error::RecvError, mpsc, Semaphore};
+use tokio::sync::{broadcast::error::RecvError, mpsc, Semaphore, SemaphorePermit};
 
 static WEB: Dir = include_dir!("$CARGO_MANIFEST_DIR/web");
 const COOKIE: &str = "boardlings_session";
+/// Behind HTTPS. With `__Host-` a browser only takes it from this very name: a neighbor under the same domain cannot plant a session here.
+const HOST_COOKIE: &str = "__Host-boardlings_session";
 const LINES: usize = 12;
+/// Requests running at the same time, and how many of one caller may be on their way. Together the callers may be more than the board runs:
+/// what they send is read before, so a slow one waits in places of its own.
 const REQUESTS: usize = 16;
+const OF_ONE: usize = 8;
 const BODY: usize = 64 * 1024;
 const BODY_WAIT: Duration = Duration::from_secs(10);
 /// The entry is open to anyone, so it has places of its own, and little patience: slow visitors only hold up other visitors.
@@ -110,12 +115,14 @@ pub struct App {
     /// The live lines of each person. Whoever has no account, such as an agent, shares one count.
     lines: Mutex<HashMap<Option<String>, usize>>,
     slots: Semaphore,
+    /// The places of each caller who is here now.
+    places: Mutex<HashMap<Caller, Arc<Semaphore>>>,
     entries: Semaphore,
     wrong: Mutex<Vec<Instant>>,
 }
 impl App {
     pub fn new(spaces: Arc<Spaces>, access: Arc<Access>, t3: Arc<T3>, hosts: Hosts, locked: bool) -> Self {
-        Self { spaces, access, t3, hosts, locked, signin: None, key_door: true, lines: Default::default(), slots: Semaphore::new(REQUESTS), entries: Semaphore::new(ENTRIES), wrong: Default::default() }
+        Self { spaces, access, t3, hosts, locked, signin: None, key_door: true, lines: Default::default(), slots: Semaphore::new(REQUESTS), places: Default::default(), entries: Semaphore::new(ENTRIES), wrong: Default::default() }
     }
     /// People enter with an account. `spare_key`: and the access key still opens the board, as an owner.
     pub fn with_sign_in(self, signin: SignIn, spare_key: bool) -> Self {
@@ -205,10 +212,29 @@ impl App {
             (None, a) => self.spaces.get(a.unwrap_or(MAIN)).map(one),
         }
     }
+    fn places(&self, who: Caller) -> Arc<Semaphore> {
+        let mut all = lock(&self.places);
+        all.retain(|_, p| Arc::strong_count(p) > 1);
+        // Those without a name may be several, such as every program of this computer.
+        let most = if who == Caller::Nameless { REQUESTS } else { OF_ONE };
+        all.entry(who).or_insert_with(|| Arc::new(Semaphore::new(most))).clone()
+    }
+    fn cookie(&self) -> &'static str {
+        if self.hosts.public.is_some() {
+            HOST_COOKIE
+        } else {
+            COOKIE
+        }
+    }
+    /// Every session the browser sent.
+    fn cookies<'a>(&self, h: &'a HeaderMap) -> impl Iterator<Item = &'a str> {
+        let name = self.cookie();
+        h.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).filter_map(move |p| p.trim().split_once('=').filter(|x| x.0 == name).map(|x| x.1))
+    }
     /// Behind HTTPS the cookie never travels in the open.
     pub(crate) fn set_cookie(&self, r: &mut Response, value: &str, seconds: i64) {
         let secure = if self.hosts.public.is_some() { "; Secure" } else { "" };
-        if let Ok(v) = HeaderValue::from_str(&format!("{COOKIE}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={seconds}{secure}")) {
+        if let Ok(v) = HeaderValue::from_str(&format!("{}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={seconds}{secure}", self.cookie())) {
             r.headers_mut().insert(header::SET_COOKIE, v);
         }
     }
@@ -225,7 +251,7 @@ impl App {
             // Another service at this address can put a cookie of the same name in front of ours, so each one is tried.
             let mut inside = false;
             let mut person = None;
-            for s in cookies(h) {
+            for s in self.cookies(h) {
                 inside = inside || (self.key_door && self.access.session(s)?);
                 if person.is_none() && self.signin.is_some() {
                     person = self.access.session_person(s)?;
@@ -244,6 +270,14 @@ impl App {
     fn still(&self, h: &HeaderMap, sees: &Sees) -> Option<bool> {
         self.caller(h).ok().map(|(_, now)| now.person == sees.person)
     }
+}
+/// Whose places a request takes.
+#[derive(PartialEq, Eq, Hash)]
+enum Caller {
+    Person(String),
+    Agent(String),
+    /// At this computer, or with the access key.
+    Nameless,
 }
 /// What the caller may look at. The person sees everything, unless they entered with the account of a guest.
 #[derive(Clone)]
@@ -322,10 +356,6 @@ impl Drop for Line {
             }
         }
     }
-}
-/// Every session the browser sent.
-fn cookies(h: &HeaderMap) -> impl Iterator<Item = &str> {
-    h.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).filter_map(|p| p.trim().split_once('=').filter(|x| x.0 == COOKIE).map(|x| x.1))
 }
 impl IntoResponse for Fail {
     fn into_response(self) -> Response {
@@ -461,7 +491,7 @@ async fn live(State(a): S, Extension(scope): In, Extension(sees): E, h: HeaderMa
         changed |= *read != listed;
     }
     // Now that the line listens: what changed since the guard looked would not be news to it.
-    changed |= !a.still(&h, &sees).ok_or(Fail(401, "enter", "Sign in first.".into()))?;
+    changed |= !a.still(&h, &sees).ok_or_else(sign_in_first)?;
     // Listens before reading what was missed, so nothing falls in between. Each space has a channel of its own.
     let (send, mut news) = mpsc::channel::<(usize, Result<News, RecvError>)>(64);
     for (n, s) in scope.spaces.iter().enumerate() {
@@ -593,7 +623,7 @@ async fn leave(State(a): S, Extension(sees): E, h: HeaderMap, Input(b): Input) -
     if b["everywhere"] == true {
         a.access.end_every_session(sees.person.as_ref())?;
     }
-    for s in cookies(&h) {
+    for s in a.cookies(&h) {
         a.access.leave(s)?;
         a.access.end_session(s)?;
     }
@@ -685,7 +715,37 @@ fn trusted(a: &App, m: &Method, path: &str, h: &HeaderMap) -> Res<()> {
     }
     Ok(())
 }
-async fn guard(State(a): S, mut req: Request<Body>, next: Next) -> Response {
+/// What a request gets, once it is known who asks: `None` for the name of the board alone, which has no space.
+type Rights = (Actor, Sees, Option<Scope>);
+/// Who is asking, and may they? As the list, the keys and the spaces are at this moment.
+fn admit(a: &App, m: &Method, uri: &Uri, h: &HeaderMap) -> Res<Rights> {
+    let path = uri.path();
+    let (who, sees) = a.caller(h)?;
+    let people = path == "/api/people" || path.starts_with("/api/people/");
+    // Without a sign-in there is no such list: whoever got on it now would be an owner the day there is one.
+    if people && a.signin.is_none() {
+        return Err(signin::no_door());
+    }
+    // Before anything else a route could say: what a key hears about a space of others is always the same.
+    let scope = if path.starts_with("/api/") || path == "/mcp" {
+        let asked = Query::<HashMap<String, String>>::try_from_uri(uri).map_err(|_| no_space())?.0.remove("space");
+        Some(a.scope(&sees, asked.as_deref())?)
+    } else {
+        None
+    };
+    if who != Actor::You && (people || path.starts_with("/api/t3") || ["/api/demo", "/api/leave"].contains(&path)) {
+        return Err(Fail(403, "person_only", "Only the person can do this, on the board.".into()));
+    }
+    if sees.guest() && (path.starts_with("/api/") && !guest_may(m, path) || path == "/t3/callback") {
+        return Err(owner_only());
+    }
+    Ok((who, sees, scope))
+}
+/// `None`: the wait was too long.
+async fn place(places: &Semaphore) -> Option<SemaphorePermit<'_>> {
+    tokio::time::timeout(Duration::from_secs(5), places.acquire()).await.ok()?.ok()
+}
+async fn guard(State(a): S, req: Request<Body>, next: Next) -> Response {
     let (m, path, h) = (req.method().clone(), req.uri().path().to_string(), req.headers());
     // `http://name/path` on the request line would sidestep the Host check.
     if req.uri().authority().is_some() {
@@ -704,35 +764,35 @@ async fn guard(State(a): S, mut req: Request<Body>, next: Next) -> Response {
     if open && writes && !["/enter", signin::START].contains(&path.as_str()) {
         return no_method().await.into_response();
     }
-    if !open && !returning {
-        let board = path.starts_with("/api/") || path == "/mcp";
-        let asked = Query::<HashMap<String, String>>::try_from_uri(req.uri()).map(|q| q.0.get("space").cloned());
-        // Before anything else a route could say: what a key hears about a space of others is always the same.
-        let scope = |sees: &Sees| if board { a.scope(sees, asked.map_err(|_| no_space())?.as_deref()).map(Some) } else { Ok(None) };
-        match a.caller(h).and_then(|(who, sees)| scope(&sees).map(|s| (who, sees, s))) {
-            Ok((Actor::Agent(_), ..)) if path.starts_with("/api/t3") || path.starts_with("/api/people") || ["/api/demo", "/api/leave"].contains(&path.as_str()) => {
-                return Fail(403, "person_only", "Only the person can do this, on the board.".into()).into_response()
-            }
-            Ok((_, sees, _)) if sees.guest() && (path.starts_with("/api/") && !guest_may(&m, &path) || path == "/t3/callback") => return Fail(403, "owner_only", "Only an owner of this board can do this.".into()).into_response(),
-            Ok((who, sees, scope)) => {
-                req.extensions_mut().insert(who);
-                req.extensions_mut().insert(sees);
-                if let Some(s) = scope {
-                    req.extensions_mut().insert(s);
-                }
-            }
-            Err(_) if a.locked && path == "/" && m == Method::GET => return (StatusCode::SEE_OTHER, [(header::LOCATION, "/enter")]).into_response(),
-            Err(e) => return e.into_response(),
+    let refuse = |e: Fail| {
+        if a.locked && path == "/" && m == Method::GET {
+            return (StatusCode::SEE_OTHER, [(header::LOCATION, "/enter")]).into_response();
+        }
+        e.into_response()
+    };
+    let asks = !open && !returning;
+    let mut own = None;
+    if asks {
+        match admit(&a, &m, req.uri(), h) {
+            Ok((Actor::Agent(name), ..)) => own = Some(a.places(Caller::Agent(name))),
+            Ok((_, sees, _)) => own = Some(a.places(sees.person.map_or(Caller::Nameless, |p| Caller::Person(p.email)))),
+            Err(e) => return refuse(e),
         }
     }
     let busy = || Fail(503, "busy", "Too many requests at once. Try again.".into()).into_response();
-    let (places, most, patience) = match door {
-        Some(s) => (&s.places, ENTRY, ENTRY_WAIT),
-        None if writes && path == "/enter" => (&a.entries, ENTRY, ENTRY_WAIT),
-        None => (&a.slots, BODY, BODY_WAIT),
+    let (first, most, patience) = match door {
+        Some(s) => (Some(&s.places), ENTRY, ENTRY_WAIT),
+        None if writes && path == "/enter" => (Some(&a.entries), ENTRY, ENTRY_WAIT),
+        None => (own.as_deref(), BODY, BODY_WAIT),
     };
-    let Ok(Ok(_slot)) = tokio::time::timeout(Duration::from_secs(5), places.acquire()).await else { return busy() };
-    let (parts, body) = req.into_parts();
+    let (mut parts, body) = req.into_parts();
+    let _first = match first {
+        Some(places) => match place(places).await {
+            Some(p) => Some(p),
+            None => return busy(),
+        },
+        None => None,
+    };
     let body = if writes {
         match tokio::time::timeout(patience, axum::body::to_bytes(body, most)).await {
             Ok(Ok(b)) => {
@@ -747,6 +807,28 @@ async fn guard(State(a): S, mut req: Request<Body>, next: Next) -> Response {
     } else {
         Body::empty()
     };
+    // The doors of whoever is not in yet run in the places they already have.
+    let _slot = if open && writes || door.is_some() {
+        None
+    } else {
+        match place(&a.slots).await {
+            Some(p) => Some(p),
+            None => return busy(),
+        }
+    };
+    if asks {
+        // All of that took its time, and the list may be another one by now: what counts is who they are when it happens.
+        match admit(&a, &m, &parts.uri, &parts.headers) {
+            Ok((who, sees, scope)) => {
+                parts.extensions.insert(who);
+                parts.extensions.insert(sees);
+                if let Some(s) = scope {
+                    parts.extensions.insert(s);
+                }
+            }
+            Err(e) => return refuse(e),
+        }
+    }
     next.run(Request::from_parts(parts, body)).await
 }
 /// Protective headers, outside everything else so that refusals carry them too.
@@ -786,6 +868,7 @@ pub fn routes(a: Arc<App>) -> Router {
         .route("/api/leave", post(leave))
         .route("/api/people", get(signin::people).post(signin::set_person))
         .route("/api/people/{email}", delete(signin::remove_person))
+        .route("/api/people/{email}/account", delete(signin::release_person))
         .route(signin::START, post(signin::start))
         .route(signin::BACK, get(signin::back))
         .route("/api/t3/projects", get(t3_projects).post(t3_send_project))

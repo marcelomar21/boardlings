@@ -14,6 +14,8 @@ pub struct Copied {
     pub folder: PathBuf,
     pub spaces: Vec<(Row, i64)>,
 }
+/// For every other command: a board started over half a restore would be a new one, and the way back would be closed.
+pub const HALF: &str = "A restore was cut short here. Run boardlings restore again, with the same copy: it starts over by itself.";
 fn why(what: impl std::fmt::Display) -> impl Fn(rusqlite::Error) -> String {
     move |e| format!("{what}: {e}")
 }
@@ -73,14 +75,27 @@ fn strip(path: &Path) -> rusqlite::Result<()> {
     }
     Ok(())
 }
+/// A new name in a folder is only on the disk after this. Windows has no such step.
+fn settle_folder(folder: &Path) -> std::io::Result<()> {
+    if cfg!(unix) {
+        File::open(folder)?.sync_all()?;
+    }
+    Ok(())
+}
 fn settle(path: &Path) -> std::io::Result<()> {
     File::options().write(true).open(path)?.sync_all()
 }
 
 /// Copies every space of the board in `data` to a new folder inside `into`. Either all of it is there and was checked, or nothing is.
 pub fn backup(data: &Path, into: &Path) -> Out<Copied> {
+    if half(data) {
+        return Err(HALF.into());
+    }
     if !data.join(paths::DATABASE).exists() {
         return Err(format!("There is no board in {}.", data.display()));
+    }
+    if !opened(data).map_err(why("Could not read board.db"))? {
+        return Err(format!("The board in {} was never opened, so there is nothing to copy yet. Start boardlings once first.", data.display()));
     }
     // It is not made here: a disk that is not connected would go unnoticed, and the copy would be on the wrong one.
     if !into.is_dir() {
@@ -126,32 +141,69 @@ fn fill(data: &Path, part: &Path) -> Out<Vec<(Row, i64)>> {
     Ok(all)
 }
 
+/// Has a board ever been started here? Some commands leave an empty file, or one with a list and no cards.
+fn opened(data: &Path) -> rusqlite::Result<bool> {
+    let c = open(&data.join(paths::DATABASE), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    c.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('spaces','cards')", [], |r| r.get::<_, i64>(0)).map(|n| n == 2)
+}
+fn empty(path: &Path) -> bool {
+    path.metadata().map_or_else(|e| e.kind() == std::io::ErrorKind::NotFound, |m| m.len() == 0)
+}
+/// Is this what a restore leaves when it is cut short? It puts `board.db.new` there before anything else, and `board.db` comes only at the
+/// end: with the first and without the second, every file of a space is a piece of the copy, and nobody has written to it.
+pub fn half(data: &Path) -> bool {
+    data.join(paths::NEW_DATABASE).exists() && empty(&data.join(paths::DATABASE)) && empty(&data.join("board.db-wal"))
+}
+fn ours(data: &Path) -> Out<Vec<String>> {
+    Ok(std::fs::read_dir(data).map_err(io("Could not read the data folder"))?.flatten().filter_map(|f| f.file_name().into_string().ok()).filter(|n| paths::ours(n)).collect())
+}
+/// Takes the pieces away. The mark goes last, so this too can be cut short.
+fn clean(data: &Path) -> Out<()> {
+    let wrong = io("Could not write to the data folder");
+    let pieces = ours(data)?.into_iter().filter(|n| n.starts_with("space-") || (n.starts_with(paths::NEW_DATABASE) && n != paths::NEW_DATABASE));
+    for n in pieces.chain([paths::NEW_DATABASE.into()]) {
+        paths::remove(&data.join(n)).map_err(&wrong)?;
+    }
+    Ok(())
+}
+
 /// Brings a copy back to a folder without a board. `data` has to be locked by the caller.
 pub fn restore(copy: &Path, data: &Path) -> Out<Copied> {
     let main = copy.join(paths::DATABASE);
-    if !main.is_file() || copy.join("board.db-wal").exists() {
+    if !main.is_file() || !empty(&copy.join("board.db-wal")) {
         return Err(format!("{} is not a copy made with boardlings backup.", copy.display()));
     }
-    let used = |n: &str| n.starts_with("space-") || n == "board.db-wal" || (n == paths::DATABASE && data.join(n).metadata().map_or(true, |m| m.len() > 0));
-    let there = std::fs::read_dir(data).map_err(io("Could not read the data folder"))?.flatten().filter_map(|f| f.file_name().into_string().ok()).any(|n| paths::ours(&n) && used(&n));
-    if there {
+    let half = half(data);
+    let used = |n: &str| n.starts_with("space-") || n == "board.db-wal" || (n == paths::DATABASE && !empty(&data.join(n)));
+    if !half && ours(data)?.iter().any(|n| used(n)) {
         return Err(format!("There is already a board in {}. Nothing was changed. Move that folder away first, or set BOARDLINGS_DATA to a new one.", data.display()));
     }
     let list = rows(copy).map_err(why("Could not read the list of spaces of the copy"))?;
     // All of the copy is looked at before anything is written.
     for r in &list {
+        // The last changes would be in there, and they would be lost without a word.
+        if !empty(&copy.join(format!("{}-wal", file_of(&r.id)))) {
+            return Err(format!("{} is the folder of a board, with changes that are not in its files yet. Use a copy made with boardlings backup.", copy.display()));
+        }
         checked(copy, &r.id)?;
     }
-    // The list goes last, and under another name until it is whole: without it there is no board, so a copy cut short is never one.
+    if half {
+        clean(data)?;
+    }
+    // The list goes last, and under another name until it is whole: without it there is no board, so a copy cut short is never one. The
+    // name is there from the beginning, empty, to say whose the files of the spaces are. See `half`.
     let new = data.join(paths::NEW_DATABASE);
     let done = (|| {
+        paths::create_private(&new).and_then(|_| settle(&new)).and_then(|()| settle_folder(data)).map_err(io("Could not write to the data folder"))?;
         let mut spaces = vec![];
         for r in list.iter().filter(|r| r.id != MAIN) {
             bring(&copy.join(file_of(&r.id)), &data.join(file_of(&r.id)))?;
             spaces.push((r.clone(), checked(data, &r.id)?));
         }
-        paths::remove(&new).map_err(io("Could not write to the data folder"))?;
         bring(&main, &new)?;
+        // Again, and not only in the copy: it may be older than that rule, or a folder that somebody copied by hand.
+        strip(&new).map_err(why("Could not take the sessions out of the copy"))?;
+        settle(&new).map_err(io("Could not write to the data folder"))?;
         let cards = whole(&new)?;
         spaces.extend(list.iter().find(|r| r.id == MAIN).map(|r| (r.clone(), cards)));
         spaces.sort_by_key(|(r, _)| list.iter().position(|l| l.id == r.id));
@@ -159,10 +211,7 @@ pub fn restore(copy: &Path, data: &Path) -> Out<Copied> {
         Ok(Copied { folder: data.into(), spaces })
     })();
     if done.is_err() {
-        for r in list.iter().filter(|r| r.id != MAIN) {
-            let _ = paths::remove(&data.join(file_of(&r.id)));
-        }
-        let _ = paths::remove(&new);
+        let _ = clean(data);
     }
     done
 }

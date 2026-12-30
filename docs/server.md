@@ -22,6 +22,7 @@ sudo -u boardlings BOARDLINGS_DATA=/var/lib/boardlings boardlings status
 The board listens only on `127.0.0.1`, over plain http. The proxy runs on the same server, has the certificate, and is the only thing open to the outside. It has to:
 
 - pass on the `Host` it received, unchanged, and leave `Origin` alone. The board checks both on every request. A 403 `bad_host` or `bad_origin` means that the proxy changed one of them: fix it there, and never write a made-up one;
+- read the whole request before it passes it on, and give up on one that takes too long. Then a slow visitor waits there, and not on the board;
 - not hold back `/api/live`, a line that stays open and sends a little at a time;
 - open a new connection for each request, or close idle ones in less than 5 seconds, as the board does.
 
@@ -33,6 +34,12 @@ server {
     server_name board.example.com;
     ssl_certificate     /etc/ssl/board/fullchain.pem;
     ssl_certificate_key /etc/ssl/board/privkey.pem;
+    # From the first visit on, browsers only come here through https.
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    # The board takes up to 64 kB.
+    client_max_body_size 64k;
+    client_body_timeout 10s;
+    proxy_request_buffering on;
 
     location / {
         proxy_pass http://127.0.0.1:4747;
@@ -49,6 +56,8 @@ server {
     }
 }
 ```
+
+`Strict-Transport-Security` holds for a year in every browser that came by, so send it once https works. Without it, the first visit typed without `https://` goes in the open. Do not add `includeSubDomains` unless every name under this one has https too.
 
 The board does not read `X-Forwarded-Host` or any header like it. Its address is the one you give with `--public-url`, always.
 
@@ -70,7 +79,7 @@ sudo install -m 600 -o boardlings /dev/null /etc/boardlings/client-secret
 sudoedit /etc/boardlings/client-secret
 ```
 
-The variable `BOARDLINGS_CLIENT_SECRET` also works. The board keeps the secret in memory only: it is not written in the database, nor shown on the page.
+The board says so when it starts, if other users can read that file. The variable `BOARDLINGS_CLIENT_SECRET` also works. The board keeps the secret in memory only: it is not written in the database, nor shown on the page.
 
 **With Google**, for example: in the Google Cloud console, create an OAuth client of the type *Web application* with that redirect address. The provider is `https://accounts.google.com`.
 
@@ -122,6 +131,7 @@ boardlings people add bo@example.com --space studio          # a guest, who open
 boardlings people add cy@example.com --space studio,garden --with-t3
 boardlings people list
 boardlings people remove bo@example.com                      # and closes what they have open
+boardlings people release bo@example.com                     # they have a new account with the same address
 ```
 
 | | Owner | Guest |
@@ -137,7 +147,7 @@ Good to know:
 
 - A session lasts seven days on each device. **Sign out** ends that one, and **Sign out of all devices** ends all of that person.
 - Closing an account at the provider does not end a session that is already here. Remove the person from the list too.
-- The list knows people by email address. If your provider gives an old address to somebody new, remove it from the list first.
+- The list knows people by email address, and keeps the first account that comes in with each one. If your provider gives an old address to somebody new, they do not get in. When it is the same person with a new account, unlink the old one: **Unlink account** under **People**, or `boardlings people release`. Each provider has accounts of its own, so after a change of provider the first one to come in counts again.
 - If the provider stops answering, whoever is inside goes on working. Only new sign-ins wait.
 - `--spare-key` keeps the access key as a second door, for the day the provider is the problem. Whoever has the key enters as an owner. Without this option the key opens nothing.
 - To go back to one key for everybody, start without `--sign-in`. The list stays, and lets nobody in meanwhile.
@@ -149,7 +159,7 @@ sudo install -d -m 700 -o boardlings /backup/boardlings
 sudo -u boardlings BOARDLINGS_DATA=/var/lib/boardlings boardlings backup /backup/boardlings
 ```
 
-It makes a new folder there, such as `boardlings-20270115-031500`, with every space, while the board keeps running. Each file is read whole again before the command says that it is done, and the command ends with an error, and leaves nothing behind, if any of them is not good. It never deletes older copies. A name that ends in `.part` was cut short, and is not a copy.
+It makes a new folder there, such as `boardlings-20270115-031500`, with every space, while the board keeps running. Each file is read whole again before the command says that it is done, and the command ends with an error, and leaves nothing behind, if any of them is not good. A board that was never opened has nothing to copy, and the command says so. It never deletes older copies. A name that ends in `.part` was cut short, and is not a copy.
 
 Do not copy the files of the data folder by hand while the board runs: the last changes may be in another file.
 
@@ -157,7 +167,7 @@ In the copy: cards, spaces, people, and the digests of the keys, so agents go on
 
 ### The way back
 
-Stop the board and bring the copy to an empty folder. The command refuses to write over a board that is there.
+Stop the board and bring the copy to an empty folder. The command refuses to write over a board that is there. If it is cut short, run it again: it starts over by itself, and until then no other command opens a board there.
 
 ```sh
 sudo systemctl stop boardlings

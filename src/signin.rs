@@ -4,6 +4,7 @@
 use crate::access::SESSION_DAYS;
 use crate::client::{Answer, Line, Origin, Owner};
 use crate::http::{App, Input, Sees};
+use crate::people::{By, Opened};
 use crate::said::Entry;
 use crate::store::{Fail, Res};
 use crate::util;
@@ -96,6 +97,10 @@ impl SignIn {
         let stamp = hmac::Key::new(hmac::HMAC_SHA256, util::random(32).as_bytes());
         Some(Self { config, document, known: Default::default(), asking: Semaphore::new(AT_ONCE), places: Semaphore::new(PLACES), stamp })
     }
+    /// The name of the provider in the list of accounts. The slash at the end comes and goes with whoever writes it.
+    fn provider_name(&self) -> &str {
+        self.config.issuer.trim().trim_end_matches('/')
+    }
     fn back(&self) -> String {
         format!("https://{}{BACK}", self.config.public)
     }
@@ -124,7 +129,7 @@ impl SignIn {
         };
         let text = |k: &str| d[k].as_str().ok_or_else(|| strange(k));
         let issuer = text("issuer")?;
-        if issuer.trim_end_matches('/') != self.config.issuer.trim().trim_end_matches('/') {
+        if issuer.trim_end_matches('/') != self.provider_name() {
             return Err(strange("issuer: it is not the one given with --sign-in"));
         }
         let at = |k: &str| door(text(k)?).ok_or_else(|| strange(k));
@@ -201,8 +206,8 @@ impl SignIn {
         let all = [parts.next()?.into(), parts.next()?.into(), parts.next()?.into()];
         (until > util::now_s()).then_some(all)
     }
-    /// The email address of whoever came back, once everything about the answer was checked.
-    async fn finish(&self, cookie: Option<&str>, q: &HashMap<String, String>) -> Result<String, Entry> {
+    /// The email address and the account of whoever came back, once everything about the answer was checked.
+    async fn finish(&self, cookie: Option<&str>, q: &HashMap<String, String>) -> Result<(String, String), Entry> {
         let [state, nonce, verifier] = cookie.and_then(|c| self.kept(c)).ok_or(Entry::OldLink)?;
         // Nothing is asked of the provider for an answer that this browser did not start.
         if q.get("state") != Some(&state) {
@@ -267,6 +272,7 @@ pub enum No {
     Nonce,
     Unverified,
     Email,
+    Subject,
 }
 impl No {
     fn why(self) -> &'static str {
@@ -282,6 +288,7 @@ impl No {
             Self::Nonce => "the id token belongs to another sign-in",
             Self::Unverified => "the provider does not say that the email address is verified",
             Self::Email => "the id token has no email address",
+            Self::Subject => "the id token does not say which account it is about",
         }
     }
 }
@@ -313,8 +320,8 @@ fn signed(key: &Value, alg: &str, text: &[u8], signature: &[u8]) -> Option<bool>
     }
     Some(signature::RsaPublicKeyComponents { n: number("n")?, e: number("e")? }.verify(rsa, text, signature).is_ok())
 }
-/// Checks an id token as the standard asks, and gives the email address in it. The signature comes first: nothing else is believed before.
-pub fn check(token: &str, keys: &[Value], issuer: &str, client: &str, nonce: &str, now: i64) -> Result<String, No> {
+/// Checks an id token as the standard asks, and gives the email address in it and the name of the account. The signature comes first: nothing else is believed before.
+pub fn check(token: &str, keys: &[Value], issuer: &str, client: &str, nonce: &str, now: i64) -> Result<(String, String), No> {
     let part = |s: &str| URL_SAFE_NO_PAD.decode(s).ok();
     let object = |s: &str| part(s).and_then(|b| serde_json::from_slice::<Value>(&b).ok()).filter(Value::is_object).ok_or(No::Shape);
     let (text, mark) = token.rsplit_once('.').ok_or(No::Shape)?;
@@ -360,13 +367,21 @@ pub fn check(token: &str, keys: &[Value], issuer: &str, client: &str, nonce: &st
     if c["email_verified"] != true {
         return Err(No::Unverified);
     }
-    Ok(email)
+    // The standard asks for one, of up to 255 characters.
+    let account = c["sub"].as_str().filter(|s| !s.trim().is_empty() && s.len() <= 255).ok_or(No::Subject)?;
+    Ok((email, account.into()))
 }
 
 /// The secret of the client, from a file or from the environment: never on the command line, where every user of the computer can read it.
 pub fn secret(file: Option<&PathBuf>) -> Result<String, String> {
     let s = match file {
-        Some(f) => std::fs::read_to_string(f).map_err(|e| format!("Could not read {}: {e}", f.display()))?,
+        Some(f) => {
+            let s = std::fs::read_to_string(f).map_err(|e| format!("Could not read {}: {e}", f.display()))?;
+            if let Some(warning) = too_open(f) {
+                crate::err!("{warning}");
+            }
+            s
+        }
         None => std::env::var(SECRET).unwrap_or_default(),
     };
     let s = s.trim();
@@ -376,8 +391,21 @@ pub fn secret(file: Option<&PathBuf>) -> Result<String, String> {
     Ok(s.into())
 }
 
+/// Says so when other users of the computer can read the secret, or a group can change it. A group may read it: that is how a service gets it.
+#[cfg(unix)]
+fn too_open(f: &std::path::Path) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = f.metadata().ok()?.permissions().mode() & 0o777;
+    (mode & 0o027 != 0).then(|| format!("Warning: other users of this computer can read or change {} (its mode is {mode:03o}). Close it with: chmod 600 {}", f.display(), f.display()))
+}
+/// Windows has no mode, and a file there gets the rights of its folder.
+#[cfg(not(unix))]
+fn too_open(_: &std::path::Path) -> Option<String> {
+    None
+}
+
 // ---- the doors ----
-fn no_door() -> Fail {
+pub(crate) fn no_door() -> Fail {
     Fail(404, "not_found", "This board does not open with an account.".into())
 }
 fn set(r: &mut Response, value: &str, seconds: i64) {
@@ -410,9 +438,10 @@ pub(crate) async fn back(State(a): State<Arc<App>>, h: HeaderMap, Query(q): Quer
     let cookies = h.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';'));
     let cookie = cookies.filter_map(|p| p.trim().split_once('=')).find(|c| c.0 == COOKIE).map(|c| c.1);
     let done = match s.finish(cookie, &q).await {
-        Ok(email) => match a.access.open_session(&email) {
-            Ok(Some(session)) => Ok(session),
-            Ok(None) => Err(Entry::NotListed),
+        Ok((email, account)) => match a.access.open_session(&email, s.provider_name(), &account) {
+            Ok(Opened::In(session)) => Ok(session),
+            Ok(Opened::NotListed) => Err(Entry::NotListed),
+            Ok(Opened::OtherAccount) => Err(Entry::OtherAccount),
             Err(_) => Err(Entry::Failed),
         },
         Err(e) => Err(e),
@@ -439,8 +468,15 @@ pub(crate) async fn back(State(a): State<Arc<App>>, h: HeaderMap, Query(q): Quer
 
 // ---- the list, for the owners ----
 fn list(a: &App, sees: &Sees) -> Res<Json<Value>> {
-    let all: Vec<Value> = a.access.people()?.into_iter().map(|p| json!({ "email": p.email, "role": p.role(), "t3": p.t3, "spaces": p.spaces, "created": p.created })).collect();
+    let all: Vec<Value> = a.access.people()?.into_iter().map(|p| json!({ "email": p.email, "role": p.role(), "t3": p.t3, "spaces": p.spaces, "created": p.created, "linked": p.linked })).collect();
     Ok(Json(json!({ "people": all, "me": sees.person.as_ref().map(|p| &p.email), "signIn": a.signin.is_some() })))
+}
+/// Whoever asks on the board. An owner until the last moment: `people.rs` looks again in the step that writes.
+fn by(sees: &Sees) -> By<'_> {
+    By::Board(sees.person.as_ref().map(|p| p.email.as_str()))
+}
+fn nobody() -> Fail {
+    Fail(404, "nobody", "This person is not on the list.".into())
 }
 pub(crate) async fn people(State(a): State<Arc<App>>, Extension(sees): Extension<Sees>) -> Res<Json<Value>> {
     list(&a, &sees)
@@ -458,12 +494,18 @@ pub(crate) async fn set_person(State(a): State<Arc<App>>, Extension(sees): Exten
         _ => return Err(bad()),
     };
     let t3 = if b["t3"].is_null() { false } else { b["t3"].as_bool().ok_or_else(bad)? };
-    a.access.set_person(b["email"].as_str().ok_or_else(bad)?, owner, t3, &spaces, true)?;
+    a.access.set_person(b["email"].as_str().ok_or_else(bad)?, owner, t3, &spaces, by(&sees))?;
     list(&a, &sees)
 }
 pub(crate) async fn remove_person(State(a): State<Arc<App>>, Extension(sees): Extension<Sees>, Path(email): Path<String>) -> Res<Json<Value>> {
-    if !a.access.remove_person(&email, true)? {
-        return Err(Fail(404, "nobody", "This person is not on the list.".into()));
+    if !a.access.remove_person(&email, by(&sees))? {
+        return Err(nobody());
+    }
+    list(&a, &sees)
+}
+pub(crate) async fn release_person(State(a): State<Arc<App>>, Extension(sees): Extension<Sees>, Path(email): Path<String>) -> Res<Json<Value>> {
+    if !a.access.release_person(&email, by(&sees))? {
+        return Err(nobody());
     }
     list(&a, &sees)
 }

@@ -77,6 +77,7 @@ pub enum Entry {
     Refused,
     Unverified,
     NotListed,
+    OtherAccount,
     Crowded,
     Failed,
 }
@@ -90,6 +91,7 @@ impl Entry {
             Self::Refused => ("refused", "The answer about your account could not be confirmed, so nobody was let in. Try again. If it goes on, tell an owner of this board."),
             Self::Unverified => ("unverified", "Your account did not say that this email address is verified. Verify it there, then try again."),
             Self::NotListed => ("not_listed", "This account is not on the list of this board. Ask an owner to add your email address, or use another account."),
+            Self::OtherAccount => ("other_account", "This email address already came in with another account of your provider, so nobody was let in. If you changed accounts, ask an owner of this board to unlink the old one."),
             Self::Crowded => ("crowded", "Too many people are signing in at once. Wait a moment and try again."),
             Self::Failed => ("failed", "Something went wrong. Try again."),
         }
@@ -104,7 +106,7 @@ impl Entry {
         match self {
             Self::Welcome => 200,
             Self::OldLink | Self::Denied => 400,
-            Self::Refused | Self::Unverified | Self::NotListed => 403,
+            Self::Refused | Self::Unverified | Self::NotListed | Self::OtherAccount => 403,
             Self::Crowded => 429,
             Self::Silent | Self::Failed => 503,
         }

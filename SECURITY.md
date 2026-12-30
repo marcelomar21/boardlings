@@ -16,7 +16,7 @@ Only the newest version gets fixes.
 ## What it does not protect
 
 - **From the T3 Code you connect**: names and titles come from it, and from the machines linked to it. They are shown as text, within limits, but nobody checks that they are true.
-- **From the account provider you choose**: it says who somebody is, and the board believes it. Whoever controls it, or the email address of a person on the list, enters as that person.
+- **From the account provider you choose**: it says who somebody is, and the board believes it. Whoever controls it enters as anybody on the list. Whoever controls the email address of a person enters as them if they are the first to come in with it: after that, only the same account does, until an owner unlinks it.
 - **From a guest you trusted**: a guest can change and delete the cards of their spaces, and copy what they read.
 - **From your own programs**: whatever runs as your user can read the files of the board.
 - **From another service at the same address**, when the board asks for a key: browsers send a cookie to every port of an address, so that service can receive your session. Give the board a name of its own, or sign out when you finish. A session lasts seven days.

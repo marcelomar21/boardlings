@@ -10,6 +10,7 @@ use boardlings::{
     access::Access,
     client::{Origin, Who},
     http, net, paths,
+    people::Opened,
     spaces::Spaces,
     store::Store,
     t3, util,
@@ -115,6 +116,14 @@ pub struct Board {
     pub app: Arc<http::App>,
     pub dir: Arc<Temp>,
 }
+/// Somebody who is in, without the way through a provider.
+pub fn open_session(a: &Access, email: &str) -> String {
+    match a.open_session(email, "https://made-up.example", email).unwrap() {
+        Opened::In(s) => s,
+        no => panic!("{email}: {no:?}"),
+    }
+}
+
 #[derive(Default)]
 pub struct Setup {
     pub t3: Option<u16>,

@@ -2,7 +2,7 @@
 //! `board.db`: an earlier version does not read them, so it lets none of these people in.
 use crate::access::{has_space, Access, SESSION_DAYS};
 use crate::spaces::no_space;
-use crate::store::{fail, Res};
+use crate::store::{fail, Fail, Res};
 use crate::util::{self, lock};
 use axum::http::Method;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -11,7 +11,8 @@ use serde_json::{json, Value};
 pub const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS people(email TEXT PRIMARY KEY, owner INTEGER NOT NULL, t3 INTEGER NOT NULL, created TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS people_spaces(email TEXT NOT NULL, space TEXT NOT NULL, PRIMARY KEY(email,space));
-    CREATE TABLE IF NOT EXISTS people_sessions(hash TEXT PRIMARY KEY, email TEXT NOT NULL, expires INTEGER NOT NULL);";
+    CREATE TABLE IF NOT EXISTS people_sessions(hash TEXT PRIMARY KEY, email TEXT NOT NULL, expires INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS people_accounts(email TEXT NOT NULL, provider TEXT NOT NULL, account TEXT NOT NULL, PRIMARY KEY(email,provider));";
 const PEOPLE: i64 = 200;
 
 /// An owner opens everything. A guest opens only some spaces, and does not know that there are others.
@@ -24,6 +25,49 @@ pub struct Person {
     /// The spaces of a guest, in the order of the list. Empty for an owner, who needs no list.
     pub spaces: Vec<String>,
     pub created: String,
+    /// They have come in, so only that account of theirs comes in with this address. See `Access::open_session`.
+    pub linked: bool,
+}
+/// Who asks for a change in the list. It is checked again in the step that writes, so whoever was an owner a moment ago changes nothing.
+#[derive(Clone, Copy)]
+pub enum By<'a> {
+    /// The command line. Whoever has it can always fix the list, so it may even leave no owner.
+    Terminal,
+    /// The page, with the address of whoever entered with an account. `None`: with the access key.
+    Board(Option<&'a str>),
+}
+impl By<'_> {
+    fn may(self, c: &Connection) -> Res<()> {
+        let By::Board(Some(email)) = self else { return Ok(()) };
+        // Removed, released or signed out of every device: any of them leaves no session.
+        let owner = c.query_row("SELECT owner FROM people p WHERE email=?1 AND EXISTS(SELECT 1 FROM people_sessions s WHERE s.email=p.email)", [email], |r| r.get(0)).optional()?;
+        match owner {
+            Some(true) => Ok(()),
+            Some(false) => Err(owner_only()),
+            None => Err(sign_in_first()),
+        }
+    }
+    /// Without an owner nobody could change the list on the board again.
+    fn keep_an_owner(self, c: &Connection) -> Res<()> {
+        if matches!(self, By::Board(_)) && c.query_row("SELECT count(*) FROM people WHERE owner=1", [], |r| r.get::<_, i64>(0))? == 0 {
+            return fail(409, "last_owner", "This is the last owner. Make somebody else an owner first.");
+        }
+        Ok(())
+    }
+}
+pub fn owner_only() -> Fail {
+    Fail(403, "owner_only", "Only an owner of this board can do this.".into())
+}
+pub fn sign_in_first() -> Fail {
+    Fail(401, "enter", "Sign in first.".into())
+}
+/// What came of asking for a session.
+#[derive(Debug, PartialEq)]
+pub enum Opened {
+    In(String),
+    NotListed,
+    /// The address is on the list, and belongs to another account of the same provider.
+    OtherAccount,
 }
 impl Person {
     pub fn role(&self) -> &'static str {
@@ -50,23 +94,22 @@ pub fn guest_may(m: &Method, path: &str) -> bool {
 pub fn address(s: &str) -> Option<String> {
     let s = s.trim().to_ascii_lowercase();
     let (name, host) = s.rsplit_once('@')?;
-    let ok = s.len() <= 254 && !name.is_empty() && !name.contains('@') && host.contains('.') && !host.starts_with('.') && !host.ends_with('.');
-    (ok && !s.chars().any(|c| c.is_whitespace() || c.is_control() || "<>\"',;:\\/".contains(c))).then_some(s)
+    let ok = s.len() <= 254 && !name.is_empty() && !name.contains('@') && host.contains('.') && host.split('.').all(|part| !part.is_empty());
+    (ok && s.chars().all(|c| (c.is_ascii_graphic() && !"<>\"',;:\\/".contains(c)) || seen(c))).then_some(s)
+}
+/// Letters and digits of any alphabet. An address with something that nobody sees looks just like another one on the list, so what is left
+/// out is everything else, and the few letters that are drawn as nothing.
+fn seen(c: char) -> bool {
+    !c.is_ascii() && c.is_alphanumeric() && !['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}'].contains(&c)
 }
 
 fn read(c: &Connection, email: &str) -> Res<Option<Person>> {
-    let found = c.query_row("SELECT owner,t3,created FROM people WHERE email=?1", [email], |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?, r.get(2)?))).optional()?;
-    let Some((owner, t3, created)) = found else { return Ok(None) };
+    let found =
+        c.query_row("SELECT owner,t3,created,EXISTS(SELECT 1 FROM people_accounts a WHERE a.email=p.email) FROM people p WHERE email=?1", [email], |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?, r.get(2)?, r.get(3)?))).optional()?;
+    let Some((owner, t3, created, linked)) = found else { return Ok(None) };
     let mut q = c.prepare("SELECT s.id FROM spaces s JOIN people_spaces p ON p.space=s.id WHERE s.gone=0 AND p.email=?1 ORDER BY s.ord")?;
     let spaces = if owner { vec![] } else { q.query_map([email], |r| r.get(0))?.collect::<Result<_, _>>()? };
-    Ok(Some(Person { email: email.into(), owner, t3: owner || t3, spaces, created }))
-}
-/// Without an owner nobody could change the list on the board again. The command line may still do it.
-fn keep_an_owner(c: &Connection) -> Res<()> {
-    if c.query_row("SELECT count(*) FROM people WHERE owner=1", [], |r| r.get::<_, i64>(0))? == 0 {
-        return fail(409, "last_owner", "This is the last owner. Make somebody else an owner first.");
-    }
-    Ok(())
+    Ok(Some(Person { email: email.into(), owner, t3: owner || t3, spaces, created, linked }))
 }
 
 impl Access {
@@ -82,8 +125,8 @@ impl Access {
     pub fn person(&self, email: &str) -> Res<Option<Person>> {
         read(&lock(&self.con), email)
     }
-    /// Puts somebody on the list, or changes what they open. `from_board`: somebody asked on the page, so an owner has to stay.
-    pub fn set_person(&self, email: &str, owner: bool, t3: bool, spaces: &[String], from_board: bool) -> Res<Person> {
+    /// Puts somebody on the list, or changes what they open.
+    pub fn set_person(&self, email: &str, owner: bool, t3: bool, spaces: &[String], by: By) -> Res<Person> {
         let Some(email) = address(email) else { return fail(422, "bad_email", "This is not an email address.") };
         if !owner && spaces.is_empty() {
             return fail(422, "no_spaces", "Choose at least one space for this person.");
@@ -91,6 +134,7 @@ impl Access {
         let person = {
             let mut c = lock(&self.con);
             let t = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            by.may(&t)?;
             for s in spaces.iter().filter(|_| !owner) {
                 if !has_space(&t, s)? {
                     return Err(no_space());
@@ -104,9 +148,7 @@ impl Access {
             for s in spaces.iter().filter(|_| !owner) {
                 t.execute("INSERT OR IGNORE INTO people_spaces VALUES(?1,?2)", [&email, s])?;
             }
-            if from_board {
-                keep_an_owner(&t)?;
-            }
+            by.keep_an_owner(&t)?;
             let person = read(&t, &email)?;
             t.commit()?;
             person
@@ -115,16 +157,18 @@ impl Access {
         person.ok_or(crate::store::Fail(503, "storage", "The board could not reach its database. Try again.".into()))
     }
     /// Takes somebody off the list, and ends their sessions in the same step. `false`: they were not there.
-    pub fn remove_person(&self, email: &str, from_board: bool) -> Res<bool> {
+    pub fn remove_person(&self, email: &str, by: By) -> Res<bool> {
         let email = email.trim().to_ascii_lowercase();
         let there = {
             let mut c = lock(&self.con);
             let t = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            by.may(&t)?;
             let there = t.execute("DELETE FROM people WHERE email=?1", [&email])? > 0;
-            t.execute("DELETE FROM people_spaces WHERE email=?1", [&email])?;
-            t.execute("DELETE FROM people_sessions WHERE email=?1", [&email])?;
-            if from_board && there {
-                keep_an_owner(&t)?;
+            for table in ["people_spaces", "people_sessions", "people_accounts"] {
+                t.execute(&format!("DELETE FROM {table} WHERE email=?1"), [&email])?;
+            }
+            if there {
+                by.keep_an_owner(&t)?;
             }
             t.commit()?;
             there
@@ -132,20 +176,46 @@ impl Access {
         self.people_changed();
         Ok(there)
     }
+    /// Lets go of the account behind this address: the next one that comes in with it stays. For whoever changed accounts at the provider.
+    /// The sessions of the one before end in the same step. `false`: they are not on the list.
+    pub fn release_person(&self, email: &str, by: By) -> Res<bool> {
+        let email = email.trim().to_ascii_lowercase();
+        {
+            let mut c = lock(&self.con);
+            let t = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            by.may(&t)?;
+            if read(&t, &email)?.is_none() {
+                return Ok(false);
+            }
+            t.execute("DELETE FROM people_accounts WHERE email=?1", [&email])?;
+            t.execute("DELETE FROM people_sessions WHERE email=?1", [&email])?;
+            t.commit()?;
+        }
+        self.people_changed();
+        Ok(true)
+    }
 
     // ---- sessions ----
-    /// A new session, always with a name made here. `None`: this address is not on the list.
-    pub fn open_session(&self, email: &str) -> Res<Option<String>> {
+    /// A new session, always with a name made here. `account`: who the provider says this is, which never changes and is never given to
+    /// somebody else, as an address may be. The first one to come in with an address on the list is the only one from then on. Each provider
+    /// has names of its own, so another provider starts again.
+    pub fn open_session(&self, email: &str, provider: &str, account: &str) -> Res<Opened> {
         let mut c = lock(&self.con);
         let t = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if read(&t, email)?.is_none() {
-            return Ok(None);
+            return Ok(Opened::NotListed);
+        }
+        // Only a digest: the board has to recognize the account, not to know it.
+        let account = util::sha(&format!("{provider}\n{account}"));
+        t.execute("INSERT OR IGNORE INTO people_accounts VALUES(?1,?2,?3)", [email, provider, &account])?;
+        if t.query_row("SELECT account FROM people_accounts WHERE email=?1 AND provider=?2", [email, provider], |r| r.get::<_, String>(0))? != account {
+            return Ok(Opened::OtherAccount);
         }
         let s = util::random(32);
         t.execute("DELETE FROM people_sessions WHERE expires<?1", [util::now_s()])?;
         t.execute("INSERT INTO people_sessions VALUES(?1,?2,?3)", params![util::sha(&s), email, util::now_s() + SESSION_DAYS * 86400])?;
         t.commit()?;
-        Ok(Some(s))
+        Ok(Opened::In(s))
     }
     /// Who holds this session, as the list is now: what an owner changes is true for the next request.
     pub fn session_person(&self, s: &str) -> Res<Option<Person>> {
@@ -193,10 +263,30 @@ mod tests {
     use super::*;
     #[test]
     fn addresses_are_plain_and_lower_case() {
-        for (s, want) in [(" Ana@Example.com ", "ana@example.com"), ("a+b.c@mail.example.org", "a+b.c@mail.example.org")] {
+        for (s, want) in [(" Ana@Example.com ", "ana@example.com"), ("a+b.c@mail.example.org", "a+b.c@mail.example.org"), ("jos\u{e9}@example.com", "jos\u{e9}@example.com"), ("\u{674e}@example.com", "\u{674e}@example.com")] {
             assert_eq!(address(s).as_deref(), Some(want));
         }
-        for bad in ["", "ana", "@example.com", "ana@", "ana@example", "a@b@example.com", "a b@example.com", "ana@.example", "ana@example.", "<ana@example.com>", "a,b@example.com", "ana@example.com\n.x"] {
+        for bad in [
+            "",
+            "ana",
+            "@example.com",
+            "ana@",
+            "ana@example",
+            "a@b@example.com",
+            "a b@example.com",
+            "ana@.example",
+            "ana@example.",
+            "<ana@example.com>",
+            "a,b@example.com",
+            "ana@example.com\n.x",
+            "ana@example..com",
+            "ana@example.com\u{200b}",
+            "a\u{ad}na@example.com",
+            "ana\u{202e}@example.com",
+            "\u{feff}ana@example.com",
+            "a\u{3164}na@example.com",
+            "ana@example.com\u{2060}",
+        ] {
             assert_eq!(address(bad), None, "{bad:?}");
         }
         // The Kelvin sign becomes a plain k under the full rules, and would open the door of somebody else.
@@ -227,30 +317,63 @@ mod tests {
     #[test]
     fn the_board_keeps_an_owner_and_the_command_line_may_not() {
         let a = Access::open(None).unwrap();
-        a.set_person("ana@example.com", true, false, &[], false).unwrap();
+        a.set_person("ana@example.com", true, false, &[], By::Terminal).unwrap();
         let guest = ["main".to_string()];
-        assert_eq!(a.set_person("ana@example.com", false, false, &guest, true).unwrap_err().1, "last_owner");
-        assert_eq!(a.remove_person("ana@example.com", true).unwrap_err().1, "last_owner");
+        assert_eq!(a.set_person("ana@example.com", false, false, &guest, By::Board(None)).unwrap_err().1, "last_owner");
+        assert_eq!(a.remove_person("ana@example.com", By::Board(None)).unwrap_err().1, "last_owner");
         assert!(a.person("ana@example.com").unwrap().unwrap().owner, "nothing was changed");
-        a.set_person("bo@example.com", true, false, &[], true).unwrap();
-        assert!(a.remove_person("Ana@Example.com", true).unwrap() && a.remove_person("bo@example.com", false).unwrap());
-        assert!(!a.remove_person("bo@example.com", false).unwrap() && a.people().unwrap().is_empty());
+        a.set_person("bo@example.com", true, false, &[], By::Board(None)).unwrap();
+        assert!(a.remove_person("Ana@Example.com", By::Board(None)).unwrap() && a.remove_person("bo@example.com", By::Terminal).unwrap());
+        assert!(!a.remove_person("bo@example.com", By::Terminal).unwrap() && a.people().unwrap().is_empty());
+    }
+    #[test]
+    fn the_step_that_writes_looks_at_who_asks() {
+        // The request was let in, and something happened to its owner just before it writes.
+        let changes = |a: &Access| {
+            let by = By::Board(Some("cy@example.com"));
+            [a.set_person("cy@example.com", true, false, &[], by).map(|_| ()), a.remove_person("bo@example.com", by).map(|_| ()), a.release_person("bo@example.com", by).map(|_| ())].map(|r| r.map_err(|e| e.0))
+        };
+        let new = || {
+            let a = Access::open(None).unwrap();
+            for who in ["ana@example.com", "bo@example.com", "cy@example.com"] {
+                a.set_person(who, true, false, &[], By::Terminal).unwrap();
+                assert!(matches!(a.open_session(who, "provider", who).unwrap(), Opened::In(_)));
+            }
+            a
+        };
+        assert_eq!(changes(&new()), [Ok(()), Ok(()), Ok(())]);
+        type Before = fn(&Access);
+        let cases: [(Before, u16); 4] = [
+            (|a| assert!(a.remove_person("cy@example.com", By::Terminal).unwrap()), 401),
+            (|a| assert!(a.release_person("cy@example.com", By::Terminal).unwrap()), 401),
+            (|a| a.end_every_session(a.person("cy@example.com").unwrap().as_ref()).unwrap(), 401),
+            (|a| assert!(!a.set_person("cy@example.com", false, false, &["main".into()], By::Terminal).unwrap().owner), 403),
+        ];
+        for (n, (before, status)) in cases.into_iter().enumerate() {
+            let a = new();
+            before(&a);
+            let list = |a: &Access| a.people().unwrap().into_iter().map(|p| (p.email, p.owner, p.linked)).collect::<Vec<_>>();
+            let was = list(&a);
+            assert_eq!(changes(&a), [Err(status), Err(status), Err(status)], "{n}");
+            assert_eq!(list(&a), was, "{n}");
+        }
     }
     #[test]
     fn whoever_comes_back_to_the_list_has_to_sign_in_again() {
         let a = Access::open(None).unwrap();
         a.add_space("studio", "Studio").unwrap();
         let both = ["studio".to_string(), "main".into()];
-        assert_eq!(a.open_session("cy@example.com").unwrap(), None);
-        a.set_person("cy@example.com", false, true, &both, true).unwrap_err();
-        a.set_person("ana@example.com", true, false, &[], false).unwrap();
-        a.set_person("cy@example.com", false, true, &both, true).unwrap();
-        let s = a.open_session("cy@example.com").unwrap().unwrap();
+        let open = |a: &Access| a.open_session("cy@example.com", "provider", "1").unwrap();
+        assert_eq!(open(&a), Opened::NotListed);
+        a.set_person("cy@example.com", false, true, &both, By::Board(None)).unwrap_err();
+        a.set_person("ana@example.com", true, false, &[], By::Terminal).unwrap();
+        a.set_person("cy@example.com", false, true, &both, By::Board(None)).unwrap();
+        let Opened::In(s) = open(&a) else { panic!() };
         assert_eq!(a.session_person(&s).unwrap().unwrap().spaces, ["main", "studio"]);
         a.delete_space("studio").unwrap();
         assert_eq!(a.session_person(&s).unwrap().unwrap().spaces, ["main"]);
-        a.remove_person("cy@example.com", true).unwrap();
-        a.set_person("cy@example.com", false, true, &both[1..], true).unwrap();
+        a.remove_person("cy@example.com", By::Board(None)).unwrap();
+        a.set_person("cy@example.com", false, true, &both[1..], By::Board(None)).unwrap();
         assert_eq!(a.session_person(&s).unwrap(), None);
     }
 }

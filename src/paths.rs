@@ -14,11 +14,11 @@ pub fn space_file(id: &str) -> String {
     format!("space-{id}.db")
 }
 /// Everything we ever write in the folder, besides the files of the spaces.
-pub const FILES: &[&str] = &[DATABASE, "board.db-wal", "board.db-shm", NEW_DATABASE, TOKEN, "t3-token.json.new", RUNNING, "running.json.new", LOCK];
+pub const FILES: &[&str] = &[DATABASE, "board.db-wal", "board.db-shm", NEW_DATABASE, "board.db.new-wal", "board.db.new-shm", "board.db.new-journal", TOKEN, "t3-token.json.new", RUNNING, "running.json.new", LOCK];
 
 /// Is this file ours? `uninstall --purge` removes those and nothing else.
 pub fn ours(name: &str) -> bool {
-    let space = ["", "-wal", "-shm"].iter().find_map(|end| name.strip_prefix("space-")?.strip_suffix(&format!(".db{end}")));
+    let space = ["", "-wal", "-shm", "-journal"].iter().find_map(|end| name.strip_prefix("space-")?.strip_suffix(&format!(".db{end}")));
     FILES.contains(&name) || space.is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
 }
 

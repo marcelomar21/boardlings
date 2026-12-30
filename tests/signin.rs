@@ -1,5 +1,6 @@
 //! Entering with an account, against a provider that lies in every way that matters.
 mod common;
+use boardlings::people::By;
 use common::provider::*;
 use common::*;
 use serde_json::{json, Value};
@@ -15,7 +16,7 @@ fn said(r: &Reply) -> String {
 /// Nobody was let in, and the reason is this one.
 fn refused(r: &Reply, status: u16, code: &str, what: &str) {
     assert_eq!((r.status, said(r).as_str()), (status, code), "{what}\n{}", r.body);
-    assert!(!cookies(r).contains_key("boardlings_session"), "{what}");
+    assert!(!cookies(r).contains_key(SESSION), "{what}");
     assert!(r.body.contains("href=\"/enter#other\"") && r.header("refresh").is_none(), "{what}");
 }
 
@@ -39,8 +40,8 @@ async fn a_whole_sign_in() {
 
     let r = b.at(set.split(';').next().unwrap(), "GET", &p.approve(&url, "Ana@Example.com"), None).await;
     assert_eq!((r.status, said(&r).as_str(), r.header("refresh"), r.header("cache-control")), (200, "welcome", Some("0;url=/"), Some("no-store")));
-    let kept: Vec<&str> = r.head.lines().filter(|l| l.to_lowercase().starts_with("set-cookie: boardlings_session=")).collect();
-    assert!(kept.len() == 1 && ["; Path=/", "; HttpOnly", "; Secure", "; SameSite=Strict", "; Max-Age=604800"].iter().all(|w| kept[0].contains(w)), "{kept:?}");
+    let kept: Vec<&str> = r.head.lines().filter(|l| l.to_lowercase().starts_with("set-cookie: __host-boardlings_session=")).collect();
+    assert!(kept.len() == 1 && !kept[0].contains("Domain") && ["; Path=/", "; HttpOnly", "; Secure", "; SameSite=Strict", "; Max-Age=604800"].iter().all(|w| kept[0].contains(w)), "{kept:?}");
     assert_eq!(cookies(&r)["__Host-boardlings_signin"], "", "good for one try");
     let me = b.at(&session(&r), "GET", "/api/board?space=all", None).await.json();
     assert_eq!((me["me"].clone(), me["signIn"].as_bool(), me["spaces"].as_array().unwrap().len()), (json!({ "email": ANA, "role": "owner", "t3": true }), Some(true), 2));
@@ -149,7 +150,7 @@ async fn only_whoever_is_on_the_list_enters() {
         refused(&b.come_in(&p, email).await, 403, "not_listed", email);
     }
     // `İ` and `K` have small letters that are plain ones, for whoever is not careful.
-    b.app.access.set_person("kim@example.com", false, false, &["main".into()], false).unwrap();
+    b.app.access.set_person("kim@example.com", false, false, &["main".into()], By::Terminal).unwrap();
     refused(&b.come_in(&p, "\u{212a}im@example.com").await, 403, "not_listed", "the Kelvin sign");
     assert_eq!(b.come_in(&p, "KIM@example.com").await.status, 200);
     assert_eq!(b.app.access.people().unwrap().len(), 2, "trying does not put anybody on the list");
@@ -243,7 +244,7 @@ async fn another_site_cannot_start_or_finish_a_sign_in() {
 async fn a_session_that_was_there_before_is_not_the_one_after() {
     let p = provider().await;
     let b = signed(&p, Setup::default()).await;
-    let planted = "boardlings_session=planted-by-a-neighbor";
+    let planted = "__Host-boardlings_session=planted-by-a-neighbor";
     let (url, cookie) = b.begin().await;
     let r = b.at(&format!("{cookie}; {planted}"), "GET", &p.approve(&url, ANA), None).await;
     assert_eq!(r.status, 200);
@@ -251,6 +252,12 @@ async fn a_session_that_was_there_before_is_not_the_one_after() {
     assert_eq!(b.at(planted, "GET", "/api/board", None).await.status, 401);
     assert_eq!(b.at(&format!("{planted}; {}", session(&r)), "GET", "/api/board", None).await.status, 200, "a neighbor cannot lock anybody out either");
     assert_ne!(b.inside(&p, ANA).await, b.inside(&p, ANA).await);
+    // The name without `__Host-` is one that a neighbor under the same domain can set. With a real session in it, nobody is in either:
+    // otherwise somebody would work on the board as another person without noticing.
+    let real = session(&r).replace("__Host-", "");
+    for path in ["/api/board", "/"] {
+        assert_eq!(b.at(&real, "GET", path, None).await.status, if path == "/" { 303 } else { 401 });
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -340,7 +347,7 @@ async fn the_access_key_stays_only_as_a_spare() {
         let page = b.at("", "GET", "/enter", None).await.body;
         assert!(page.contains(if spare_key { "<body data-doors=\"account key\">" } else { "<body data-doors=\"account\">" }));
         let key = b.app.access.new_access_key().unwrap();
-        let old = format!("boardlings_session={}", b.app.access.enter(&key).unwrap().unwrap());
+        let old = format!("{SESSION}={}", b.app.access.enter(&key).unwrap().unwrap());
         assert_eq!(b.at(&old, "GET", "/api/board", None).await.status, if spare_key { 200 } else { 401 }, "a session of the key");
         let r = b.at("", "POST", "/enter", Some(json!({ "key": key }))).await;
         if spare_key {
@@ -371,7 +378,58 @@ async fn without_a_provider_everything_is_as_before() {
     let mine = session(&locked.at("", "POST", "/enter", Some(json!({ "key": key }))).await);
     assert_eq!(locked.at(&mine, "GET", "/api/board", None).await.status, 200);
     // People who are on the list from another day have no door, and their sessions do not work.
-    locked.app.access.set_person(ANA, true, false, &[], false).unwrap();
-    let old = locked.app.access.open_session(ANA).unwrap().unwrap();
-    assert_eq!(locked.at(&format!("boardlings_session={old}"), "GET", "/api/board", None).await.status, 401);
+    locked.app.access.set_person(ANA, true, false, &[], By::Terminal).unwrap();
+    let old = open_session(&locked.app.access, ANA);
+    assert_eq!(locked.at(&format!("{SESSION}={old}"), "GET", "/api/board", None).await.status, 401);
+    // Nobody gets on the list before there is a sign-in either, not even whoever has the key: they would be an owner on that day.
+    let agent = locked.app.access.new_key("builder", false, "main").unwrap();
+    let me = json!({ "email": "cy@example.com", "role": "owner" });
+    for (method, path) in [("GET", "/api/people"), ("POST", "/api/people"), ("DELETE", "/api/people/ana@example.com"), ("DELETE", "/api/people/ana@example.com/account")] {
+        let r = locked.at(&mine, method, path, (method != "GET").then(|| me.clone())).await;
+        assert_eq!((r.status, r.json()["error"].as_str()), (404, Some("not_found")), "{method} {path}");
+        assert_eq!((locked.at("", method, path, (method != "GET").then(|| me.clone())).await.status, locked.with_key(&agent, method, path, me.clone()).await.status), (401, 404));
+    }
+    assert_eq!(open.send("POST", "/api/people", me).await.status, 404);
+    assert_eq!(locked.app.access.people().unwrap().iter().map(|p| p.email.as_str()).collect::<Vec<_>>(), [ANA]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_that_was_given_to_somebody_else_does_not_open_the_board() {
+    let p = provider().await;
+    let b = signed(&p, Setup::default()).await;
+    b.app.access.set_person("bo@example.com", false, false, &["studio".into()], By::Terminal).unwrap();
+    let account = |sub: &str| {
+        let sub = json!(sub);
+        p.set(|o| o.claims = Box::new(move |c| c["sub"] = sub.clone()));
+    };
+    let release = async |cookie: &str, email: &str| raw(b.port, "DELETE", &format!("/api/people/{email}/account"), &[("Host", NAME), ("Cookie", cookie), OURS], None).await;
+    account("first");
+    let (one, ana) = (b.inside(&p, "bo@example.com").await, b.inside(&p, ANA).await);
+    // The same account, as often as they want.
+    b.inside(&p, "Bo@Example.com").await;
+    // The names of accounts are compared to the letter.
+    for other in ["second", "First", "first "] {
+        account(other);
+        refused(&b.come_in(&p, "bo@example.com").await, 403, "other_account", other);
+    }
+    assert_eq!(b.at(&one, "GET", "/api/board", None).await.status, 200, "whoever was in stays in");
+    // Without a name there is nothing to keep.
+    for none in [json!(null), json!(""), json!(7), json!("x".repeat(256))] {
+        let what = none.to_string();
+        p.set(|o| o.claims = Box::new(move |c| c["sub"] = none.clone()));
+        refused(&b.come_in(&p, "bo@example.com").await, 403, "refused", &what);
+    }
+    // An owner lets go of it, and the sessions of the one before end there.
+    let r = release(&ana, "bo@example.com").await;
+    assert_eq!((r.status, r.json()["people"][1]["linked"].as_bool(), b.at(&one, "GET", "/api/board", None).await.status), (200, Some(false), 401));
+    assert_eq!(release(&ana, "nobody@example.com").await.status, 404);
+    account("second");
+    let two = b.inside(&p, "bo@example.com").await;
+    assert_eq!(release(&two, ANA).await.status, 403);
+    account("first");
+    refused(&b.come_in(&p, "bo@example.com").await, 403, "other_account", "the one before");
+    // Off the list and on it again is a new person.
+    b.app.access.remove_person("bo@example.com", By::Terminal).unwrap();
+    b.app.access.set_person("bo@example.com", false, false, &["studio".into()], By::Terminal).unwrap();
+    b.inside(&p, "bo@example.com").await;
 }

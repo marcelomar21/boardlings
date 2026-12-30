@@ -8,12 +8,15 @@ use aws_lc_rs::{
 };
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
+use boardlings::people::By;
 use std::sync::LazyLock;
 
 pub const CLIENT: &str = "board-client";
 /// Made up. The characters that a form changes are on purpose.
 pub const SECRET: &str = "made up+secret/for=tests%only";
 pub const NAME: &str = "board.example";
+/// The cookie of a board behind https.
+pub const SESSION: &str = "__Host-boardlings_session";
 
 /// Making a key takes a moment, so every test uses the same ones.
 pub static RSA: [LazyLock<RsaKeyPair>; 2] = [const { LazyLock::new(|| RsaKeyPair::generate(KeySize::Rsa2048).unwrap()) }; 2];
@@ -151,7 +154,7 @@ impl Provider {
         let q = query(url);
         assert!(url.starts_with(&format!("{}/authorize?flow=web&", self.issuer)), "{url}");
         let (code, now) = (util::random(12), util::now_s());
-        let claims = json!({ "iss": self.issuer, "aud": CLIENT, "sub": "1", "exp": now + 300, "iat": now, "nonce": q["nonce"], "email": email, "email_verified": true });
+        let claims = json!({ "iss": self.issuer, "aud": CLIENT, "sub": format!("account of {}", email.to_lowercase()), "exp": now + 300, "iat": now, "nonce": q["nonce"], "email": email, "email_verified": true });
         self.on.lock().unwrap().codes.insert(code.clone(), (q.clone(), claims));
         format!("/signin/back?code={code}&state={}", util::encode(&q["state"]))
     }
@@ -189,7 +192,7 @@ impl Board {
     }
 }
 pub fn session(r: &Reply) -> String {
-    format!("boardlings_session={}", cookies(r)["boardlings_session"])
+    format!("{SESSION}={}", cookies(r)[SESSION])
 }
 pub fn door(p: &Provider) -> boardlings::signin::SignIn {
     let config = boardlings::signin::Config { issuer: p.issuer.clone(), client: CLIENT.into(), secret: SECRET.into(), public: NAME.into(), owner: super::owner };
@@ -199,6 +202,6 @@ pub fn door(p: &Provider) -> boardlings::signin::SignIn {
 pub async fn signed(p: &Provider, s: Setup) -> Board {
     let b = board(Setup { public: Some("https://board.example"), provider: Some(p.clone()), ..s }).await;
     boardlings::spaces::create(&b.dir.0, &b.app.access, "Studio").unwrap();
-    b.app.access.set_person("ana@example.com", true, false, &[], false).unwrap();
+    b.app.access.set_person("ana@example.com", true, false, &[], By::Terminal).unwrap();
     b
 }

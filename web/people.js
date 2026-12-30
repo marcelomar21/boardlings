@@ -33,17 +33,26 @@ export async function openPeople() {
   const row = (person, mine) => {
     const actions = h("div", { class: "actions" }), name = h("p", { class: "person-name" }, person.email, mine && h("span", { class: "tag", text: t("peopleYou") }));
     const problem = h("p", { class: "problem", role: "alert" });
-    const change = button("peopleChange", () => write(person)), out = button("peopleRemove", () => {
-      const keep = button("keep", () => { rest(); out.focus(); });
-      actions.replaceChildren(h("p", { class: "question", role: "alert", text: t(mine ? "peopleRemoveMe" : "peopleRemoveAsk", { email: person.email }) }), button("peopleRemove", async (event) => {
-        event.currentTarget.disabled = true;
-        try { draw(await send("DELETE", path(person.email)), true); toast(t("peopleGone")); }
-        catch (error) { rest(); problem.textContent = explain(error); out.focus(); }
-      }, "danger"), keep);
-      keep.focus();
-    }, "danger");
-    for (const b of [change, out]) b.setAttribute("aria-label", b.textContent + ": " + person.email);
-    const rest = () => { problem.textContent = ""; actions.replaceChildren(change, out); };
+    /** A button that asks first. */
+    const asks = (key, question, address, done) => {
+      const first = button(key, () => {
+        const keep = button("keep", () => { rest(); first.focus(); });
+        actions.replaceChildren(h("p", { class: "question", role: "alert", text: question }), button(key, async (event) => {
+          event.currentTarget.disabled = true;
+          try { draw(await send("DELETE", address), true); toast(t(done)); }
+          catch (error) { rest(); problem.textContent = explain(error); first.focus(); }
+        }, "danger"), keep);
+        keep.focus();
+      }, "danger");
+      return first;
+    };
+    const own = { email: person.email }, all = [
+      button("peopleChange", () => write(person)),
+      person.linked && asks("peopleRelease", t(mine ? "peopleReleaseMe" : "peopleReleaseAsk", own), path(person.email) + "/account", "peopleReleased"),
+      asks("peopleRemove", t(mine ? "peopleRemoveMe" : "peopleRemoveAsk", own), path(person.email), "peopleGone"),
+    ].filter(Boolean);
+    for (const b of all) b.setAttribute("aria-label", b.textContent + ": " + person.email);
+    const rest = () => { problem.textContent = ""; actions.replaceChildren(...all); };
     rest();
     return h("li", { class: "person" }, name, h("p", { class: "hint", text: whatOpens(person) }), problem, actions);
   };
