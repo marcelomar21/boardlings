@@ -634,3 +634,74 @@ fn uninstall_takes_its_lines_out_of_the_shell_files() {
         assert!(!home.join(".config/fish/config.fish").exists(), "the installer had created it");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn doors_are_made_changed_and_revoked_under_a_running_board() {
+    let t = Temp::new();
+    let r = start(&t.0, &[]);
+    let out = program(exe(), &t.0, &["door", "new", "shop", "--per-hour", "2", "--when-done", "new"]).output().unwrap();
+    let (password, told) = (String::from_utf8(out.stdout).unwrap().trim().to_string(), String::from_utf8(out.stderr).unwrap());
+    assert!(password.starts_with("bd_") && !told.contains(&password) && told.contains("/door/errors"), "{told}");
+    let auth = format!("Bearer {password}");
+    let knock = async |r: &Running, title: &str| raw(r.1, "POST", "/door/errors", &[("Authorization", &auth), ("Content-Type", "application/json")], Some(&json!({ "fingerprint": title, "title": title }).to_string())).await.status;
+    assert_eq!(knock(&r, "One").await, 202);
+    let list = run(&t.0, &["door", "list"]).1;
+    assert!(list.starts_with("shop") && list.contains("up to 2 an hour") && list.contains("when done: new") && !list.contains(&password), "{list}");
+    assert!(run(&t.0, &["status"]).1.contains("Doors for errors: shop"));
+    let (ok, out) = run(&t.0, &["door", "set", "shop", "--per-hour", "1", "--when-done", "reopen"]);
+    assert!(ok && out.contains("up to 1 an hour") && out.contains("when done: reopen"), "{out}");
+    assert_eq!(knock(&r, "Two").await, 429);
+    for bad in [
+        &["door", "new", "shop"][..],
+        &["door", "new", "a b"],
+        &["door", "new", "x", "--per-hour", "0"],
+        &["door", "new", "x", "--per-hour", "many"],
+        &["door", "new", "x", "--when-done", "never"],
+        &["door", "new", "x", "--space", "nowhere"],
+        &["door", "set", "shop"],
+        &["door", "set", "nobody", "--per-hour", "3"],
+        &["door", "revoke", "nobody"],
+        &["key", "new", "x", "--per-hour", "3"],
+        &["door", "set", "shop", "--space", "main", "--per-hour", "3"],
+    ] {
+        assert!(!run(&t.0, bad).0, "{bad:?}");
+    }
+    assert!(run(&t.0, &["door", "revoke", "shop"]).0);
+    assert_eq!(knock(&r, "Three").await, 401);
+}
+/// The previous version knows no doors: its board opens with their cards, and no door opens there.
+#[tokio::test(flavor = "multi_thread")]
+async fn doors_and_their_cards_survive_the_previous_version() {
+    let Some(old) = std::env::var_os("BOARDLINGS_PREVIOUS").map(std::path::PathBuf::from) else { return eprintln!("skipped: BOARDLINGS_PREVIOUS is not set") };
+    let t = Temp::new();
+    let password = |args: &[&str]| format!("Bearer {}", String::from_utf8(program(exe(), &t.0, args).output().unwrap().stdout).unwrap().trim());
+    let page = [("X-Boardlings", "1"), ("Content-Type", "application/json")];
+    let r = start(&t.0, &[]);
+    assert!(run(&t.0, &["space", "new", "Studio"]).0);
+    let (shop, press) = (password(&["door", "new", "shop"]), password(&["door", "new", "press", "--space", "studio"]));
+    let knock = async |r: &Running, auth: &str| raw(r.1, "POST", "/door/errors", &[("Authorization", auth), ("Content-Type", "application/json")], Some("{\"fingerprint\":\"a\",\"title\":\"It broke\"}")).await.status;
+    let board = async |r: &Running, space: &str| raw(r.1, "GET", &format!("/api/board?space={space}"), &[], None).await.json();
+    let errors = |b: &serde_json::Value| b["cards"].as_array().unwrap().iter().filter(|c| c["title"] == "It broke").cloned().collect::<Vec<_>>();
+    assert_eq!((knock(&r, &shop).await, knock(&r, &press).await), (202, 202));
+    drop(r);
+
+    let r = start_with(&old, &t.0, &[]);
+    for space in ["main", "studio"] {
+        assert_eq!(errors(&board(&r, space).await).len(), 1, "{space}");
+    }
+    for auth in [&shop, &press] {
+        assert!([401, 404].contains(&knock(&r, auth).await));
+        assert_eq!(raw(r.1, "GET", "/api/board", &[("Authorization", auth)], None).await.status, 401);
+    }
+    let id = errors(&board(&r, "main").await)[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(raw(r.1, "PATCH", &format!("/api/cards/{id}"), &page, Some("{\"note\":\"Read there\"}")).await.status, 200);
+    assert!(program(&old, &t.0, &["space", "list"]).output().unwrap().status.success());
+    drop(r);
+
+    let r = start(&t.0, &[]);
+    assert_eq!((knock(&r, &shop).await, knock(&r, &press).await), (202, 202));
+    for (space, door, note) in [("main", "shop", "Read there"), ("studio", "press", "")] {
+        let c = errors(&board(&r, space).await);
+        assert_eq!((c.len(), &c[0]["door"]["name"], &c[0]["door"]["times"], c[0]["note"].as_str().unwrap_or("")), (1, &json!(door), &json!(2), note), "{space}");
+    }
+}

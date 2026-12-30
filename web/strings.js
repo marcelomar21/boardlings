@@ -89,6 +89,17 @@ const en = {
   saveFirst: "Save what you changed first.", awayElsewhere: "This card went to the archive. Bring it back to change it.", errArchiveFull: "The archive is full. Delete some of its cards first.",
   sayArchived: "Archived: {title}", sayBrought: "Back from the archive: {title}",
 
+  doors: "Doors for errors", doorsOf: "Doors for errors: {name}", doorsHint: "A program that watches for errors can leave them here as cards.", doorsOpen: "See the doors",
+  doorsText: "A program sends an error with the password of its door, and it becomes a card. The same error again adds to the card that is there.", doorsNever: "A door reads nothing and changes nothing else.",
+  doorsHere: "Doors of this space", doorsNone: "No doors yet.", doorTakes: "up to {n} an hour", doorSince: "since {when}", doorRevoke: "Revoke", doorRevokeName: "Revoke the door {name}", doorRevokeAsk: "Revoke the door {name}? Its password stops working. Its cards stay.",
+  doorAdd: "New door", doorName: "Name", doorNameHint: "The name of the program. It shows on the cards.", doorLimit: "Errors it can send in an hour", doorLimitHint: "The board says so when more than this arrive.", doorAgain: "When the error comes back after the card is done", doorReopen: "reopens the card", doorNew: "makes another card",
+  doorMake: "Create door", doorMade: "The door {name} is ready", doorOnce: "Copy the password now. It is not shown again.", doorPassword: "Password", doorTry: "To try it in a terminal", doorSample: "Checkout: the payment took too long", copy: "Copy", copied: "Copied.", copyByHand: "It is selected: copy it with the keyboard.",
+  doorNameRule: "Use letters, numbers, dots, dashes or underscores, starting with a letter or a number.", doorLimitRule: "Use a number from 1 to 1,000.", doorTaken: "There is already a door with this name.", doorsFull: "The board has 50 doors. Revoke one first.", doorGone: "This door no longer exists.",
+  door: "Door", doorCount: "Times", doorFirst: "First time", doorLast: "Last time", doorRemoved: "Private pieces removed", doorCame: "Came through the door", doorTimes: { one: "{n} time", other: "{n} times" }, byDoor: "Door {name}",
+  doorText: "A program sent this through the door {name}. Nobody checked the text.",
+  leftLimit: { one: "{n} error from the door {name} was left out since {when}: it passed {most} an hour.", other: "{n} errors from the door {name} were left out since {when}: it passed {most} an hour." },
+  leftFull: { one: "{n} error from the door {name} was left out since {when}. The last one found the board full.", other: "{n} errors from the door {name} were left out since {when}. The last one found the board full." }, leftSeen: "Got it", sayLeft: "Errors from the door {name} are being left out",
+
   agent: "Agent", model: "Model", state: "State", created: "Created", updated: "Updated", finished: "Finished",
   saved: "Saved.", added: "Added.", removed: "Deleted.", completed: "Done: {title}", undo: "Undo",
 
@@ -258,6 +269,17 @@ const pt = {
   archiveAll: "Guardar tudo que está feito", archiveAllAsk: { one: "Guardar no arquivo o {n} cartão que está feito?", other: "Guardar no arquivo os {n} cartões que estão feitos?" }, archivedMany: { one: "{n} cartão foi para o arquivo.", other: "{n} cartões foram para o arquivo." }, notNow: "Agora não",
   saveFirst: "Salve antes o que você mudou.", awayElsewhere: "Este cartão foi para o arquivo. Traga-o de volta para mudar.", errArchiveFull: "O arquivo está cheio. Apague alguns cartões dele primeiro.",
   sayArchived: "Guardado no arquivo: {title}", sayBrought: "De volta do arquivo: {title}",
+
+  doors: "Portas para erros", doorsOf: "Portas para erros: {name}", doorsHint: "Um programa que vigia erros pode deixá-los aqui como cartões.", doorsOpen: "Ver as portas",
+  doorsText: "Um programa envia um erro com a senha da porta dele, e o erro vira um cartão. O mesmo erro de novo soma no cartão que já existe.", doorsNever: "Uma porta não lê nada e não muda mais nada.",
+  doorsHere: "Portas deste espaço", doorsNone: "Nenhuma porta ainda.", doorTakes: "até {n} por hora", doorSince: "desde {when}", doorRevoke: "Revogar", doorRevokeName: "Revogar a porta {name}", doorRevokeAsk: "Revogar a porta {name}? A senha dela para de funcionar. Os cartões ficam.",
+  doorAdd: "Nova porta", doorName: "Nome", doorNameHint: "O nome do programa. Ele aparece nos cartões.", doorLimit: "Erros que ela pode enviar em uma hora", doorLimitHint: "O painel avisa quando chegam mais do que isso.", doorAgain: "Quando o erro volta depois do cartão feito", doorReopen: "reabre o cartão", doorNew: "cria outro cartão",
+  doorMake: "Criar porta", doorMade: "A porta {name} está pronta", doorOnce: "Copie a senha agora. Ela não aparece de novo.", doorPassword: "Senha", doorTry: "Para testar em um terminal", doorSample: "Pagamento: o banco demorou a responder", copy: "Copiar", copied: "Copiado.", copyByHand: "Está selecionado: copie pelo teclado.",
+  doorNameRule: "Use letras sem acento, números, pontos, traços ou sublinhados, começando por letra ou número.", doorLimitRule: "Use um número de 1 a 1.000.", doorTaken: "Já existe uma porta com este nome.", doorsFull: "O painel já tem 50 portas. Revogue uma primeiro.", doorGone: "Esta porta não existe mais.",
+  door: "Porta", doorCount: "Vezes", doorFirst: "Primeira vez", doorLast: "Última vez", doorRemoved: "Trechos privados retirados", doorCame: "Veio pela porta", doorTimes: { one: "{n} vez", other: "{n} vezes" }, byDoor: "Porta {name}",
+  doorText: "Um programa enviou isto pela porta {name}. Ninguém conferiu o texto.",
+  leftLimit: { one: "{n} erro da porta {name} ficou de fora desde {when}: passou de {most} por hora.", other: "{n} erros da porta {name} ficaram de fora desde {when}: passou de {most} por hora." },
+  leftFull: { one: "{n} erro da porta {name} ficou de fora desde {when}. O último encontrou o painel cheio.", other: "{n} erros da porta {name} ficaram de fora desde {when}. O último encontrou o painel cheio." }, leftSeen: "Entendi", sayLeft: "Erros da porta {name} estão ficando de fora",
 
   agent: "Agente", model: "Modelo", state: "Estado", created: "Criado", updated: "Atualizado", finished: "Concluído",
   saved: "Salvo.", added: "Criado.", removed: "Apagado.", completed: "Feito: {title}", undo: "Desfazer",

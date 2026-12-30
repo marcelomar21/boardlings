@@ -9,6 +9,8 @@ use std::path::Path;
 use std::sync::Mutex;
 use tokio::sync::broadcast;
 
+mod reports;
+
 /// Status, short code and a plain sentence.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fail(pub u16, pub &'static str, pub String);
@@ -120,6 +122,9 @@ pub struct More {
     /// How many comments it has.
     #[serde(skip_serializing_if = "zero")]
     pub comments: i64,
+    /// The door it came through. Then its text was written by a program outside, and nobody here answers for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub door: Option<reports::Through>,
 }
 fn zero(n: &i64) -> bool {
     *n == 0
@@ -252,6 +257,8 @@ impl Agent {
 pub enum Actor {
     You,
     Agent(String),
+    /// A program that can only report an error.
+    Door(String),
 }
 impl Actor {
     /// As it is written next to a comment and in the history.
@@ -259,6 +266,7 @@ impl Actor {
         match self {
             Actor::You => json!({ "kind": "you" }),
             Actor::Agent(name) => json!({ "kind": "agent", "name": name }),
+            Actor::Door(name) => json!({ "kind": "door", "name": name }),
         }
     }
 }
@@ -449,7 +457,7 @@ fn trace(t: &Transaction, who: Option<&Actor>, old: &Card, new: &Card, before: C
         v => v.clone(),
     };
     let fields: std::collections::BTreeSet<&String> = [&a, &b].into_iter().filter_map(|v| v.as_object()).flat_map(|o| o.keys()).collect();
-    let skip = ["version", "updatedAt", "createdAt", "doneAt", "said", "comments", "why", "missing", "archived", "reason", "pulls"];
+    let skip = ["version", "updatedAt", "createdAt", "doneAt", "said", "comments", "why", "missing", "archived", "reason", "pulls", "door"];
     let changes: Vec<Value> = fields.into_iter().filter(|k| !skip.contains(&k.as_str()) && a[*k] != b[*k]).map(|k| json!({ "field": k, "from": short(&a[k]), "to": short(&b[k]) })).collect();
     if changes.is_empty() {
         return Ok(());
@@ -707,6 +715,7 @@ impl Store {
              CREATE TRIGGER IF NOT EXISTS card_quoted BEFORE DELETE ON cards WHEN EXISTS(SELECT 1 FROM comments WHERE card=old.id) BEGIN
                UPDATE events SET body=json_remove(body,'$.comment') WHERE body->>'$.type'='commented' AND body->>'$.card.id'=old.id; END;",
         )?;
+        reports::tables(&c)?;
         let told = c.query_row("SELECT v FROM settings WHERE k=?1", [rules::SETTING], |r| r.get(0)).optional()?;
         Ok(Self { con: Mutex::new(c), told: Mutex::new(told), live: broadcast::channel(256).0 })
     }
@@ -748,7 +757,7 @@ impl Store {
         let rules = rules_of(&t)?;
         let cards: Vec<Card> = cards(&t, "WHERE archived IS NULL AND (?1 OR source<>'t3') ORDER BY ord", [t3])?.iter().map(|c| rules.shown(c)).collect();
         let agents: Vec<Agent> = all(&t, "SELECT data FROM agents WHERE ?1 OR source<>'t3' ORDER BY rowid", [t3])?;
-        Ok(json!({ "seq": seq(&t)?, "now": util::now(), "cards": cards, "agents": agents, "rules": rules.json() }))
+        Ok(json!({ "seq": seq(&t)?, "now": util::now(), "cards": cards, "agents": agents, "rules": rules.json(), "leftOut": reports::left_out(&t)? }))
     }
     pub fn card(&self, id: &str) -> Res<Card> {
         let c = lock(&self.con);
@@ -1075,6 +1084,7 @@ impl Store {
                     put_agent(t, evs, Source::Agent, &a)?;
                 }
             }
+            reports::tell(t, evs)?;
             t.execute("DELETE FROM events WHERE seq<=?1", [seq(t)? - KEEP_EVENTS])?;
             Ok(())
         })

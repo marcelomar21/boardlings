@@ -6,6 +6,7 @@ One program, one process, one SQLite file for each space. No account, no cloud, 
 T3 Code ──(OAuth + MCP, read only)──▶ t3.rs ─┐
 the person ──(page, http.rs)─────────────────┼─▶ store.rs ──▶ numbered events ──▶ /api/live ──▶ page
 agents ──(key, http.rs or mcp.rs)────────────┤
+programs that report errors ──(password, door.rs)┤
 the example (demo.rs) ───────────────────────┘
 ```
 
@@ -18,6 +19,9 @@ Each space has a `store.rs` of its own. `spaces.rs` keeps them, and the guard in
 | `http.rs` | Routes, the guard every request passes, protective headers, the live line, the embedded page |
 | `rules.rs` | What a space asks of a card for an agent, whether finishing takes proof, and which cards only the person settles. Works out the column that is shown |
 | `mcp.rs` | The eleven tools for agents |
+| `door.rs` | The doors for errors: who may knock, what a report may say, and the one answer it gets. See [doors.md](doors.md) |
+| `scrub.rs` | Takes private things out of a text that came from outside, or says that it cannot |
+| `store/reports.rs` | What a report does to the cards, and the count of what was left out |
 | `spaces.rs` | The open spaces, making and deleting one, catching up with what the command line did |
 | `access.rs` | Agent keys, the access key and sessions, stored as SHA-256 digests; the list of spaces and which T3 Code project goes where |
 | `said.rs` | The notices about the T3 Code connection, each with the code the page translates |
@@ -93,6 +97,16 @@ An agent's key reads the board and changes cards, and what an agent reads goes w
 A cookie belongs to an address, not to a port. When you open the board at an address, the browser also sends the session to any other service on that same address, whatever its port, and that service could use it to enter the board. This is why a session lasts seven days and **Sign out** ends it on the server. If you do not trust everything that runs on that address, give the board a name of its own.
 
 `--public-url https://board.example` is for a proxy that adds HTTPS. The board keeps listening on `127.0.0.1` and asks for the access key there too. It accepts that one `Host` and that one origin, only with `https`, and marks the cookie `Secure`. The names of `--host` stop counting. The proxy has to pass on the `Host` it received. Never make it write another `Host`, such as `127.0.0.1:4747`: the check above compares the origin with the `Host`, so a made-up one either breaks every change or, with the origin removed as well, hides which site is asking.
+
+## Doors
+
+A door is the opposite of a key: it writes one kind of thing and reads nothing. The guard in `http.rs` hands its address to `door.rs` before it looks for a person or an agent, and no other route knows what the password of a door is. So a new route cannot let one in by mistake.
+
+What the sender could learn from an answer is closed one by one. Every report that is well formed gets the same 202. The limit counts reports and not cards, or a 429 would tell which errors are new. Refusals speak only of what was sent: never of the rules of the space, the cards or whether the board is full. And no answer leaves before 100 ms, which covers the difference between adding a card and adding to one. When the board is so busy that a write takes longer than that, the time is not evened out.
+
+The text is cleaned before the transaction, so what was taken out never reaches the file, its events or the search. The digest of the fingerprint is in a table of its own, `door_cards`, beside the cards. Version 0.2.0 does not know these tables and leaves them alone: there the doors do not open, and their cards look like any other. The doors themselves are in `board.db`, apart from the keys, so that no earlier version takes the password of one for a key.
+
+A report that adds to a card does not change its version, as with a comment, so it does not get in the way of somebody who is editing it.
 
 ## Data folder
 

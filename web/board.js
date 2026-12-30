@@ -16,6 +16,7 @@ export const columnName = (id) => { const c = COLUMNS.find((x) => x.id === id); 
 export const S = {
   cards: new Map(), agents: new Map(), t3: { state: "not_found", origin: null, since: null, threads: 0, message: null },
   rules: {}, // what each space asks of its cards
+  left: {}, // what the doors of each space left out
   spaces: [], space: null, // the space on the screen; null shows them all
   locked: false, loaded: false, line: "starting", skew: 0,
   search: "", agent: null, view: "you", more: {},
@@ -59,7 +60,7 @@ function matches(card) {
   if (S.agent && !(card.agent && card.agent.id === S.agent)) return false;
   const words = plain(S.search).split(/\s+/).filter(Boolean);
   if (!words.length) return true;
-  const a = card.agent || {}, text = plain([card.title, card.note, card.project, a.name, a.model, a.step, card.nextStep, card.waitingFor, card.assignee, card.proof, ...(card.tags || []), ...Object.values(card.brief || {})].join(" "));
+  const a = card.agent || {}, text = plain([card.title, card.note, card.project, a.name, a.model, a.step, card.nextStep, card.waitingFor, card.assignee, card.proof, card.door?.name, ...(card.tags || []), ...Object.values(card.brief || {})].join(" "));
   return words.every((word) => text.includes(word));
 }
 const time = (iso) => Date.parse(iso) || 0;
@@ -119,6 +120,7 @@ function fillCard(node, card) {
     due && h("li", { class: "due", data: { late: String(due.late) } }, icon(due.late ? "failed" : "day"), h("span", { text: due.text })),
     card.assignee && h("li", { title: t("inCharge", { name: card.assignee }) }, icon("person"), h("span", { class: "sr", text: t("inCharge", { name: card.assignee }) }), h("span", { "aria-hidden": "true", text: card.assignee })),
     ...(card.tags || []).map((tag) => h("li", { class: "tagged", title: t("tagged", { tag }) }, h("span", { text: tag }))),
+    card.door && h("li", { class: "from-door" }, icon("door"), h("span", { class: "sr", text: t("doorCame", { name: card.door.name }) + " " }), h("span", { "aria-hidden": "true", text: card.door.name }), h("span", { class: "times", text: t("doorTimes", { n: card.door.times }) })),
     card.comments && h("li", { class: "talked" }, icon("comment"), h("span", { "aria-hidden": "true", text: card.comments }), h("span", { class: "sr", text: t("commentCount", { n: card.comments }) })),
   ].filter(Boolean);
   if (card.proof && !isLink(card.proof)) parts.push(h("p", { class: "step", text: t("proofIs", { proof: card.proof }) }));
@@ -313,18 +315,21 @@ export const setStale = (on) => { S.stale = on; renderBar(); };
 function renderBar() {
   const bar = byId("bar"), off = ["not_found", "found"].includes(S.t3.state), button = (key, fn, strong) => h("button", { type: "button", class: "button" + (strong ? " strong" : ""), text: t(key), on: { click: fn } });
   let kind = null;
-  const shown = [...S.cards.values()].some(here), lost = S.spaces.find((x) => x.broken && here({ space: x.id }));
+  const shown = [...S.cards.values()].some(here), lost = S.spaces.find((x) => x.broken && here({ space: x.id })), left = S.spaces.flatMap(({ id }) => (here({ space: id }) ? (S.left[id] || []).map((x) => ({ ...x, space: id })) : []))[0];
   if (S.stale) kind = "stale";
   else if (lost) kind = "broken";
+  else if (left) kind = "left";
   else if (S.t3.state === "expired") kind = "expired";
   else if (S.t3.state === "lost") kind = "lost";
   else if (demo() && current()) kind = off ? "demo" : "demo-other";
   else if (S.loaded && !shown && S.t3.state !== "connected") kind = off ? "empty" : null;
   bar.hidden = !kind;
-  once("bar", [kind, current(), lost?.id].join(), () => {
+  once("bar", [kind, current(), lost?.id, kind === "left" && JSON.stringify(left)].join(), () => {
+    const had = bar.contains(document.activeElement);
     bar.dataset.kind = kind || "";
     const parts = {
       broken: () => [h("p", { text: t("spaceBroken", { name: spaceName(lost.id) }) }), button("retry", act.reload)],
+      left: () => [h("p", { text: t(left.why === "full" ? "leftFull" : "leftLimit", { n: left.count, name: left.door, most: left.perHour, when: when(left.since) }) }), button("leftSeen", () => act.sawLeft(left.space, left.door))],
       stale: () => [h("p", { text: t("staleBar") }), button("retry", act.reload)],
       expired: () => [h("p", { text: t("expiredBar") }), button("t3ConnectAgain", act.t3, true)],
       lost: () => [h("p", { text: t("lostBar") }), button("details", act.t3)],
@@ -333,6 +338,7 @@ function renderBar() {
       empty: () => [h("p", {}, h("strong", { text: t("emptyTitle") }), " ", h("span", { text: t("emptyText") })), button("connectT3", act.t3, true), current() && button("demoOn", () => act.demo(true))].filter(Boolean),
     }[kind];
     bar.replaceChildren(...(parts ? parts() : []));
+    if (had) (bar.querySelector("button") || byId("board")).focus({ preventScroll: true });
   });
 }
 function renderFilter() {

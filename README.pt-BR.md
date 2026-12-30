@@ -68,6 +68,20 @@ boardlings space set main --proof on
 
 Com o segundo, um cartão com a etiqueta `precisa-ana` e Ana como responsável vai para **Com você** e fica fora da fila. Um agente não consegue começar, concluir nem tirar a etiqueta. Para passar o cartão aos agentes, mova-o você para **A seguir**.
 
+## Erros dos seus programas
+
+Deixe um programa que vigia erros criar cartões no painel. Ele usa uma porta: uma senha que cria cartões de erro e não faz mais nada. Ele não lê o painel.
+
+```sh
+boardlings door new loja        # mostra a senha, uma vez
+curl http://127.0.0.1:4747/door/errors \
+  -H "Authorization: Bearer $DOOR_PASSWORD" \
+  -H "Content-Type: application/json" \
+  -d '{"fingerprint": "pagamento/demora", "title": "Pagamento: o banco demorou a responder"}'
+```
+
+O mesmo erro de novo soma no cartão dele, em vez de criar outro. Chaves, senhas, e-mails, telefones e números de documento saem antes de qualquer coisa ser guardada. Você também cria portas em **Configurar o espaço**. [Como as portas funcionam](docs/doors.md) (em inglês).
+
 ## Mais de um espaço
 
 Separe casa e trabalho: cada espaço é um painel próprio, com cartões, agentes e arquivo próprios.

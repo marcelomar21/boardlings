@@ -79,6 +79,11 @@ async fn another_space_answers_like_one_that_does_not_exist() {
         ("POST", "/api/archive"),
         ("GET", "/api/rules"),
         ("PATCH", "/api/rules"),
+        ("GET", "/api/doors"),
+        ("POST", "/api/doors"),
+        ("PATCH", "/api/doors/shop"),
+        ("DELETE", "/api/doors/shop"),
+        ("DELETE", "/api/doors/shop/left-out"),
         ("GET", "/api/nothing"),
         ("POST", "/mcp"),
     ];

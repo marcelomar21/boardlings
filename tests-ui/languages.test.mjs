@@ -12,7 +12,7 @@ after(() => browser.close());
 
 // Names, addresses and what an agent or a person wrote: the same in every language.
 const NAMES = ["Boardlings", "T3 Code", "Maple", "Comet", "Biscuit", "Orbit", "Juniper", "storefront", "corner-shop", "field-guide", "print-room", "Studio", "model-x", "workshop", "builder", "t3 auth pairing create --scope orchestration:read",
-  "Which color for the button?", "Qual a cor do botão?", "Rebuild the index", "Reading the logs", "nobody has this", "Ana", "Rui", "needs-ana", "paper", "Budget", "Up to 200", "Ask for a sample", "Paint the wall", "p".repeat(90)];
+  "Which color for the button?", "Qual a cor do botão?", "Rebuild the index", "Reading the logs", "nobody has this", "Ana", "Rui", "needs-ana", "paper", "Budget", "Up to 200", "Ask for a sample", "Paint the wall", "shop", "p".repeat(90)];
 // Browsers do not agree on "5m ago" and "5 min. ago".
 const DATES = {
   en: /^([A-Z][a-z]{2} \d{1,2}, \d{4}(, \d{1,2}:\d{2}\s[AP]M)?|now|yesterday|\d+ ?(m|min|h|hr|d|days?)\.? ago)$/,
@@ -177,6 +177,39 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
     await p.click("#drawer .strong");
     await p.has("#problem-owner", say.settingsHalf);
     await check(p, "a rule left in half");
+  });
+
+  test(`${language}: the doors for errors, and what comes through them`, async (t) => {
+    const b = await board({ demo: false }), p = await browser.page({ language });
+    t.after(async () => { await p.close(); await b.close(); });
+    const password = b.command(["door", "new", "shop", "--per-hour", "2"]), knock = () => fetch(b.url + "/door/errors", { method: "POST", headers: { Authorization: "Bearer " + password, "Content-Type": "application/json" }, body: JSON.stringify({ fingerprint: "a", title: "Rebuild the index", detail: "Ask for a sample" }) });
+    for (let i = 0; i < 4; i++) await knock();
+    await p.go(b.url);
+    await p.until("the notice", () => !document.getElementById("bar").hidden);
+    await check(p, "a card from a door, and what was left out");
+    await p.click(".card-open");
+    await p.click(".fold > summary", say.history);
+    await p.has("ol.said", say.whatCreated);
+    await p.click(".fold > summary", say.about);
+    await check(p, "the card, open");
+    await p.key("Escape");
+    await p.click("#settings");
+    await p.click("#drawer button", say.doorsOpen);
+    await p.has(".doors", "shop");
+    await p.type("#field-doorLimit", "0");
+    await p.click("#drawer .strong");
+    await p.has("#problem-doorName", say.doorNameRule);
+    await check(p, "the doors, and a form that is wrong");
+    await p.type("#field-doorName", "shop");
+    await p.type("#field-doorLimit", "5");
+    await p.click("#drawer .strong");
+    await p.has("#problem-doorName", say.doorTaken);
+    await p.type("#field-doorName", "Studio");
+    await p.click("#drawer .strong");
+    await p.has(".fresh", say.doorOnce);
+    await p.click(".doors button", say.doorRevoke);
+    await p.run(() => { for (const code of document.querySelectorAll(".fresh code")) code.remove(); }); // a password and a command
+    await check(p, "a new door, and before revoking another");
   });
 
   test(`${language}: comments, the history, proof and the archive`, async (t) => {

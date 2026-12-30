@@ -1,0 +1,149 @@
+//! The errors that come through a door (`door.rs`): one card for each error, however many times it happens, and the count of what
+//! was left out. Whoever sent it never learns which of these happened.
+use super::*;
+use crate::door::{Door, Report, WhenDone, Why};
+
+/// What a card keeps of the door it came through.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Through {
+    pub name: String,
+    /// How many times it happened, as the door said.
+    pub times: i64,
+    pub first: String,
+    pub last: String,
+    /// How many private pieces were taken out of the text.
+    #[serde(default, skip_serializing_if = "zero")]
+    pub removed: i64,
+}
+const MOST_TIMES: i64 = 1_000_000_000_000;
+
+/// In a table of their own: an earlier version does not know them, and leaves them alone.
+pub fn tables(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS door_cards(card TEXT PRIMARY KEY, door TEXT NOT NULL, print TEXT NOT NULL);
+         CREATE INDEX IF NOT EXISTS door_prints ON door_cards(door, print);
+         CREATE TABLE IF NOT EXISTS door_hours(door TEXT PRIMARY KEY, hour INTEGER NOT NULL, taken INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS door_left(door TEXT PRIMARY KEY, count INTEGER NOT NULL, since TEXT NOT NULL, last TEXT NOT NULL, why TEXT NOT NULL, most INTEGER NOT NULL, told INTEGER NOT NULL);
+         CREATE TRIGGER IF NOT EXISTS door_card_gone AFTER DELETE ON cards BEGIN DELETE FROM door_cards WHERE card=old.id; END;",
+    )
+}
+/// What each door sent and did not become a card, until the person says that they saw it.
+pub fn left_out(t: &Connection) -> Res<Vec<Value>> {
+    let mut q = t.prepare("SELECT door,count,since,last,why,most FROM door_left ORDER BY since,door")?;
+    let r = q.query_map([], |r| {
+        let (door, count, since, last, why, most) = (r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, i64>(5)?);
+        Ok(json!({ "door": door, "count": count, "since": since, "last": last, "why": why, "perHour": most }))
+    })?;
+    Ok(r.collect::<Result<_, _>>()?)
+}
+/// Tells the pages the count of now. The first one at once, and the next ones with the sweep, so a noisy door does not push
+/// everything else out of the events.
+pub fn tell(t: &Transaction, evs: &mut Events) -> Res<()> {
+    if t.execute("UPDATE door_left SET told=count WHERE told<>count", [])? > 0 {
+        event(t, evs, None, "left_out", json!({ "leftOut": left_out(t)? }))?;
+    }
+    Ok(())
+}
+fn leave_out(t: &Transaction, evs: &mut Events, door: &Door, why: Why) -> Res<()> {
+    let first = t.query_row("SELECT 1 FROM door_left WHERE door=?1", [&door.name], |_| Ok(())).optional()?.is_none();
+    t.execute("INSERT INTO door_left VALUES(?1,1,?2,?2,?3,?4,0) ON CONFLICT(door) DO UPDATE SET count=count+1, last=?2, why=?3, most=?4", params![door.name, util::now(), why.key(), door.per_hour])?;
+    if first {
+        tell(t, evs)?;
+    }
+    Ok(())
+}
+fn full(t: &Transaction) -> Res<bool> {
+    Ok(t.query_row("SELECT count(*) FROM cards WHERE archived IS NULL AND source IN ('you','agent')", [], |r| r.get::<_, i64>(0))? >= CARDS)
+}
+
+impl Through {
+    fn add(&mut self, r: &Report, now: i64) {
+        self.times = self.times.saturating_add(r.times).min(MOST_TIMES);
+        let (first, last) = r.when(now);
+        let of = |s: &str| util::seconds_of(s).unwrap_or(now);
+        self.first = util::iso(of(&self.first).min(first));
+        self.last = util::iso(of(&self.last).max(last));
+    }
+}
+
+impl Store {
+    /// Takes one report. `false`: the door is over its limit for this hour. That is about the door alone, and the only thing its
+    /// sender hears; a board that is full is told to the person.
+    pub fn report(&self, door: &Door, r: &Report, now: i64) -> Res<bool> {
+        self.change(|t, evs| {
+            let taken: i64 = t.query_row("INSERT INTO door_hours VALUES(?1,?2,1) ON CONFLICT(door) DO UPDATE SET taken=iif(hour=?2,taken+1,1), hour=?2 RETURNING taken", params![door.name, now / 3600], |r| r.get(0))?;
+            if taken > door.per_hour {
+                leave_out(t, evs, door, Why::Limit)?;
+                return Ok(false);
+            }
+            let print = util::sha(&r.fingerprint);
+            let same = cards(t, "WHERE id IN (SELECT card FROM door_cards WHERE door=?1 AND print=?2) ORDER BY ord DESC", [&door.name, &print])?;
+            let old = same.iter().find(|c| c.column != Column::Done).or(same.first());
+            // Of before it was done: it is late news, and not the error coming back.
+            let late = |c: &Card| r.last.is_some_and(|l| c.done_at.as_deref().and_then(util::seconds_of).is_some_and(|d| l <= d));
+            match old {
+                Some(c) if c.column != Column::Done || late(c) => count(t, evs, c, r, now)?,
+                Some(c) if door.when_done == WhenDone::Reopen => {
+                    if c.archived.is_some() && full(t)? {
+                        leave_out(t, evs, door, Why::Full)?;
+                    } else {
+                        reopen(t, evs, door, c, r, now)?;
+                    }
+                }
+                _ if full(t)? => leave_out(t, evs, door, Why::Full)?,
+                _ => arrive(t, evs, door, &print, r, now)?,
+            }
+            Ok(true)
+        })
+    }
+    /// The person saw what a door left out.
+    pub fn saw_left_out(&self, door: &str) -> Res<()> {
+        self.change(|t, evs| {
+            if t.execute("DELETE FROM door_left WHERE door=?1", [door])? > 0 {
+                event(t, evs, None, "left_out", json!({ "leftOut": left_out(t)? }))?;
+            }
+            Ok(())
+        })
+    }
+}
+/// Once more. As with a comment, the version stays: whoever is editing the card has nothing to redo.
+fn count(t: &Transaction, evs: &mut Events, old: &Card, r: &Report, now: i64) -> Res<()> {
+    let mut c = old.clone();
+    if let Some(d) = &mut c.more.door {
+        d.add(r, now);
+    }
+    put(t, &c)?;
+    if c.archived.is_some() {
+        return Ok(());
+    }
+    event(t, evs, Some(c.source), "reported", json!({ "card": rules_of(t)?.shown(&c) }))
+}
+fn reopen(t: &Transaction, evs: &mut Events, door: &Door, old: &Card, r: &Report, now: i64) -> Res<()> {
+    let who = Actor::Door(door.name.clone());
+    if old.archived.is_some() {
+        t.execute("UPDATE cards SET archived=NULL WHERE id=?1", [&old.id])?;
+        note(t, &old.id, Some(&who), "unarchived", vec![])?;
+    }
+    let mut c = old.clone();
+    if let Some(d) = &mut c.more.door {
+        d.add(r, now);
+    }
+    (c.archived, c.column, c.done_at, c.more.proof) = (None, Column::Next, None, None);
+    c.updated_at = util::now();
+    save(t, evs, Some(&who), old, &mut c)
+}
+/// A card for an agent. What the space asks and the door did not say keeps it as a draft, as with any other card.
+fn arrive(t: &Transaction, evs: &mut Events, door: &Door, print: &str, r: &Report, now: i64) -> Res<()> {
+    let mut c = Card::new(util::new_id(), Source::Agent, r.title.clone(), Column::Next);
+    let (first, last) = r.when(now);
+    c.note = r.detail.clone();
+    c.project = r.project.clone();
+    c.link = r.link.clone();
+    c.more.audience = Some(Audience::Agent);
+    c.more.brief = r.brief.clone();
+    c.more.door = Some(Through { name: door.name.clone(), times: r.times, first: util::iso(first), last: util::iso(last), removed: r.removed });
+    put(t, &c)?;
+    t.execute("INSERT INTO door_cards VALUES(?1,?2,?3)", [&c.id, &door.name, print])?;
+    note(t, &c.id, Some(&Actor::Door(door.name.clone())), "created", vec![])?;
+    event(t, evs, Some(c.source), "created", json!({ "card": rules_of(t)?.shown(&c) }))
+}

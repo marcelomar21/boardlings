@@ -4,8 +4,8 @@ import { t, day, when, list } from "/strings.js";
 import { askName, columnName } from "/board.js";
 
 const button = (key, fn, extra = "") => h("button", { type: "button", class: "button " + extra, text: t(key), on: { click: fn } });
-/** You, an agent by its name, or the board itself. */
-const author = (who) => (who?.kind === "you" ? t("byYou") : who?.kind === "agent" ? who.name : t("byBoard"));
+/** You, an agent or a door by its name, or the board itself. */
+const author = (who) => (who?.kind === "you" ? t("byYou") : who?.kind === "agent" ? who.name : who?.kind === "door" ? t("byDoor", { name: who.name }) : t("byBoard"));
 const signed = (line, ...more) => h("div", { class: "signed" }, h("strong", { text: author(line.who) }), h("time", { datetime: line.at, text: when(line.at) }), ...more);
 
 /**

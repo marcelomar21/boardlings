@@ -61,7 +61,7 @@ fn free_name(c: &Connection, name: &str, id: &str) -> Res<String> {
     Ok(name.into())
 }
 pub struct Access {
-    con: Mutex<Connection>,
+    pub(crate) con: Mutex<Connection>,
 }
 impl Access {
     pub fn open(path: Option<&Path>) -> rusqlite::Result<Self> {
@@ -78,6 +78,7 @@ impl Access {
              CREATE TABLE IF NOT EXISTS t3_projects(project TEXT PRIMARY KEY, space TEXT NOT NULL);
              INSERT OR IGNORE INTO spaces(id) VALUES('main');",
         )?;
+        c.execute_batch(crate::door::TABLE)?;
         // Keys from before this column see no T3 Code either.
         add_column(&c, "keys", "t3", "INTEGER NOT NULL DEFAULT 0")?;
         // Keys from before this column open the main space.
@@ -156,6 +157,7 @@ impl Access {
             return Err(no_space());
         }
         t.execute("DELETE FROM keys WHERE space=?1", [id])?;
+        t.execute("DELETE FROM doors WHERE space=?1", [id])?;
         t.execute("DELETE FROM t3_projects WHERE space=?1", [id])?;
         Ok(t.commit()?)
     }
