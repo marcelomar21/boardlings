@@ -62,6 +62,17 @@ await builder("PATCH", "/api/cards/" + made[0], { nextStep: "Print a draft", due
 await builder("POST", `/api/cards/${made[0]}/work`, { step: "Drawing the letters" });
 await later.ask("POST", `/api/cards/${made[3]}/comments`, { text: "It took two coats." });
 for (const id of made.slice(3)) await later.ask("POST", `/api/cards/${id}/archive`);
+// A shop whose watcher leaves errors here.
+const doors = await board({ demo: false }), watcher = doors.command(["door", "new", "shop-watcher", "--per-hour", "14"]), nightly = doors.command(["door", "new", "nightly-jobs", "--when-done", "new"]);
+await doors.ask("PATCH", "/api/rules", { asks: ["context"] });
+const knock = (password, body) => fetch(doors.url + "/door/errors", { method: "POST", headers: { Authorization: "Bearer " + password, "Content-Type": "application/json" }, body: JSON.stringify({ fingerprint: body.title, ...body }) });
+const seen = { context: "Buyers see an empty page after they pay." };
+await knock(watcher, { title: "Checkout: the payment took too long", detail: "TimeoutError in pay()\nbuyer: " + ["ana", "example.com"].join("@") + "\nretry 3 of 3", project: "corner-shop", times: 41, first: "2026-01-04T08:12:00Z", link: "https://example.com/errors/7", brief: seen });
+await knock(watcher, { title: "Cart: the total is empty", project: "corner-shop", times: 3 });
+await knock(nightly, { title: "The backup stopped halfway", detail: "Disk full", brief: { context: "It runs at two in the morning." } });
+await doors.ask("POST", "/api/cards", { title: "Call the printer shop", column: "you" });
+for (let i = 0; i < 30; i++) await knock(watcher, { title: "Cart: the total is empty" });
+const door = async (p) => { await p.click(".drawer button", "See the doors"); await p.until("the doors", () => document.querySelector(".doors li")); };
 const pick = (name) => async (p) => { await p.click(".space-pick", name); await cards(p); };
 const wrong = [];
 async function shoot(name, b, how, steps = []) {
@@ -122,6 +133,12 @@ try {
     await shoot(`later-resting-${look}`, later, page, [cards, (p) => p.click("#resting"), (p) => p.click(".stored summary")]);
     await shoot(`later-search-${look}`, later, page, [cards, tab("done"), (p) => p.type("#search", "the"), (p) => p.has("#archive-found", "archive")]);
     await shoot(`later-archive-panel-${look}`, later, page, [cards, tab("done"), (p) => p.click("#column-done .stored-open"), (p) => p.click(".stored summary", "Paint the back wall")]);
+    await shoot(`door-board-${look}`, doors, page, [cards, tab("next")]);
+    await shoot(`door-open-card-${look}`, doors, page, [cards, tab("next"), (p) => p.click(".card-open", "Checkout")]);
+    await shoot(`door-draft-card-${look}`, doors, page, [cards, tab("you"), (p) => p.click(".card-open", "Cart")]);
+    await shoot(`door-list-panel-${look}`, doors, page, [cards, (p) => p.click("#settings"), door]);
+    await shoot(`door-made-panel-${look}`, doors, page, [cards, (p) => p.click("#settings"), door, (p) => p.type("#field-doorName", look), (p) => p.click(".drawer button", "Create door"), (p) => p.until("made", () => document.querySelector(".fresh code"))]);
+    await shoot(`door-portuguese-panel-${look}`, doors, { ...page, language: "pt-BR" }, [cards, (p) => p.click("#settings"), (p) => p.click(".drawer button", "Ver as portas")]);
     await shoot(`machines-you-${look}`, group, page, [cards, tab("you")]);
     await shoot(`machines-panel-${look}`, group, page, [panel, (p) => p.until("the machines", () => document.querySelector(".machine-group .place")), (p) => p.run(() => document.getElementById("t3-places").scrollIntoView())]);
     if (dark) return;
@@ -145,7 +162,7 @@ try {
   if (!only) await rest();
 } finally {
   await browser.close();
-  await Promise.all([demo, empty, linked, found, locked, shared, work, later, group].map((b) => b.close()));
+  await Promise.all([demo, empty, linked, found, locked, shared, work, later, group, doors].map((b) => b.close()));
   await Promise.all([t3.close(), several.close()]);
 }
 console.log(wrong.length ? wrong.join("\n") : "The console was clean in every picture.");

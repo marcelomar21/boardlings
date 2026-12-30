@@ -17,7 +17,7 @@ export function localAgent(agent) {
   let step = agent.step;
   if (id.startsWith("demo-")) step = example(step);
   if (id.startsWith("t3-")) step = ""; // only repeats the state, which the page says by itself
-  if (said) step = said.code === "finished" ? t("stepFinished", { title: said.example ? example(said.title) : said.title }) : t("stepSilent");
+  if (said) step = said.code === "finished" && said.door ? t("stepFinishedDoor", { name: said.door }) : said.code === "finished" ? t("stepFinished", { title: said.example ? example(said.title) : said.title }) : t("stepSilent");
   const nobody = id.startsWith("t3-") && /^(agent)?([^\p{L}\p{N}]|$)/iu.test(kind); // T3 Code did not say who it is, or only the nickname of the account
   return { ...agent, name: nobody ? t("agent") : agent.name, modelName: modelName(agent.model), step };
 }
@@ -31,8 +31,9 @@ export const t3Notice = (t3) => (t3.code ? t("t3_" + t3.code) : t3.message);
 
 // Refusals with a sentence of their own, by status and code. For the others the status is enough.
 const REFUSALS = {
-  "404 no_space": "spaceGone", "409 archived": "awayElsewhere", "409 connected": "errT3Connected", "409 example_only": "t3Example", "422 archive_full": "errArchiveFull", "422 bad_link": "badLink", "422 bad_origin": "t3AddressBad", "422 plain_http": "t3AddressPlain", "422 board_full": "errFull",
-  "422 needs_proof": "needProof", "422 no_text": "needComment", "422 no_title": "needTitle", "422 same_ask": "errSameAsk", "422 too_long": "errTooLong", "422 too_many_comments": "errComments", "422 too_many_tags": "errTags", "422 unknown_ask": "errRefused", "429 too_many": "errT3Many", "503 no_answer": "t3NoAnswer", "503 not_found": "errT3Missing", "503 untrusted": "t3_untrusted", "503 t3_refused": "errT3Refused",
+  "404 no_door": "doorGone", "404 no_space": "spaceGone", "409 archived": "awayElsewhere", "409 connected": "errT3Connected", "409 example_only": "t3Example", "409 name_taken": "doorTaken", "422 archive_full": "errArchiveFull", "422 bad_limit": "doorLimitRule", "422 bad_link": "badLink", "422 bad_name": "doorNameRule",
+  "422 bad_origin": "t3AddressBad", "422 board_full": "errFull", "422 needs_proof": "needProof", "422 no_text": "needComment", "422 no_title": "needTitle", "422 plain_http": "t3AddressPlain", "422 same_ask": "errSameAsk", "422 too_long": "errTooLong", "422 too_many_comments": "errComments", "422 too_many_doors": "doorsFull",
+  "422 too_many_tags": "errTags", "422 unknown_ask": "errRefused", "429 too_many": "errT3Many", "503 no_answer": "t3NoAnswer", "503 not_found": "errT3Missing", "503 t3_refused": "errT3Refused", "503 untrusted": "t3_untrusted",
 };
 const STATUS = [0, 401, 403, 404, 409, 413, 429, 503];
 /** What to say when the server refuses. Its own sentence is in English and is for whoever uses the API. */

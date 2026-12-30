@@ -1,5 +1,6 @@
 //! The doors: page, API, live events, T3 Code sign-in and MCP. Every request passes `guard` first.
 use crate::access::{Access, Row, MAIN, SESSION_DAYS};
+use crate::door;
 use crate::mcp;
 use crate::said::Notice;
 use crate::spaces::{no_space, Space, Spaces};
@@ -105,11 +106,13 @@ pub struct App {
     lines: AtomicUsize,
     slots: Semaphore,
     entries: Semaphore,
+    pub(crate) doors: Semaphore,
+    pub(crate) arriving: door::Arriving,
     wrong: Mutex<Vec<Instant>>,
 }
 impl App {
     pub fn new(spaces: Arc<Spaces>, access: Arc<Access>, t3: Arc<T3>, hosts: Hosts, locked: bool) -> Self {
-        Self { spaces, access, t3, hosts, locked, lines: AtomicUsize::new(0), slots: Semaphore::new(REQUESTS), entries: Semaphore::new(ENTRIES), wrong: Default::default() }
+        Self { spaces, access, t3, hosts, locked, lines: AtomicUsize::new(0), slots: Semaphore::new(REQUESTS), entries: Semaphore::new(ENTRIES), doors: Semaphore::new(door::PLACES), arriving: Default::default(), wrong: Default::default() }
     }
     pub fn board(&self, s: &Space, sees: &Sees) -> Res<Value> {
         let mut b = s.store.view(sees.t3)?;
@@ -121,7 +124,7 @@ impl App {
     }
     /// Every space in one answer, each card and agent with the space it is in. Only for the person.
     fn boards(&self, scope: &Scope, sees: &Sees) -> Res<Value> {
-        let (mut seq, mut rules, mut cards, mut agents, mut demos, mut bad) = (serde_json::Map::new(), serde_json::Map::new(), vec![], vec![], vec![], scope.bad.clone());
+        let (mut seq, mut rules, mut left, mut cards, mut agents, mut demos, mut bad) = (serde_json::Map::new(), serde_json::Map::new(), serde_json::Map::new(), vec![], vec![], vec![], scope.bad.clone());
         for s in &scope.spaces {
             // One that broke does not hide the others, and the page says which one is missing.
             let Ok(mut b) = s.store.view(sees.t3) else {
@@ -130,6 +133,7 @@ impl App {
             };
             seq.insert(s.id.clone(), b["seq"].take());
             rules.insert(s.id.clone(), b["rules"].take());
+            left.insert(s.id.clone(), b["leftOut"].take());
             for (from, to) in [("cards", &mut cards), ("agents", &mut agents)] {
                 for mut x in b[from].as_array_mut().map(std::mem::take).unwrap_or_default() {
                     x["space"] = json!(s.id);
@@ -143,7 +147,7 @@ impl App {
         let rows = self.spaces.list()?;
         let mark = mark(&rows);
         let list: Vec<Value> = rows.into_iter().map(|r| json!({ "demo": demos.contains(&r.id), "broken": bad.contains(&r.id), "id": r.id, "name": r.name })).collect();
-        Ok(json!({ "seq": seq, "now": crate::util::now(), "locked": self.locked, "spaces": list, "list": mark, "rules": rules, "cards": cards, "agents": agents, "t3": self.t3.status(None) }))
+        Ok(json!({ "seq": seq, "now": crate::util::now(), "locked": self.locked, "spaces": list, "list": mark, "rules": rules, "leftOut": left, "cards": cards, "agents": agents, "t3": self.t3.status(None) }))
     }
     /// Settles, before any route runs, which spaces a request may touch. The word `all` is for the person, to read.
     /// A key learns nothing here: every space but its own gets the answer of one that does not exist.
@@ -344,6 +348,23 @@ async fn rules(Extension(scope): In) -> Res<Json<Value>> {
 }
 async fn change_rules(Extension(scope): In, Input(b): Input) -> Res<Json<Value>> {
     Ok(Json(scope.one()?.store.change_rules(&b)?.json()))
+}
+async fn doors(State(a): S, Extension(scope): In) -> Res<Json<Value>> {
+    door::list(&a.access, &scope.one()?.id).map(Json)
+}
+async fn new_door(State(a): S, Extension(scope): In, Input(b): Input) -> Res<Response> {
+    Ok((StatusCode::CREATED, Json(door::create(&a.access, &scope.one()?.id, &b)?)).into_response())
+}
+async fn change_door(State(a): S, Extension(scope): In, Path(name): Path<String>, Input(b): Input) -> Res<Json<Value>> {
+    door::change(&a.access, &scope.one()?.id, &name, &b).map(Json)
+}
+async fn revoke_door(State(a): S, Extension(scope): In, Path(name): Path<String>) -> Res<Json<Value>> {
+    door::revoke(&a.access, &scope.one()?.id, &name)?;
+    Ok(Json(json!({ "ok": true })))
+}
+async fn saw_left_out(Extension(scope): In, Path(name): Path<String>) -> Res<Json<Value>> {
+    scope.one()?.store.saw_left_out(&name)?;
+    Ok(Json(json!({ "ok": true })))
 }
 async fn demo(Extension(scope): In, Input(b): Input) -> Res<Json<Value>> {
     let Some(on) = b["on"].as_bool() else { return Err(Fail(422, "bad_field", "Send { \"on\": true } or { \"on\": false }.".into())) };
@@ -618,6 +639,10 @@ fn trusted(a: &App, m: &Method, path: &str, h: &HeaderMap) -> Res<()> {
         if path == "/mcp" {
             return Err(no_key());
         }
+        // A door looks for its password by itself.
+        if path == door::PATH {
+            return Ok(());
+        }
         // A form cannot send our header, so the one on the entry page has to prove its origin instead.
         let entry_form = path == "/enter" && is_form(h) && h.contains_key(header::ORIGIN);
         if head(h, "x-boardlings") != Some("1") && !entry_form {
@@ -639,6 +664,10 @@ async fn guard(State(a): S, mut req: Request<Body>, next: Next) -> Response {
     if let Err(e) = trusted(&a, &m, &path, h) {
         return e.into_response();
     }
+    // A door has its own password, and no other one opens it. Nothing after this line knows what a door is.
+    if path == door::PATH {
+        return if m == Method::POST { door::knock(&a, req).await } else { no_method().await.into_response() };
+    }
     let writes = ![Method::GET, Method::HEAD].contains(&m);
     // The return of a sign-in comes from T3 Code without our cookie. Its one-time state is what lets it in.
     let returning = !writes && path == "/t3/callback" && Query::<HashMap<String, String>>::try_from_uri(req.uri()).is_ok_and(|q| q.get("state").is_some_and(|s| a.t3.expects(s)));
@@ -653,7 +682,7 @@ async fn guard(State(a): S, mut req: Request<Body>, next: Next) -> Response {
         // Before anything else a route could say: what a key hears about a space of others is always the same.
         let scope = |sees: &Sees| if board { a.scope(sees, asked.map_err(|_| no_space())?.as_deref()).map(Some) } else { Ok(None) };
         match a.caller(h).and_then(|(who, sees)| scope(&sees).map(|s| (who, sees, s))) {
-            Ok((Actor::Agent(_), ..)) if path.starts_with("/api/t3") || ["/api/demo", "/api/leave"].contains(&path.as_str()) || (writes && persons(&path)) => {
+            Ok((Actor::Agent(_), ..)) if path.starts_with("/api/t3") || path.starts_with("/api/doors") || ["/api/demo", "/api/leave"].contains(&path.as_str()) || (writes && persons(&path)) => {
                 return Fail(403, "person_only", "Only the person can do this, on the board.".into()).into_response()
             }
             Ok((who, sees, scope)) => {
@@ -689,7 +718,7 @@ async fn guard(State(a): S, mut req: Request<Body>, next: Next) -> Response {
 }
 /// Protective headers, outside everything else so that refusals carry them too.
 async fn shield(req: Request<Body>, next: Next) -> Response {
-    let private = req.uri().path().starts_with("/api/") || req.uri().path() == "/mcp";
+    let private = req.uri().path().starts_with("/api/") || ["/mcp", door::PATH].contains(&req.uri().path());
     let mut r = next.run(req).await;
     let h = r.headers_mut();
     for (k, v) in [
@@ -728,6 +757,9 @@ pub fn routes(a: Arc<App>) -> Router {
         .route("/api/queue", get(queue))
         .route("/api/queue/take", post(take))
         .route("/api/rules", get(rules).patch(change_rules))
+        .route("/api/doors", get(doors).post(new_door))
+        .route("/api/doors/{name}", patch(change_door).delete(revoke_door))
+        .route("/api/doors/{name}/left-out", delete(saw_left_out))
         .route("/api/demo", post(demo))
         .route("/api/leave", post(leave))
         .route("/api/t3/projects", get(t3_projects).post(t3_send_project))
@@ -778,7 +810,7 @@ pub fn background(a: &Arc<App>) {
         loop {
             tokio::time::sleep(Duration::from_secs(30)).await;
             let done = a.access.keys().and_then(|k| {
-                let mut done = Ok(());
+                let mut done = door::tell_lost(&a);
                 // One that does not open is already in the log. One that fails leaves the others to be swept.
                 for s in a.spaces.all()?.0 {
                     let here: Vec<String> = k.iter().filter(|k| k.space == s.id).map(|k| k.name.clone()).collect();

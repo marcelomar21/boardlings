@@ -4,13 +4,14 @@ import { t, when } from "/strings.js";
 import { refusal, t3Notice } from "/said.js";
 import { cardForm, field } from "/form.js";
 import { rulesForm } from "/settings.js";
+import { doorsView } from "/doors.js";
 import { comments, history } from "/talk.js";
 import { archive, proofOf, storable } from "/archive.js";
 import { resting } from "/resting.js";
 import { drawMachines, machineOf, lostText } from "/machines.js";
 import { S, many, current, spaceName, columnName, agentStateName, reasonName, pullLabel, linkName, stepOf, toast, cardEl, whyLines, missingNames } from "/board.js";
 
-let act = {}, view = null; // view: { kind: "card" | "new" | "finish" | "archive" | "resting" | "t3" | "rules", id, ... }
+let act = {}, view = null; // view: { kind: "card" | "new" | "finish" | "archive" | "resting" | "t3" | "rules" | "doors", id, ... }
 const drawer = () => byId("drawer");
 const button = (key, fn, extra = "") => h("button", { type: "button", class: "button " + extra, text: t(key), on: { click: fn } });
 
@@ -42,6 +43,7 @@ function facts(card) {
   if (card.readOnly) { add("fieldColumn", columnName(card.column)); add("fieldProject", card.project); add("machine", machineOf(card)); }
   if (card.agent) { add("agent", card.agent.name); add("model", card.agent.modelName); add("state", lostText(card) || reasonName(card.reason) || agentStateName(card.agent.state)); add("step", stepOf(card)); }
   else add("state", lostText(card));
+  if (card.door) { add("door", card.door.name); add("doorCount", String(card.door.times)); add("doorFirst", when(card.door.first)); add("doorLast", when(card.door.last)); add("doorRemoved", card.door.removed && String(card.door.removed)); }
   for (const pull of card.pulls || []) add("pull", externalLink(pull.url, {}, pullLabel(pull)));
   add("created", when(card.createdAt)); add("updated", when(card.updatedAt)); add(card.column === "resting" ? "stopped" : "finished", card.doneAt && when(card.doneAt));
   return h("dl", { class: "facts" }, ...rows);
@@ -93,7 +95,7 @@ export function openCard(id) {
   const why = h("div", { class: "why" }, ...whyLines(card)), proof = proofOf(card, { class: "button" });
   const jump = card.comments && h("button", { type: "button", class: "plain jump", on: { click: () => talk.jump() } }, icon("comment"), h("span", { text: t("commentCount", { n: card.comments }) }));
   openWith(Object.assign(mine, { dirty: () => f.dirty() || talk.dirty(), ask: f.ask, form: f, talk, past }), t("editCard"),
-    ...[why, jump, f.form, (link || proof) && h("div", { class: "actions" }, ...[proof, link].filter(Boolean)), talk.el, past && past.el, fold("about", facts(card))].filter(Boolean));
+    ...[why, card.door && h("p", { class: "standing outside" }, icon("door"), h("span", { text: t("doorText", { name: card.door.name }) })), jump, f.form, (link || proof) && h("div", { class: "actions" }, ...[proof, link].filter(Boolean)), talk.el, past && past.el, fold("about", facts(card))].filter(Boolean));
   if (!matchMedia("(pointer: coarse)").matches) f.title.focus(); // on a phone the keyboard would cover the card
 }
 const said = (card, what = "comments") => ({ read: () => act[what](card), explain });
@@ -131,8 +133,13 @@ export function openArchive(words = "", space = current() || memory.get("last-sp
 /** What the space asks of its cards. Only the person changes it. */
 export function openSettings() {
   if (!S.spaces.length) return; // the board did not open yet
-  const f = rulesForm(current() || memory.get("last-space"), async (space, changes) => { await act.changeRules(space, changes); f.settle(); shut(); toast(t("saved")); }, { explain, shut });
+  const f = rulesForm(current() || memory.get("last-space"), async (space, changes) => { await act.changeRules(space, changes); f.settle(); shut(); toast(t("saved")); }, { explain, shut, doors: openDoors });
   openWith({ kind: "rules", dirty: f.dirty, ask: f.ask }, t("spaceSettings"), f.form);
+}
+function openDoors(space) {
+  const v = doorsView(act.doors(space), { explain, shut });
+  openWith({ kind: "doors", dirty: v.dirty, ask: v.ask }, many() ? t("doorsOf", { name: spaceName(space) }) : t("doors"), v.el);
+  drawer().querySelector(".drawer-top button").focus();
 }
 /** Something changed on the board. Text being typed is never replaced. */
 export function refresh() {

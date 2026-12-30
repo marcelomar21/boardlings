@@ -57,6 +57,10 @@ impl Spaces {
         }
         Ok(s)
     }
+    /// Nothing is in a file, as in `boardlings demo`.
+    pub fn in_memory(&self) -> bool {
+        self.dir.is_none()
+    }
     pub fn list(&self) -> Res<Vec<Row>> {
         self.access.spaces()
     }
