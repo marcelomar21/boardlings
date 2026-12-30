@@ -163,7 +163,10 @@ test("a card says \"you\" to whoever made it, and a name to the others", async (
     await enterAs(again, BO); await again.close();
     await ana.go(b.url);
     await ana.click(".space-pick", "Studio");
+    await ana.until("only this space", () => [...document.querySelectorAll(".card h3")].some((x) => x.textContent === "Order the frames") && ![...document.querySelectorAll(".card h3")].some((x) => x.textContent === "Pick the paper"));
+    await ana.rest(); // a click on a card that is still on its way opens another one, or none
     await ana.click(".card-open", "Order the frames");
+    await ana.until("the card", () => document.querySelector("#field-title")?.value === "Order the frames");
     await ana.click(".fold > summary", "About this card");
     await ana.has("#drawer .facts", "Updated by");
     assert.deepEqual([(await facts(ana))["Created by"], (await facts(ana))["Updated by"]], ["You", `${name} (bo) · Guest`]);
