@@ -103,6 +103,12 @@ test("somebody finishes the card while the person writes the proof: it says so a
   assert.equal(await link(), "https://example.com/run/1");
   await b.ask("PATCH", "/api/cards/" + id, { proof: "Looks right (see https://example.com/wall)." });
   await p.has(".card .step", "Looks right (see https://example.com/wall).");
+  for (const [n, around] of ["(https://example.com/N)", "Seen (https://example.com/N).", "All green ([https://example.com/N], by hand)", "Seen(https://example.com/N)"].entries()) {
+    const words = around.replace("N", "in/" + n);
+    await b.ask("PATCH", "/api/cards/" + id, { proof: words });
+    await p.has(".card .step", words);
+    assert.equal(await link(), "https://example.com/in/" + n, words);
+  }
   await b.ask("PATCH", "/api/cards/" + id, { proof: "It is right: https://example.com/wall." });
   await p.has(".card .step", "It is right");
   assert.equal(await link(), "https://example.com/wall");

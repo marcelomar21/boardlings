@@ -385,7 +385,10 @@ async fn the_fields_of_a_card_survive_the_previous_version() {
     let r = start(&t.0, &[]);
     assert_eq!([cards(&r, "main").await, cards(&r, "studio").await], before);
     ask(&r, "PATCH", "/api/rules", json!({ "owner": "Ana", "personTag": "needs-ana", "asks": ["deliver", { "name": "Budget" }] })).await;
-    let all = json!({ "due": "2027-03-04", "nextStep": "Ask the printer", "assignee": "Rui", "tags": ["paper"], "brief": { "deliver": "A sign", "budget": "200" } });
+    ask(&r, "POST", "/api/areas", json!({ "name": "Shop window", "state": "Half painted" })).await;
+    ask(&r, "POST", "/api/areas?space=studio", json!({ "name": "Paper" })).await;
+    ask(&r, "POST", "/api/agents", json!({ "name": "Bia", "role": "Signs", "key": "builder" })).await;
+    let all = json!({ "area": "shop-window", "due": "2027-03-04", "nextStep": "Ask the printer", "assignee": "Rui", "tags": ["paper"], "brief": { "deliver": "A sign", "budget": "200" } });
     let full = |title: &str, more: serde_json::Value| {
         let mut c = all.clone();
         c.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap());
@@ -439,6 +442,10 @@ async fn the_fields_of_a_card_survive_the_previous_version() {
         assert_eq!((&c[field], &by(&now, "Waits")[field]), (value, value), "{field}");
     }
     assert_eq!((c["column"].as_str(), c["for"].as_str()), (Some("you"), Some("agent")));
+    let areas = async |space: &str| raw(r.1, "GET", &format!("/api/areas?space={space}"), &[], None).await.json()["areas"].clone();
+    assert_eq!((areas("main").await[0]["state"].as_str(), areas("main").await[0]["id"].as_str(), areas("studio").await[0]["id"].as_str()), (Some("Half painted"), Some("shop-window"), Some("paper")));
+    let agents = raw(r.1, "GET", "/api/board", &[], None).await.json()["agents"].clone();
+    assert!(agents.as_array().unwrap().iter().any(|a| a["id"] == "crew-bia" && a["role"] == "Signs"), "{agents}");
     let c = by(&now, "Waits");
     assert!(c["column"] == "next" && c.get("waitingFor").is_none(), "it does not wait any more: {c}");
     for title in ["Only Ana", "Draft"] {
@@ -633,4 +640,37 @@ fn uninstall_takes_its_lines_out_of_the_shell_files() {
         assert_eq!(std::fs::metadata(home.join("real")).unwrap().permissions().mode() & 0o777, 0o640);
         assert!(!home.join(".config/fish/config.fish").exists(), "the installer had created it");
     }
+}
+
+#[test]
+fn areas_from_the_command_line() {
+    let t = Temp::new();
+    let area = |args: &[&str]| run(&t.0, &[&["area"], args].concat());
+    assert_eq!(area(&["list"]), (true, "This space has no areas.\n".into()));
+    assert!(run(&t.0, &["space", "new", "Studio"]).0);
+    assert_eq!(area(&["new", "Shop window", "--color", "teal", "--state", "Half painted"]), (true, "shop-window  Shop window  teal  Half painted\n".into()));
+    assert!(area(&["new", "Menu"]).0 && area(&["new", "Shop window", "--space", "studio"]).0);
+    // The same id in another space is another area.
+    assert_eq!(area(&["rename", "shop-window", "Front", "--space", "studio"]), (true, "shop-window  Front  blue\n".into()));
+    assert_eq!(area(&["order", "menu", "shop-window"]).1, "menu  Menu  blue\nshop-window  Shop window  teal  Half painted\n");
+    assert_eq!(area(&["set", "shop-window", "--color=plum", "--state", "none"]).1, "shop-window  Shop window  plum\n");
+    assert_eq!(area(&["archive", "menu"]).1, "menu  Menu  blue  (put away)\n");
+    assert_eq!(area(&["restore", "menu"]).1, "menu  Menu  blue\n");
+    assert_eq!(area(&["list", "--space", "studio"]).1, "shop-window  Front  blue\n");
+    for (args, says) in [
+        (&["new", "menu"][..], "already an area"),
+        (&["new", "Red", "--color", "red"], "blue, teal"),
+        (&["set", "menu"], "what to change"),
+        (&["set", "nope", "--state", "x"], "does not exist"),
+        (&["order", "nope"], "does not exist"),
+        (&["order", "menu", "menu"], "does not exist"),
+        (&["delete", "menu"], "Unknown command"),
+        (&["list", "--space", "nope"], "no space"),
+        (&["list", "--color", "teal"], "does not go with"),
+        (&["list", "--with-t3"], "does not go with"),
+    ] {
+        let (ok, said) = area(args);
+        assert!(!ok && said.contains(says), "{args:?}: {said}");
+    }
+    assert!(!run(&t.0, &["status", "--state", "x"]).0);
 }

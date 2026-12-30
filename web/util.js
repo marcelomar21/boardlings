@@ -72,10 +72,10 @@ export function isLoopback(value) {
 }
 /** The whole text is one address. */
 export const isLink = (value) => typeof value === "string" && !/\s/.test(value.trim()) && !!safeUrl(value.trim());
-/** The first address in a text, or null. In a sentence, the punctuation after it is not part of it. */
+/** The first address in a text, or null. In a sentence, the punctuation around it is not part of it. */
 export function linkIn(value) {
   if (isLink(value)) return safeUrl(value.trim());
-  for (const word of String(value ?? "").split(/\s+/)) { const url = /^https?:\/\//i.test(word) && safeUrl(word.replace(/[.,;:!?)\]]+$/, "")); if (url) return url; }
+  for (const [, word] of String(value ?? "").matchAll(/(?:^|[\s([])(https?:\/\/\S+)/gi)) { const url = safeUrl(word.replace(/[.,;:!?)\]]+$/, "")); if (url) return url; }
   return null;
 }
 /** A link that opens in a new tab, or null when the address is not acceptable. */

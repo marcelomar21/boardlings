@@ -635,6 +635,8 @@ fn settle_column(c: &mut Card, who: &Actor, old: Option<&Card>, body: &Value, ru
         v => Some(serde_json::from_value(v.clone()).map_err(|_| Fail(422, "bad_column", "The column is you, next, working, waiting or done.".into()))?),
     };
     let named = !body["waitingFor"].is_null() && c.more.waiting_for.is_some();
+    // It was said about a tag and a person in charge. A card that did not have both before has nothing to keep.
+    c.more.said = old.is_some_and(|o| o.more.said && rules.only_you(o));
     match sent {
         Some(column) if named && column != Column::Waiting => return fail(422, "bad_wait", "waitingFor goes with the column waiting."),
         None if named => c.column = Column::Waiting,
@@ -657,7 +659,7 @@ fn settle_column(c: &mut Card, who: &Actor, old: Option<&Card>, body: &Value, ru
     if c.column != Column::Waiting {
         c.more.waiting_for = None;
     }
-    // It was said about this tag and this person in charge. When they change, the rule holds again.
+    // When the tag or the person in charge changes, the rule holds again.
     c.more.said &= rules.only_you(c) && !matches!(c.column, Column::You | Column::Done);
     if let Actor::Agent(_) = who {
         match old {
@@ -801,13 +803,18 @@ impl Store {
     /// Changes the rules. Cards may show somewhere else, so every open page reads the board again.
     pub fn change_rules(&self, body: &Value) -> Res<Rules> {
         self.change(|t, evs| {
-            let mut r = rules_of(t)?;
+            let old = rules_of(t)?;
+            let mut r = old.clone();
             r.change(body)?;
             let v = serde_json::to_string(&r)?;
             if setting(t, rules::SETTING)?.as_ref() == Some(&v) {
                 return Ok(r);
             }
             t.execute("INSERT INTO settings VALUES(?1,?2) ON CONFLICT(k) DO UPDATE SET v=?2", [rules::SETTING, &v])?;
+            // What the person passed on was about the tag and the name of before.
+            if !r.same_person(&old) {
+                t.execute("UPDATE cards SET more=json_remove(more,'$.said') WHERE more->>'$.said'", [])?;
+            }
             self.keep_told(t)?;
             event(t, evs, None, "reset", Value::Null)?;
             Ok(r)
