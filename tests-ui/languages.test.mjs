@@ -214,9 +214,9 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
     await check(p, "before archiving everything");
     await p.click("#drawer .actions .button", say.archiveAll);
     await p.click(".stored summary");
+    await p.has(".stored .talk", "Ask for a sample"); // the comments arrive above the history, and move what is about to be clicked
     await p.click(".stored .fold > summary", say.history);
     await p.has("ol.said", say.whatArchived);
-    await p.has(".stored .talk", "Ask for a sample");
     await check(p, "the archive");
     await p.click(".stored .button", say.bringBack);
     await p.has(".toast", say.broughtBack);
