@@ -16,8 +16,8 @@ Each space has a `store.rs` of its own. `spaces.rs` keeps them, and the guard in
 | `store.rs` | Cards, agents and events. Every change passes here, inside a transaction, and is announced only once stored |
 | `t3.rs` | Finding T3 Code, the sign-in, the reading loop, turning conversations into cards. See [t3-code.md](t3-code.md) |
 | `http.rs` | Routes, the guard every request passes, protective headers, the live line, the embedded page |
-| `rules.rs` | What a space asks of a card for an agent, and which cards only the person settles. Works out the column that is shown |
-| `mcp.rs` | The eight tools for agents |
+| `rules.rs` | What a space asks of a card for an agent, whether finishing takes proof, and which cards only the person settles. Works out the column that is shown |
+| `mcp.rs` | The eleven tools for agents |
 | `spaces.rs` | The open spaces, making and deleting one, catching up with what the command line did |
 | `access.rs` | Agent keys, the access key and sessions, stored as SHA-256 digests; the list of spaces and which T3 Code project goes where |
 | `said.rs` | The notices about the T3 Code connection, each with the code the page translates |
@@ -43,6 +43,16 @@ The queue is a question to the same table, not a second list. Taking a card is `
 These fields are in a column of their own, `more`, that version 0.2.0 does not touch. It opens the board and leaves out what it does not know: there, a draft and a card for the person look like any other card in `next`. Back in the new version, the fields are where they were.
 
 On the page, what is being written in **New card** stays in the browser until it is added or started over. It is forgotten on **Sign out**.
+
+## What stays with a card
+
+Comments and the history are two tables beside the cards. `save`, where every change of a card passes, compares the card before and after and writes the line of the history in the same transaction, so nothing changes without one. The history is there to understand what happened. It cuts long texts and cannot undo anything.
+
+A card in the archive is the same row with a date in `archived`, and everything that reads the board leaves it out. The number of comments and the date are kept out of the version of the card, so neither gets in the way of somebody who is editing it.
+
+Deleting a card deletes its comments and history, and a card that is not done any more leaves the archive. Both are triggers in the file and not code, because version 0.2.0 knows neither and may be the one that changes the card. In that version the comments, the history and the proof do not show, and the cards of the archive are back in **Done**. Nothing is lost: back in the new version, a card that it left alone is in the archive again. Version 0.2.0 has no notion of proof either, so there it is not asked for.
+
+Everything that was written, by a person or an agent, reaches the page as text and is put there with `textContent`.
 
 ## Spaces
 

@@ -19,8 +19,8 @@ export const t3Notice = (t3) => (t3.code ? t("t3_" + t3.code) : t3.message);
 
 // Refusals with a sentence of their own, by status and code. For the others the status is enough.
 const REFUSALS = {
-  "404 no_space": "spaceGone", "409 connected": "errT3Connected", "409 example_only": "t3Example", "422 bad_link": "badLink", "422 bad_origin": "t3AddressBad", "422 board_full": "errFull",
-  "422 no_title": "needTitle", "422 same_ask": "errSameAsk", "422 too_long": "errTooLong", "422 too_many_tags": "errTags", "422 unknown_ask": "errRefused", "429 too_many": "errT3Many", "503 not_found": "errT3Missing", "503 t3_refused": "errT3Refused",
+  "404 no_space": "spaceGone", "409 archived": "awayElsewhere", "409 connected": "errT3Connected", "409 example_only": "t3Example", "422 archive_full": "errArchiveFull", "422 bad_link": "badLink", "422 bad_origin": "t3AddressBad", "422 board_full": "errFull",
+  "422 needs_proof": "needProof", "422 no_text": "needComment", "422 no_title": "needTitle", "422 same_ask": "errSameAsk", "422 too_long": "errTooLong", "422 too_many_comments": "errComments", "422 too_many_tags": "errTags", "422 unknown_ask": "errRefused", "429 too_many": "errT3Many", "503 not_found": "errT3Missing", "503 t3_refused": "errT3Refused",
 };
 const STATUS = [0, 401, 403, 404, 409, 413, 429, 503];
 /** What to say when the server refuses. Its own sentence is in English and is for whoever uses the API. */

@@ -2,45 +2,12 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { launch } from "./browser.mjs";
-import { board } from "./board.mjs";
+import { PHONE, scenes, open, closed, column, lands, marks, go, fits, mcp } from "./scene.mjs";
 
 let browser;
 before(async () => { browser = await launch(); });
 after(() => browser.close());
-
-const PHONE = { width: 390, height: 844, touch: true };
-async function scene(t, { page: how, ...setup } = {}) {
-  const b = await board({ demo: false, ...setup }), p = await browser.page(how);
-  t.after(async () => { await p.close(); await b.close(); assert.deepEqual(p.problems, [], "the console is clean"); });
-  await open(b, p);
-  return { b, p };
-}
-async function open(b, p) {
-  await p.go(b.url);
-  await p.until("live", () => document.querySelector(".column") && document.getElementById("live").dataset.line === "live");
-}
-const closed = (p) => p.until("the panel closes", () => !document.getElementById("drawer").open);
-const column = (p, title) => p.run((x) => [...document.querySelectorAll(".card")].find((c) => c.querySelector("h3").textContent === x)?.closest(".column").dataset.column ?? null, title);
-const lands = (p, title, where) => p.until(`"${title}" in ${where}`, (x, col) => [...document.querySelectorAll(".card")].find((c) => c.querySelector("h3").textContent === x)?.closest(".column").dataset.column === col, title, where);
-const marks = (p) => p.run(() => [...document.querySelectorAll(".mark")].filter((m) => m.getClientRects().length).map((m) => m.dataset.ask + ": " + m.innerText.trim()));
-const go = (p) => p.text(".drawer .button.strong");
-/** Nothing sticks out, and everything a finger reaches is big enough. */
-const fits = (p) => p.run(() => {
-  const d = document.getElementById("drawer"), out = [];
-  if (d.scrollWidth > d.clientWidth || document.documentElement.scrollWidth > innerWidth) out.push("spills sideways");
-  for (const e of d.querySelectorAll("button, a, input, select, textarea, summary, .choice, .check")) { const r = e.getBoundingClientRect(); if (r.width && r.height < 36 && !e.matches('[type="radio"], [type="checkbox"]')) out.push(`${e.tagName} ${e.id} ${e.className}: ${r.height}`); }
-  return out;
-});
-/** An agent, as it talks to the board over MCP. */
-function mcp(b, name) {
-  const key = b.command(["key", "new", name]);
-  return async (tool, args = {}) => {
-    const r = await fetch(b.url + "/mcp", { method: "POST", headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: args } }) });
-    const { result } = await r.json();
-    assert.ok(result && !result.isError, JSON.stringify(result));
-    return result.structuredContent;
-  };
-}
+const scene = scenes(() => browser);
 
 for (const [size, page] of [["a computer", {}], ["a phone", PHONE]]) test(`from end to end on ${size}: the person asks, an agent takes it and finishes`, async (t) => {
   const { b, p } = await scene(t, { page });
@@ -203,7 +170,7 @@ test("the settings of the space: what to ask, and what only the person settles",
   const { b, p } = await scene(t);
   await b.ask("POST", "/api/cards", { title: "Ready", for: "agent", brief: { deliver: "x" } });
   await p.click("#settings");
-  const checked = () => p.run(() => [...document.querySelectorAll(".check input")].map((x) => x.value + (x.checked ? " *" : "")));
+  const checked = () => p.run(() => [...document.querySelectorAll(".group:first-of-type .check input")].map((x) => x.value + (x.checked ? " *" : "")));
   assert.deepEqual(await checked(), ["context", "deliver *", "check"]);
   await p.click(".check", "Context");
   await p.click(".drawer button", "Add a question");

@@ -75,6 +75,20 @@ const en = {
   fieldOwner: "Your name, as on the cards", fieldPersonTag: "Tag that asks for a person", settingsHalf: "Fill in both, or leave both empty.",
   errRefused: "The questions of this space changed. Your text is still here: try again.", errSameAsk: "Two questions have the same name.", errTags: "A card has up to 10 tags, each of up to 30 characters.",
 
+  comments: "Comments", commentsNone: "No comments yet.", commentCount: { one: "{n} comment", other: "{n} comments" }, fieldComment: "Write a comment", commentAdd: "Comment", needComment: "Write the comment.",
+  commentRemove: "Delete the comment by {name}", commentRemoveAsk: "Delete this comment? It cannot be undone.", byYou: "You", byBoard: "The board", errComments: "A card has up to 500 comments.",
+  sayComment: "{name} commented on {title}",
+  history: "History", historyNone: "Nothing changed since the board started to keep a history.", whatCreated: "Created the card.", whatArchived: "Put it in the archive.", whatUnarchived: "Brought it back from the archive.",
+  changeFrom: "{field}: from {from} to {to}", changeTo: "{field}: {to}", changeGone: "{field}: removed. It was {from}",
+  fieldProof: "Proof", fieldProofHint: "A link, or a sentence that says how it was checked.", needProof: "This space asks for proof: a link, or a sentence that says how it was checked.",
+  finishCard: "Finish the card", openProof: "Open the proof", proofIs: "Proof: {proof}",
+  settingsDone: "When a card is done", settingsProof: "Ask for proof", settingsProofHint: "A link, or a sentence that says how it was checked. You and the agents have to give it. Cards that are already done stay as they are.",
+  archive: "Archive", archiveIt: "Put in the archive", archivedNow: "It is in the archive.", archivedOn: "archived {when}", bringBack: "Bring back", broughtBack: "It is back in Done.",
+  archiveSearch: "Search the archive", archiveEmpty: "The archive is empty. A card that is done can be put here, out of the way.", archiveFound: { one: "{n} card in here", other: "{n} cards in here" },
+  archiveAll: "Archive everything done", archiveAllAsk: { one: "Put the {n} card that is done in the archive?", other: "Put the {n} cards that are done in the archive?" }, archivedMany: { one: "{n} card went to the archive.", other: "{n} cards went to the archive." }, notNow: "Not now",
+  saveFirst: "Save what you changed first.", awayElsewhere: "This card went to the archive. Bring it back to change it.", errArchiveFull: "The archive is full. Delete some of its cards first.",
+  sayArchived: "Archived: {title}", sayBrought: "Back from the archive: {title}",
+
   agent: "Agent", model: "Model", state: "State", created: "Created", updated: "Updated", finished: "Finished",
   saved: "Saved.", added: "Added.", removed: "Deleted.", completed: "Done: {title}", undo: "Undo",
 
@@ -118,7 +132,7 @@ const en = {
 
   errT3Connected: "T3 Code is already connected.", errT3Many: "Too many sign-ins are waiting. Finish one or wait ten minutes.",
   errT3Missing: "T3 Code was not found on this computer. Open it and look again.", errT3Refused: "T3 Code did not accept the connection request. Try again.",
-  errFull: "The board is full. Delete some cards first.", errTooLong: "Too long. A title has up to 200 characters, a note 4,000, a project 80 and a link 2,000.",
+  errFull: "The board is full. Archive or delete some cards first.", errTooLong: "Too long. A title has up to 200 characters, a note 4,000, a project 80 and a link 2,000.",
 
   // Notices about the T3 Code connection: "t3_" and the code in src/said.rs.
   t3_stranger: "Another user of this computer answers at the address of T3 Code. Boardlings sent nothing there.",
@@ -231,6 +245,20 @@ const pt = {
   fieldOwner: "Seu nome, como nos cartões", fieldPersonTag: "Etiqueta que pede uma pessoa", settingsHalf: "Preencha os dois, ou deixe os dois vazios.",
   errRefused: "As perguntas deste espaço mudaram. Seu texto continua aqui: tente de novo.", errSameAsk: "Duas perguntas têm o mesmo nome.", errTags: "Um cartão tem até 10 etiquetas, cada uma com até 30 letras.",
 
+  comments: "Comentários", commentsNone: "Nenhum comentário ainda.", commentCount: { one: "{n} comentário", other: "{n} comentários" }, fieldComment: "Escrever um comentário", commentAdd: "Comentar", needComment: "Escreva o comentário.",
+  commentRemove: "Apagar o comentário de {name}", commentRemoveAsk: "Apagar este comentário? Não dá para desfazer.", byYou: "Você", byBoard: "O painel", errComments: "Um cartão tem até 500 comentários.",
+  sayComment: "{name} comentou em {title}",
+  history: "Histórico", historyNone: "Nada mudou desde que o painel passou a guardar o histórico.", whatCreated: "Criou o cartão.", whatArchived: "Guardou no arquivo.", whatUnarchived: "Trouxe de volta do arquivo.",
+  changeFrom: "{field}: de {from} para {to}", changeTo: "{field}: {to}", changeGone: "{field}: retirado. Era {from}",
+  fieldProof: "Prova", fieldProofHint: "Um link, ou uma frase que diga como foi conferido.", needProof: "Este espaço pede uma prova: um link, ou uma frase que diga como foi conferido.",
+  finishCard: "Concluir o cartão", openProof: "Abrir a prova", proofIs: "Prova: {proof}",
+  settingsDone: "Quando um cartão fica pronto", settingsProof: "Pedir uma prova", settingsProofHint: "Um link, ou uma frase que diga como foi conferido. Você e os agentes precisam dar. Os cartões que já estão feitos ficam como estão.",
+  archive: "Arquivo", archiveIt: "Guardar no arquivo", archivedNow: "Está no arquivo.", archivedOn: "guardado em {when}", bringBack: "Trazer de volta", broughtBack: "Voltou para Feito.",
+  archiveSearch: "Buscar no arquivo", archiveEmpty: "O arquivo está vazio. Um cartão feito pode ser guardado aqui, fora do caminho.", archiveFound: { one: "{n} cartão aqui", other: "{n} cartões aqui" },
+  archiveAll: "Guardar tudo que está feito", archiveAllAsk: { one: "Guardar no arquivo o {n} cartão que está feito?", other: "Guardar no arquivo os {n} cartões que estão feitos?" }, archivedMany: { one: "{n} cartão foi para o arquivo.", other: "{n} cartões foram para o arquivo." }, notNow: "Agora não",
+  saveFirst: "Salve antes o que você mudou.", awayElsewhere: "Este cartão foi para o arquivo. Traga-o de volta para mudar.", errArchiveFull: "O arquivo está cheio. Apague alguns cartões dele primeiro.",
+  sayArchived: "Guardado no arquivo: {title}", sayBrought: "De volta do arquivo: {title}",
+
   agent: "Agente", model: "Modelo", state: "Estado", created: "Criado", updated: "Atualizado", finished: "Concluído",
   saved: "Salvo.", added: "Criado.", removed: "Apagado.", completed: "Feito: {title}", undo: "Desfazer",
 
@@ -274,7 +302,7 @@ const pt = {
 
   errT3Connected: "O T3 Code já está conectado.", errT3Many: "Há aprovações demais esperando. Termine uma ou espere dez minutos.",
   errT3Missing: "O T3 Code não foi encontrado neste computador. Abra-o e procure de novo.", errT3Refused: "O T3 Code não aceitou o pedido de conexão. Tente de novo.",
-  errFull: "O painel está cheio. Apague alguns cartões primeiro.", errTooLong: "Longo demais. O título vai até 200 caracteres, a nota até 4.000, o projeto até 80 e o link até 2.000.",
+  errFull: "O painel está cheio. Guarde no arquivo ou apague alguns cartões primeiro.", errTooLong: "Longo demais. O título vai até 200 caracteres, a nota até 4.000, o projeto até 80 e o link até 2.000.",
 
   t3_stranger: "Outro usuário deste computador responde no endereço do T3 Code. O Boardlings não enviou nada para lá.",
   t3_unproven: "O Boardlings não conseguiu confirmar a tempo que o T3 Code roda com o seu usuário, por isso não enviou nada para lá. O T3 Code pode estar ocupado, ou outro usuário deste computador pode estar usando o endereço dele.",

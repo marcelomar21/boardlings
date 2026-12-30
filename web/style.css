@@ -168,6 +168,27 @@ legend { padding: 0; font-size: 13.5px; font-weight: 600; }
 .own .hint { grid-column: 1 / -1; }
 .own .own-like { grid-column: 1; grid-row: 3; }
 .actions.keep { position: sticky; bottom: 0; z-index: 1; margin-block: -6px; padding-block: 10px; background: var(--bg); } /* always in reach */
+.jump { justify-self: start; display: inline-flex; align-items: center; gap: 6px; margin: -8px 0 -8px -10px; }
+.fold > .talk-body { display: grid; gap: 14px; padding: 4px 0 16px; border: 0; }
+.said { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; font-size: 14px; }
+.said:empty { display: none; }
+.said p { overflow-wrap: anywhere; }
+.signed { display: flex; align-items: center; flex-wrap: wrap; gap: 0 8px; font-size: 13px; }
+.signed strong { font-weight: 600; overflow-wrap: anywhere; }
+.signed time { color: var(--muted); }
+.button.small { width: 36px; min-height: 36px; margin-left: auto; padding: 0; border-color: transparent; background: none; color: var(--muted); }
+.button.small:hover { border-color: var(--edge); color: var(--ink); }
+.stored-open { display: flex; align-items: center; gap: 6px; margin: -6px 0 4px; padding-inline: 6px; }
+.stored-open .icon, .jump .icon { width: 14px; height: 14px; }
+.stored { display: grid; margin: 0; padding: 0; list-style: none; }
+.stored:empty { display: none; }
+.stored > li { border-top: 1px solid var(--line); }
+.stored > li > details > summary { padding: 12px 0; cursor: pointer; }
+.stored-title { font-size: 14.5px; font-weight: 600; overflow-wrap: anywhere; }
+.stored > li > details > summary .hint { display: block; }
+.stored-body { display: grid; gap: 14px; padding: 0 0 18px; }
+.stored-body .facts { padding-top: 0; border-top: 0; }
+.stored-body .facts:empty { display: none; }
 .facts dt { color: var(--muted); }
 .facts dd { overflow-wrap: anywhere; }
 .facts a { color: inherit; }
@@ -234,6 +255,7 @@ legend { padding: 0; font-size: 13.5px; font-weight: 600; }
   body { padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
   .foot { padding: 0 16px 12px; }
   .plain { min-height: 44px; }
+  .button.small { width: 44px; min-height: 44px; }
   .columns { grid-template-columns: minmax(0, 1fr); }
   .column { display: none; min-height: 0; }
   [data-view="you"] .column[data-column="you"], [data-view="next"] .column[data-column="next"], [data-view="working"] .column[data-column="working"],

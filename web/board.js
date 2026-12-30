@@ -19,6 +19,7 @@ export const S = {
   spaces: [], space: null, // the space on the screen; null shows them all
   locked: false, loaded: false, line: "starting", skew: 0,
   search: "", agent: null, view: "you", more: {},
+  away: new Set(), // cards that went to the archive while this page was open
   acting: new Set(), // cards in the middle of a gesture: their piece and stamp wait for it to end
 };
 const PAGE = 40;
@@ -58,7 +59,7 @@ function matches(card) {
   if (S.agent && !(card.agent && card.agent.id === S.agent)) return false;
   const words = plain(S.search).split(/\s+/).filter(Boolean);
   if (!words.length) return true;
-  const a = card.agent || {}, text = plain([card.title, card.note, card.project, a.name, a.model, a.step, card.nextStep, card.waitingFor, card.assignee, ...(card.tags || []), ...Object.values(card.brief || {})].join(" "));
+  const a = card.agent || {}, text = plain([card.title, card.note, card.project, a.name, a.model, a.step, card.nextStep, card.waitingFor, card.assignee, card.proof, ...(card.tags || []), ...Object.values(card.brief || {})].join(" "));
   return words.every((word) => text.includes(word));
 }
 const time = (iso) => Date.parse(iso) || 0;
@@ -118,7 +119,9 @@ function fillCard(node, card) {
     due && h("li", { class: "due", data: { late: String(due.late) } }, icon(due.late ? "failed" : "day"), h("span", { text: due.text })),
     card.assignee && h("li", { title: t("inCharge", { name: card.assignee }) }, icon("person"), h("span", { class: "sr", text: t("inCharge", { name: card.assignee }) }), h("span", { "aria-hidden": "true", text: card.assignee })),
     ...(card.tags || []).map((tag) => h("li", { class: "tagged", title: t("tagged", { tag }) }, h("span", { text: tag }))),
+    card.comments && h("li", { class: "talked" }, icon("comment"), h("span", { "aria-hidden": "true", text: card.comments }), h("span", { class: "sr", text: t("commentCount", { n: card.comments }) })),
   ].filter(Boolean);
+  if (card.proof && !safeUrl(card.proof)) parts.push(h("p", { class: "step", text: t("proofIs", { proof: card.proof }) }));
   if (small.length) parts.push(h("ul", { class: "card-more" }, ...small));
   const foot = [];
   for (const pull of (card.pulls || []).slice(0, 3)) {
@@ -127,6 +130,8 @@ function fillCard(node, card) {
   }
   const link = externalLink(card.link, { class: "chip", "aria-label": `${linkName(card)}: ${card.title}, ${t("newTab")}` }, icon("out"), h("span", { text: t(card.source === "t3" ? "conversation" : "link") }));
   if (link) foot.push(link);
+  const proof = externalLink(card.proof, { class: "chip", "aria-label": `${t("openProof")}: ${card.title}, ${t("newTab")}` }, icon("done"), h("span", { text: t("fieldProof") }));
+  if (proof) foot.push(proof);
   const finish = !card.readOnly && h("button", {
     type: "button", class: card.column === "done" ? "chip act" : "stamp", data: { part: "done" }, "aria-label": `${t(card.column === "done" ? "reopen" : "complete")}: ${card.title}`, title: t(card.column === "done" ? "reopen" : "complete"),
     on: { click: () => act.toggleDone(card.id) },
@@ -191,6 +196,7 @@ function columnNode(column) {
   const more = h("button", { type: "button", class: "button more", hidden: true, on: { click: () => { S.more[column.id] = (S.more[column.id] || PAGE) + PAGE; render(); } } });
   const el = h("section", { class: "column", id: "column-" + column.id, data: { column: column.id }, "aria-labelledby": "head-" + column.id },
     h("h2", { id: "head-" + column.id }, icon(column.id), h("span", { text: t(column.name) }), count),
+    column.id === "done" && h("button", { type: "button", class: "plain stored-open", "aria-haspopup": "dialog", on: { click: () => act.archived() } }, icon("archive"), h("span", { text: t("archive") })),
     list, empty, more);
   const tabCount = h("span", { class: "tab-count" });
   const tab = h("button", { type: "button", class: "tab", data: { view: column.id }, on: { click: () => show(column.id) } }, icon(column.id), h("span", { text: t(column.name) }), tabCount);

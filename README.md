@@ -56,11 +56,14 @@ A new card asks who it is for. **For me** is a reminder. **For an agent** also a
 
 A card can also have a due date, a next step, who it is waiting for, who is in charge and tags. They show only when you fill them in.
 
-The button with the sliders, at the top, opens **Space settings**: what a card for an agent has to say, and which cards only you can settle. The same on the command line:
+Open a card to talk about it with your agents, and to see its history: what changed, who changed it and when. In the **Done** column, **Archive** keeps what is finished out of the way. You can search it and bring cards back, and nothing goes there by itself.
+
+The button with the sliders, at the top, opens **Space settings**: what a card for an agent has to say, which cards only you can settle, and whether finishing a card takes proof, a link or a sentence. The same on the command line:
 
 ```sh
 boardlings space set main --ask context --ask deliver --ask "Budget: Up to 200"
 boardlings space set main --owner Ana --person-tag needs-ana
+boardlings space set main --proof on
 ```
 
 With the second one, a card tagged `needs-ana` and with Ana in charge goes to **Needs you**, and stays out of the queue.

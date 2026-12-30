@@ -1268,7 +1268,7 @@ fn store_away(t: &Transaction, evs: &mut Events, who: &Actor, c: &Card) -> Res<(
         return fail(422, "archive_full", "The archive is full. Delete some of its cards first.");
     }
     if c.source == Source::Demo {
-        return fail(409, "example_only", "The example has no archive.");
+        return fail(409, "example_card", "The example has no archive.");
     }
     t.execute("UPDATE cards SET archived=?2 WHERE id=?1", [&c.id, &util::now()])?;
     note(t, &c.id, Some(who), "archived", vec![])?;

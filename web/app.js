@@ -1,7 +1,7 @@
 // Start here: ties the server, the board and the panel together, and carries out what the person asks.
 import { Source, RequestError, cardIn, inTheSpace } from "/data.js";
 import { S, current, here, showPick, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName, missingNames } from "/board.js";
-import { mountPanel, openCard, openNew, openT3, openSettings, refresh, explain } from "/panel.js";
+import { mountPanel, openCard, openNew, openT3, openSettings, openFinish, openArchive, refresh, explain } from "/panel.js";
 import { forgetText } from "/form.js";
 import { t } from "/strings.js";
 import { h, byId, memory } from "/util.js";
@@ -106,27 +106,32 @@ function place(card, type, dropped) {
   }
   if (!here(card)) return; // the number next to its space says enough
   const words = { title: card.title, column: columnName(card.column) };
-  if (!old) say(t("sayCreated", words));
+  if (type === "commented") return;
+  if (!old) say(t(type === "unarchived" ? "sayBrought" : "sayCreated", words));
   else if (type === "sent_back") say(t("saySentBack", words));
   else if (moved) say(t(card.column === "done" ? "sayDone" : "sayMoved", words));
 }
 function receive(event) {
   if (event.type === "reset") return load();
   const gone = event.id ?? (event.card || event.agent || {}).id;
-  if (event.type === "removed") { const card = S.cards.get(gone); if (S.cards.delete(gone)) { if (here(card)) say(t("sayRemoved")); render(); } }
+  if (event.type === "archived") { const card = S.cards.get(gone); if (card) { S.away.add(gone); S.cards.delete(gone); if (here(card)) say(t("sayArchived", { title: card.title })); render(); } }
+  else if (event.type === "removed") { const card = S.cards.get(gone); if (S.cards.delete(gone)) { if (here(card)) say(t("sayRemoved")); render(); } }
   else if (event.type === "agent_gone") { S.agents.delete(gone); render(); }
   else {
     if (event.agent) S.agents.set(event.agent.id, event.agent);
     if (event.t3) S.t3 = event.t3;
     if (event.card) place(event.card, event.type); else render();
+    if (event.comment && event.card && here(event.card) && event.comment.who.kind !== "you") say(t("sayComment", { name: event.comment.who.name, title: event.card.title }));
   }
   refresh();
 }
 
 // ---------- what the person does ----------
-const path = ({ own, space }) => inTheSpace("/api/cards/" + encodeURIComponent(own), space);
+const path = ({ own, space }, more = "") => inTheSpace("/api/cards/" + encodeURIComponent(own) + more, space);
+/** It is done, with a way back to where it was. */
+const told = (card) => toast(t("completed", { title: card.title.slice(0, 60) }), { action: { name: t("undo"), run: () => actions.move(card.id, card.column) } });
 const actions = {
-  open: openCard, t3: openT3, reload: load,
+  open: openCard, t3: openT3, archived: openArchive, reload: load,
   /** `null` shows every space. */
   space(id) { S.space = id; memory.set("space", id ?? "all"); render(); showPick(); },
   async create({ space, ...values }) {
@@ -142,14 +147,30 @@ const actions = {
     catch (error) { if (error.status === 409 || error.status === 404) await load(); throw error; }
   },
   async remove(id) { const card = S.cards.get(id); if (card) await source.ask("DELETE", path(card)); S.cards.delete(id); render(); },
-  /** Shows at once, and goes back if the server refuses. */
+  /** Where the space asks what shows that a card is done, the page asks before it moves anything. */
   async move(id, column, dropped) {
     const card = S.cards.get(id);
     if (!card || card.readOnly || card.column === column) return false;
-    const guess = { ...card, why: undefined, missing: undefined, waitingFor: undefined, column, doneAt: column === "done" ? new Date(Date.now() + S.skew).toISOString() : null };
+    if (column === "done" && S.rules[card.space]?.proof && card.source !== "demo") { openFinish(id); return false; }
+    try { return await actions.put(id, column, { dropped }); }
+    catch (error) {
+      if (error.code === "needs_proof") { await load(); openFinish(id); } // the rule is newer than this page
+      else toast(explain(error), { bad: true });
+      return false;
+    }
+  },
+  async finish(id, proof) {
+    const card = S.cards.get(id);
+    if (!card) throw new RequestError(404);
+    if (card.column !== "done" && await actions.put(id, "done", { proof })) told(card);
+  },
+  /** Shows at once, and goes back if the server refuses. */
+  async put(id, column, { dropped, proof }) {
+    const card = S.cards.get(id);
+    const guess = { ...card, why: undefined, missing: undefined, waitingFor: undefined, proof, column, doneAt: column === "done" ? new Date(Date.now() + S.skew).toISOString() : null };
     place(guess, "moved", dropped);
     try {
-      const now = cardIn(await source.ask("PATCH", path(card), { column, version: card.version }), card.space);
+      const now = cardIn(await source.ask("PATCH", path(card), { column, version: card.version, ...(proof && { proof }) }), card.space);
       place(now, "moved");
       if (now.missing && column === "next") toast(t("draftNeeds", { what: missingNames(now) }));
       return true;
@@ -158,16 +179,38 @@ const actions = {
       if (S.cards.get(id) === guess) place(card, "moved");
       if (error.status === 401) status("locked");
       if (error.status === 409 || error.status === 404) load();
-      toast(explain(error), { bad: true });
-      return false;
+      throw error;
     }
   },
   async toggleDone(id) {
     const card = S.cards.get(id);
     if (!card) return;
-    const back = card.column === "done" ? "next" : card.column, done = card.column !== "done";
-    if (await actions.move(id, done ? "done" : "next") && done) toast(t("completed", { title: card.title.slice(0, 60) }), { action: { name: t("undo"), run: () => actions.move(id, back) } });
+    const done = card.column !== "done";
+    if (await actions.move(id, done ? "done" : "next") && done) told(card);
   },
+  async comments(card) { return (await source.ask("GET", path(card, "/comments"))).comments; },
+  async history(card) { return (await source.ask("GET", path(card, "/history"))).history; },
+  comment(card, text) { return source.ask("POST", path(card, "/comments"), { text }); },
+  uncomment(card, n) { return source.ask("DELETE", path(card, "/comments/" + n)); },
+  async archive(id) {
+    const card = S.cards.get(id);
+    if (!card) return;
+    await source.ask("POST", path(card, "/archive"));
+    receive({ type: "archived", id });
+    toast(t("archivedNow"), { action: { name: t("undo"), run: () => actions.back(card).catch((error) => toast(explain(error), { bad: true })) } });
+  },
+  async back(card) {
+    const now = cardIn(await source.ask("DELETE", path(card, "/archive")), card.space);
+    S.away.delete(card.id);
+    place(now, "unarchived");
+    toast(t("broughtBack"));
+  },
+  async read(space, search, after) {
+    const page = await source.ask("GET", inTheSpace("/api/archive", space) + "&after=" + after + "&search=" + encodeURIComponent(search));
+    return { ...page, cards: page.cards.map((card) => cardIn(card, space)) };
+  },
+  async all(space) { const { archived } = await source.ask("POST", inTheSpace("/api/archive", space)); await load(); toast(t("archivedMany", { n: archived })); },
+  async drop(card) { await source.ask("DELETE", path(card)); },
   async changeRules(space, changes) { S.rules[space] = await source.ask("PATCH", inTheSpace("/api/rules", space), changes); render(); },
   async demo(on) { try { await source.ask("POST", inTheSpace("/api/demo", current()), { on }); await load(); byId("board").focus(); } catch (error) { toast(explain(error), { bad: true }); } },
   async t3Find(origin) {

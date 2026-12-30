@@ -40,6 +40,21 @@ for (const c of [
   { title: "Pick the paper", waitingFor: "Rui", nextStep: "Ask for a sample" },
   { title: "Call the electrician", column: "waiting" },
 ]) await work.ask("POST", "/api/cards", c);
+// The same board, later: things were said, one card needs proof and some are put away.
+const later = await board({ demo: false });
+await later.ask("PATCH", "/api/rules", { proof: true });
+const builder = later.agent("Juniper"), made = [];
+for (const c of [
+  { title: "Make a sign for the door", for: "agent", brief: { deliver: "A sign with the name and the hours." }, tags: ["paper"] },
+  { title: "Compare three printers", column: "done", proof: "https://example.com/printers" }, { title: "Pick the paper", column: "done", proof: "The sample is on the table, matte, 200 g." },
+  { title: "Paint the back wall", column: "done", proof: "Seen from the street.", project: "workshop" }, { title: "Order the ink", column: "done", proof: "It arrived on Monday." },
+]) made.push((await later.ask("POST", "/api/cards", c)).id);
+await builder("POST", `/api/cards/${made[0]}/comments`, { text: "Should the hours of the holidays be on it?" });
+await later.ask("POST", `/api/cards/${made[0]}/comments`, { text: "No. Only the seven days of a normal week." });
+await builder("PATCH", "/api/cards/" + made[0], { nextStep: "Print a draft", due: "2099-04-12" });
+await builder("POST", `/api/cards/${made[0]}/work`, { step: "Drawing the letters" });
+await later.ask("POST", `/api/cards/${made[3]}/comments`, { text: "It took two coats." });
+for (const id of made.slice(3)) await later.ask("POST", `/api/cards/${id}/archive`);
 const pick = (name) => async (p) => { await p.click(".space-pick", name); await cards(p); };
 const wrong = [];
 async function shoot(name, b, how, steps = []) {
@@ -85,6 +100,10 @@ try {
     await shoot(`work-missing-card-${look}`, work, page, [(p) => p.click("#new"), (p) => p.click(".choice", "For an agent"), (p) => p.type("#field-title", "Paint the back wall"), (p) => p.type("#field-ask-context", "The paint is peeling next to the window.")]);
     await shoot(`work-settings-${look}`, work, page, [cards, (p) => p.click("#settings")]);
     await shoot(`work-portuguese-card-${look}`, work, { ...page, language: "pt-BR" }, [(p) => p.click("#new"), (p) => p.click(".choice", "Para um agente"), (p) => p.type("#field-title", "Pintar a parede dos fundos")]);
+    await shoot(`later-comments-card-${look}`, later, page, [cards, tab("working"), (p) => p.click(".card-open", "Make a sign"), (p) => p.click(".jump"), (p) => p.click(".fold > summary", "History"), (p) => p.run(() => document.querySelector(".talk").scrollIntoView())]);
+    await shoot(`later-finish-card-${look}`, later, page, [cards, tab("working"), (p) => p.click(".stamp")]);
+    await shoot(`later-done-${look}`, later, page, [cards, tab("done")]);
+    await shoot(`later-archive-panel-${look}`, later, page, [cards, tab("done"), (p) => p.click(".stored-open"), (p) => p.click(".stored summary", "Paint the back wall")]);
     if (dark) return;
     await shoot(`t3-not-found-${look}`, demo, page, [panel]);
     await shoot(`empty-${look}`, empty, page);
@@ -99,7 +118,7 @@ try {
   if (!only) await rest();
 } finally {
   await browser.close();
-  await Promise.all([demo, empty, linked, found, locked, shared, work].map((b) => b.close()));
+  await Promise.all([demo, empty, linked, found, locked, shared, work, later].map((b) => b.close()));
   await t3.close();
 }
 console.log(wrong.length ? wrong.join("\n") : "The console was clean in every picture.");

@@ -13,6 +13,7 @@ export function rulesForm(first, submit, { explain, shut }) {
   const space = () => (pick ? pick.value : S.spaces[0].id);
   const boxes = Object.fromEntries(KNOWN.map((id) => [id, h("input", { type: "checkbox", value: id })]));
   const owner = h("input", { type: "text", maxlength: 80, autocomplete: "off" }), tag = h("input", { type: "text", maxlength: 30, autocomplete: "off" });
+  const proof = h("input", { type: "checkbox", id: "field-proof" });
   const own = h("ol", { class: "own" }), plus = button("askAdd", () => { add({}); follow(); own.lastElementChild.querySelector("input").focus(); });
   const notice = h("p", { class: "notice", role: "status" }), problem = h("p", { class: "problem", role: "alert" }), go = h("button", { class: "button strong", text: t("save") }), foot = h("div", { class: "actions keep" }, go);
 
@@ -36,7 +37,7 @@ export function rulesForm(first, submit, { explain, shut }) {
   }
   const read = () => ({
     asks: [...KNOWN.filter((id) => boxes[id].checked), ...[...own.children].map((row) => { const [ask, like] = row.querySelectorAll("input"); return { ...(row.dataset.id && { id: row.dataset.id }), name: ask.value.trim(), example: like.value.trim() }; }).filter((x) => x.name || x.example)],
-    owner: owner.value.trim() || null, personTag: tag.value.trim() || null,
+    owner: owner.value.trim() || null, personTag: tag.value.trim() || null, proof: proof.checked,
   });
   let start;
   function fill() {
@@ -44,7 +45,7 @@ export function rulesForm(first, submit, { explain, shut }) {
     for (const id of KNOWN) boxes[id].checked = now.asks.some((x) => x.id === id);
     own.replaceChildren();
     for (const ask of now.asks) if (ask.own) add(ask);
-    owner.value = now.owner || ""; tag.value = now.personTag || "";
+    owner.value = now.owner || ""; tag.value = now.personTag || ""; proof.checked = !!now.proof;
     follow();
     start = read();
   }
@@ -79,6 +80,7 @@ export function rulesForm(first, submit, { explain, shut }) {
     pick && field("space", "fieldSpace", pick),
     h("fieldset", { class: "group" }, h("legend", { text: t("settingsAsk") }), h("p", { class: "hint", text: t("settingsAskHint") }), ...KNOWN.map(check), own, problem, h("div", {}, plus)),
     h("fieldset", { class: "group" }, h("legend", { text: t("settingsYou") }), h("p", { class: "hint", text: t("settingsYouHint") }), field("owner", "fieldOwner", owner, { optional: true }), field("personTag", "fieldPersonTag", tag, { optional: true })),
+    h("fieldset", { class: "group" }, h("legend", { text: t("settingsDone") }), h("label", { class: "check" }, proof, h("span", {}, h("strong", { text: t("settingsProof") }), h("span", { class: "hint", text: t("settingsProofHint") })))),
     notice, foot);
   return { form, dirty, ask, settle() { start = read(); } };
 }

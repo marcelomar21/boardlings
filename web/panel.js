@@ -2,11 +2,13 @@
 import { h, icon, byId, memory, safeUrl, isLoopback, externalLink } from "/util.js";
 import { t, when } from "/strings.js";
 import { refusal, t3Notice } from "/said.js";
-import { cardForm } from "/form.js";
+import { cardForm, field } from "/form.js";
 import { rulesForm } from "/settings.js";
+import { comments, history } from "/talk.js";
+import { archive, proofOf, storable } from "/archive.js";
 import { S, many, current, spaceName, columnName, agentStateName, reasonName, pullLabel, linkName, stepOf, toast, cardEl, whyLines, missingNames } from "/board.js";
 
-let act = {}, view = null; // view: { kind: "card" | "new" | "t3" | "rules", id, ... }
+let act = {}, view = null; // view: { kind: "card" | "new" | "finish" | "archive" | "t3" | "rules", id, ... }
 const drawer = () => byId("drawer");
 const button = (key, fn, extra = "") => h("button", { type: "button", class: "button " + extra, text: t(key), on: { click: fn } });
 
@@ -60,18 +62,58 @@ export function openCard(id) {
     return;
   }
   const mine = { kind: "card", id, sig: JSON.stringify(card), version: card.version };
+  const talk = comments(card, { ...said(card), write: (text) => act.comment(card, text), erase: (n) => act.uncomment(card, n) });
+  const past = card.source !== "demo" && history(card, said(card, "history")); // the example has none
   const f = cardForm(card, async () => {
     const current = S.cards.get(id) || card, changed = f.changes(current);
-    if (!Object.keys(changed).length) { f.settle(); return shut(); }
+    // A comment that was typed and not sent yet keeps the card open.
+    const over = () => { f.settle(); if (!talk.dirty()) return shut(); f.refill(S.cards.get(id) || card); talk.focus(); };
+    if (!Object.keys(changed).length) return over();
     const now = await act.edit(id, changed, mine.version);
-    f.settle(); shut();
+    mine.version = now.version;
+    over();
     toast(now.missing ? t("draftNeeds", { what: missingNames(now) }) : t(current.missing && now.column === "next" ? "addedQueue" : "saved"));
-  }, { space: card.space, explain, shut, extra: (ask) => [button("remove", () => ask("removeAsk", "remove", async () => {
+  }, { space: card.space, explain, shut, extra: (ask) => [storable(card) && button("archiveIt", async () => {
+    if (mine.dirty()) { f.notice.textContent = t("saveFirst"); return; }
+    try { await act.archive(id); shut(); } catch (error) { f.notice.textContent = explain(error); }
+  }), button("remove", () => ask("removeAsk", "remove", async () => {
     try { await act.remove(id); f.settle(); shut(); toast(t("removed")); } catch (error) { f.notice.textContent = explain(error); }
-  }, "keep"), "danger push")] });
-  const why = h("div", { class: "why" }, ...whyLines(card));
-  openWith(Object.assign(mine, { dirty: f.dirty, ask: f.ask, form: f }), t("editCard"), ...[why, f.form, link && h("div", { class: "actions" }, link), fold("about", facts(card))].filter(Boolean));
+  }, "keep"), "danger push")].filter(Boolean) });
+  const why = h("div", { class: "why" }, ...whyLines(card)), proof = proofOf(card, { class: "button" });
+  const jump = card.comments && h("button", { type: "button", class: "plain jump", on: { click: () => talk.jump() } }, icon("comment"), h("span", { text: t("commentCount", { n: card.comments }) }));
+  openWith(Object.assign(mine, { dirty: () => f.dirty() || talk.dirty(), ask: f.ask, form: f, talk, past }), t("editCard"),
+    ...[why, jump, f.form, (link || proof) && h("div", { class: "actions" }, ...[proof, link].filter(Boolean)), talk.el, past && past.el, fold("about", facts(card))].filter(Boolean));
   if (!matchMedia("(pointer: coarse)").matches) f.title.focus(); // on a phone the keyboard would cover the card
+}
+const said = (card, what = "comments") => ({ read: () => act[what](card), explain });
+/** The space asks what shows that a card is done. */
+export function openFinish(id) {
+  const card = S.cards.get(id);
+  if (!card) return;
+  const text = h("textarea", { rows: 3, maxlength: 500 }), box = field("proof", "fieldProof", text, { hint: "fieldProofHint" }), problem = box.querySelector(".problem"), go = h("button", { class: "button strong", text: t("complete") });
+  const ask = () => {
+    const no = button("keepEditing", () => { foot.replaceChildren(go); text.focus(); });
+    foot.replaceChildren(h("p", { class: "question", role: "alert", text: t("discardAsk") }), button("discard", shut, "danger"), no);
+    no.focus();
+  }, foot = h("div", { class: "actions" }, go);
+  const form = h("form", { class: "form", novalidate: true, on: { submit: async (event) => {
+    event.preventDefault();
+    if (go.disabled) return;
+    const proof = text.value.replace(/\s+/g, " ").trim();
+    problem.textContent = proof ? "" : t("needProof");
+    if (!proof) return text.focus();
+    go.disabled = true;
+    try { await act.finish(id, proof); text.value = ""; shut(); } catch (error) { problem.textContent = explain(error); } finally { go.disabled = false; }
+  } } }, h("p", { class: "big-title", text: card.title }), box, foot);
+  openWith({ kind: "finish", id, dirty: () => !!text.value.trim(), ask }, t("finishCard"), form);
+  text.focus();
+}
+/** Cards that were done and put away. */
+export function openArchive() {
+  if (!S.spaces.length) return;
+  const drawer = archive(current() || memory.get("last-space"), act, { explain });
+  openWith({ kind: "archive", drawer }, t("archive"), drawer.el);
+  if (!matchMedia("(pointer: coarse)").matches) drawer.search.focus();
 }
 /** What the space asks of its cards. Only the person changes it. */
 export function openSettings() {
@@ -84,10 +126,12 @@ export function refresh() {
   if (!view || !drawer().open) return;
   if (view.kind === "t3") { drawPlaces(); return drawT3(); }
   if (view.kind === "new") return view.form.rules();
+  if (view.kind === "archive") return view.drawer.refresh();
+  if (view.kind === "finish" && S.cards.get(view.id)?.column === "done" && !view.dirty()) return shut(); // somebody else did it
   if (view.kind !== "card") return;
   const card = S.cards.get(view.id);
   if (!card) {
-    if (view.form && view.dirty()) { view.form.notice.textContent = t("goneElsewhere"); return; }
+    if (view.form && view.dirty()) { view.form.notice.textContent = t(S.away.has(view.id) ? "awayElsewhere" : "goneElsewhere"); return; }
     if (!view.leaving) { shut(); }
     return;
   }
@@ -101,8 +145,9 @@ export function refresh() {
     if (spot) drawer().querySelector(".drawer-body a")?.focus();
     return;
   }
-  const typed = view.dirty();
-  if (!typed) view.form.refill(card);
+  view.talk.refresh(card);
+  if (view.past) view.past.refresh(card);
+  if (!view.form.dirty()) view.form.refill(card);
   else if (card.version !== view.version) view.form.notice.textContent = t("changedElsewhere");
   view.version = card.version; // the person was told, so the next save goes on top of this version
   drawer().querySelector(".facts").replaceWith(facts(card));

@@ -47,7 +47,7 @@ test("English and Portuguese have the same sentences, with the same blanks and t
   }
 });
 test("a sentence is the same in both languages only when it is on this list", () => {
-  const alike = ["demo", "link", "fieldLink", "pull", "t3Title"];
+  const alike = ["changeTo", "demo", "link", "fieldLink", "pull", "t3Title"];
   assert.deepEqual(Object.keys(en).filter((key) => JSON.stringify(en[key]) === JSON.stringify(pt[key])).sort(), alike.sort());
 });
 test("every sentence asked for exists, and none is left over", () => {
@@ -95,7 +95,7 @@ test("whatever the server says by itself has a sentence on the page", () => {
   assert.deepEqual([...said.matchAll(/^ {4}([A-Z]\w+)/gm)].map((m) => m[1]), ["Finished", "Silent"], "say it in web/said.js");
   // Refusals: a sentence of its own, or one of these, where the status says enough or the page never causes it.
   const own = [...files["said.js"].matchAll(/"(\d{3} \w+)": "/g)].map((m) => m[1]);
-  const status = ["400 bad_json", "400 not_json", "422 bad_field", "422 bad_column", "422 unknown_field", "422 no_step", "422 bad_name", "422 bad_arguments", "422 bad_for", "422 bad_due", "422 bad_tag", "422 bad_wait", "422 too_many_asks", "422 no_ask_name", "404 not_found", "409 name_taken", "409 main_space", "409 read_only", "409 stale", "409 done", "409 taken", "409 on_a_card", "409 not_ready", "413 too_large", "429 too_many_tabs", "429 too_many_tries", "503 busy", "503 storage"];
+  const status = ["400 bad_json", "400 not_json", "422 bad_field", "422 bad_column", "422 unknown_field", "422 no_step", "422 bad_name", "422 bad_arguments", "422 bad_for", "422 bad_due", "422 bad_tag", "422 bad_wait", "422 too_many_asks", "422 no_ask_name", "404 not_found", "409 name_taken", "409 main_space", "409 read_only", "409 stale", "409 done", "409 taken", "409 on_a_card", "409 not_ready", "409 not_done", "409 example_card", "422 bad_proof", "413 too_large", "429 too_many_tabs", "429 too_many_tries", "503 busy", "503 storage"];
   const sent = new Set(readdirSync(new URL("../src/", import.meta.url)).flatMap((f) => [...rust(f).matchAll(/\b(?:Fail|fail)\((\d{3}), "(\w+)"/g)].map((m) => m[1] + " " + m[2])).filter((x) => !/^40[13] /.test(x)));
   assert.deepEqual([...sent].filter((x) => !own.includes(x) && !status.includes(x)), [], "say it in web/said.js");
   assert.deepEqual([...own, ...status].filter((x) => !sent.has(x)), [], "the server does not send it any more");

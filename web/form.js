@@ -42,8 +42,9 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
   const nextStep = h("input", { type: "text", maxlength: 200, autocomplete: "off" }), waitingFor = h("input", { type: "text", maxlength: 80, autocomplete: "off", list: "people" });
   const due = h("input", { type: "date", min: "1900-01-01", max: "9999-12-31" }), assignee = h("input", { type: "text", maxlength: 80, autocomplete: "off", list: "people" }), tags = h("input", { type: "text", maxlength: 340, autocomplete: "off" });
   const project = h("input", { type: "text", maxlength: 80, autocomplete: "off", list: "projects" }), link = h("input", { type: "url", maxlength: 2000, autocomplete: "off", inputmode: "url" });
+  const proof = h("textarea", { rows: 2, maxlength: 500 });
   const space = places && h("select", {}, ...places.map((x) => h("option", { value: x.id, text: spaceName(x.id) })));
-  const controls = { title, note, column, nextStep, waitingFor, due, assignee, tags, project, link, ...(space && { space }) };
+  const controls = { title, note, column, nextStep, waitingFor, due, assignee, tags, project, link, proof, ...(space && { space }) };
   const where = () => (space ? space.value : home);
 
   // ---- who it is for ----
@@ -80,7 +81,9 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
 
   // ---- the parts that open when wanted ----
   const summary = h("span", { class: "hint" }), more = h("details", { class: "fold extra" }, h("summary", {}, t("more"), summary));
-  const waitField = field("waitingFor", "fieldWaitingFor", waitingFor, { optional: true, hint: "fieldWaitingForHint" }), columnField = field("column", "fieldColumn", column);
+  const waitField = field("waitingFor", "fieldWaitingFor", waitingFor, { optional: true, hint: "fieldWaitingForHint" }), columnField = field("column", "fieldColumn", column), proofField = field("proof", "fieldProof", proof, { hint: "fieldProofHint" });
+  /** The space asks for it, and the example is left alone. */
+  const proves = () => !!S.rules[where()]?.proof && card?.source !== "demo";
   const status = h("p", { class: "standing", role: "status" });
   const go = h("button", { class: "button strong" }), notice = h("p", { class: "notice", role: "status" }), foot = h("div", { class: "actions keep" });
   const say = (el, value) => { if (el.textContent !== value) el.textContent = value; }; // a screen reader hears it only when it changes
@@ -91,6 +94,7 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
     asks.hidden = !agent && !(card && [...answers.values()].some((x) => x.value.trim()));
     columnField.hidden = fresh && agent;
     waitField.hidden = columnField.hidden || column.value !== "waiting";
+    proofField.hidden = columnField.hidden || !over || !(proves() || proof.value.trim() || card?.proof);
     for (const mark of asks.querySelectorAll(".mark")) {
       const lack = lacks.some((x) => x.id === mark.dataset.ask), key = lack ? "missingMark" : "readyMark";
       if (mark.dataset.key !== key) { mark.dataset.key = key; mark.dataset.lack = String(lack); mark.replaceChildren(icon(lack ? "draft" : "done"), h("span", { text: t(key) })); }
@@ -115,7 +119,7 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
   }
   const read = () => ({
     title: words(title.value), note: note.value.trim(), column: fresh && forAgent() ? "next" : column.value, project: project.value.trim() || null, link: link.value.trim() || null,
-    for: forAgent() ? "agent" : "you", due: due.value || null, nextStep: words(nextStep.value) || null, waitingFor: (!waitField.hidden && words(waitingFor.value)) || null, assignee: words(assignee.value) || null,
+    for: forAgent() ? "agent" : "you", due: due.value || null, nextStep: words(nextStep.value) || null, waitingFor: (!waitField.hidden && words(waitingFor.value)) || null, assignee: words(assignee.value) || null, proof: (!proofField.hidden && words(proof.value)) || null,
     tags: split(tags.value), brief: Object.fromEntries([...answers].filter(([, x]) => !fresh || (forAgent() && x.value.trim())).map(([id, x]) => [id, x.value.trim()])), ...(space && { space: space.value }),
   });
   const blank = { title: "", column: "next", for: memory.get("last-for") || "you", space: last?.id };
@@ -123,9 +127,9 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
   fill(card || { ...blank, ...kept });
   let start = JSON.stringify(read());
 
-  const empty = (v) => ![v.title, v.note, v.nextStep, v.assignee, v.due, v.project, v.link, v.waitingFor, ...v.tags, ...Object.values(v.brief)].some(Boolean);
+  const empty = (v) => ![v.title, v.note, v.nextStep, v.assignee, v.due, v.project, v.link, v.waitingFor, v.proof, ...v.tags, ...Object.values(v.brief)].some(Boolean);
   /** Everything as typed, also what is hidden now, so a change of mind loses nothing. */
-  const typed = () => ({ ...read(), title: title.value, note: note.value, link: link.value, waitingFor: waitingFor.value, column: column.value, brief: Object.fromEntries([...answers].map(([id, x]) => [id, x.value])) });
+  const typed = () => ({ ...read(), title: title.value, note: note.value, link: link.value, waitingFor: waitingFor.value, proof: proof.value, column: column.value, brief: Object.fromEntries([...answers].map(([id, x]) => [id, x.value])) });
   const back = kept && !empty(read()) && h("div", { class: "back" }, h("p", { text: t("textBack") }), button("startOver", () => { forgetText(); fill({ ...blank, for: forAgent() ? "agent" : "you" }); back.remove(); title.focus(); }));
 
   const actions = () => foot.replaceChildren(go, ...(extra ? extra(ask) : []));
@@ -152,17 +156,18 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
       event.preventDefault();
       if (go.disabled) return;
       const values = read(), wrongLink = bad("link", values.link && !safeUrl(values.link) ? "badLink" : null), wrongTitle = bad("title", values.title ? null : "needTitle");
-      if (wrongLink || wrongTitle) return;
+      const before = card && (S.cards.get(card.id) || card), lacks = values.column === "done" && proves() && !values.proof && (before?.column !== "done" || !!before.proof);
+      if (bad("proof", lacks ? "needProof" : null) || wrongLink || wrongTitle) return;
       go.disabled = true;
       notice.textContent = "";
       if (fresh) memory.set("last-for", values.for);
       try { await submit(values); }
-      catch (error) { notice.textContent = error.status === 409 ? t("changedElsewhere") : explain(error); }
+      catch (error) { notice.textContent = error.status === 409 && error.code !== "archived" ? t("changedElsewhere") : explain(error); }
       finally { go.disabled = false; }
     },
   } },
     back, fresh && who, field("title", "fieldTitle", title), space && field("space", "fieldSpace", space), asks,
-    !fresh && field("nextStep", "fieldNextStep", nextStep, { optional: true }), field("note", "fieldNote", note, { optional: true }), columnField, waitField, more,
+    !fresh && field("nextStep", "fieldNextStep", nextStep, { optional: true }), field("note", "fieldNote", note, { optional: true }), columnField, waitField, proofField, more,
     known("projects", all.map((x) => x.project)), known("people", [S.rules[where()]?.owner, ...all.flatMap((x) => [x.assignee, x.waitingFor])]), status, notice, foot);
   title.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); form.requestSubmit(); } });
   const dirty = () => JSON.stringify(read()) !== start;

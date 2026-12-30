@@ -179,6 +179,50 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
     await check(p, "a rule left in half");
   });
 
+  test(`${language}: comments, the history, proof and the archive`, async (t) => {
+    const b = await board({ demo: false }), p = await browser.page({ language });
+    t.after(async () => { await p.close(); await b.close(); });
+    await b.ask("PATCH", "/api/rules", { proof: true });
+    const work = b.agent("builder"), { id } = await b.ask("POST", "/api/cards", { title: "Paint the wall", column: "you", due: "2099-01-02", for: "agent", brief: { deliver: "Paint the wall" } });
+    await work("PATCH", "/api/cards/" + id, { due: null, column: "next", tags: ["paper"], note: "Ask for a sample", for: "you", brief: { deliver: "Ask for a sample" }, assignee: "Rui" });
+    await work("POST", `/api/cards/${id}/work`, { step: "Reading the logs" });
+    await p.go(b.url);
+    await p.has(".card", "Paint the wall");
+    await p.click(".card-open");
+    await p.click(".talk > summary", say.comments);
+    await p.click(".fold > summary", say.history);
+    await p.has("ol.said", say.whatCreated);
+    await p.click(".talk .button", say.commentAdd);
+    await check(p, "a card without comments, and its history");
+    await work("POST", `/api/cards/${id}/comments`, { text: "Ask for a sample" });
+    await p.has(".talk", "Ask for a sample");
+    await p.click(".talk .said .button");
+    await check(p, "before deleting a comment");
+    await p.key("Escape");
+    await p.click(".stamp");
+    await p.click("#drawer .strong");
+    await p.has("#problem-proof", say.needProof);
+    await check(p, "what shows that it is done");
+    await p.type("#field-proof", "Ask for a sample");
+    await p.click("#drawer .strong");
+    await p.has(".card .step", say.proofIs.replace("{proof}", "Ask for a sample"));
+    await p.has(".card .talked", "1");
+    await check(p, "a card with proof and a comment");
+    await p.click(".stored-open");
+    await p.has("#drawer", say.archiveEmpty);
+    await p.click("#drawer .button", say.archiveAll);
+    await check(p, "before archiving everything");
+    await p.click("#drawer .actions .button", say.archiveAll);
+    await p.click(".stored summary");
+    await p.click(".stored .fold > summary", say.history);
+    await p.has("ol.said", say.whatArchived);
+    await p.has(".stored .talk", "Ask for a sample");
+    await check(p, "the archive");
+    await p.click(".stored .button", say.bringBack);
+    await p.has(".toast", say.broughtBack);
+    await check(p, "a card that came back");
+  });
+
   test(`${language}: T3 Code, from the first look to the last`, async (t) => {
     const t3 = await fakeT3([
       thread("a", "Which color for the button?", "running", { waitingForInput: true }), thread("b", "", "running", { providerInstanceId: null }), thread("c", "Qual a cor do botão?", "failed"),

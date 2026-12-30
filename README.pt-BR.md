@@ -56,11 +56,14 @@ O cartão novo pergunta para quem ele é. **Para mim** é um lembrete. **Para um
 
 Um cartão também pode ter prazo, próximo passo, quem ele espera, responsável e etiquetas. Eles só aparecem quando preenchidos.
 
-O botão com os controles, no topo, abre **Configurar o espaço**: o que um cartão para agente precisa dizer, e quais cartões só você resolve. O mesmo pelo terminal:
+Abra um cartão para conversar sobre ele com seus agentes e ver o histórico: o que mudou, quem mudou e quando. Na coluna **Feito**, **Arquivo** guarda o que já terminou, fora do caminho. Dá para buscar e trazer de volta, e nada vai para lá sozinho.
+
+O botão com os controles, no topo, abre **Configurar o espaço**: o que um cartão para agente precisa dizer, quais cartões só você resolve, e se concluir um cartão pede uma prova, um link ou uma frase. O mesmo pelo terminal:
 
 ```sh
 boardlings space set main --ask context --ask deliver --ask "Orçamento: Até 200"
 boardlings space set main --owner Ana --person-tag precisa-ana
+boardlings space set main --proof on
 ```
 
 Com o segundo, um cartão com a etiqueta `precisa-ana` e Ana como responsável vai para **Com você** e fica fora da fila.
