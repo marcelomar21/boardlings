@@ -1,6 +1,7 @@
 //! The doors: page, API, live events, T3 Code sign-in and MCP. Every request passes `guard` first.
 use crate::access::{Access, Row, MAIN, SESSION_DAYS};
 use crate::door;
+use crate::leave_out::Change;
 use crate::mcp;
 use crate::people::{guest_may, owner_only, sign_in_first, Names, Person};
 use crate::said::Notice;
@@ -676,8 +677,23 @@ async fn t3_projects(State(a): S) -> Res<Json<Value>> {
     a.t3.projects().map(Json)
 }
 async fn t3_send_project(State(a): S, Input(b): Input) -> Res<Json<Value>> {
+    if let (Some(id), true) = (b["id"].as_str(), b["left"] == true) {
+        a.t3.leave_project(id)?;
+        return a.t3.projects().map(Json);
+    }
     let (Some(id), Some(space)) = (b["id"].as_str(), b["space"].as_str()) else { return Err(Fail(422, "bad_field", "Send { \"id\": project, \"space\": space }.".into())) };
     a.t3.send_project(id, space)?;
+    a.t3.projects().map(Json)
+}
+/// What of T3 Code stays off the board. The titles sent take the place of those there were.
+async fn t3_leave_out(State(a): S, Input(b): Input) -> Res<Json<Value>> {
+    let bad = || Fail(422, "bad_field", "Send { \"titles\": [text], \"onlyLive\": true or false }, or one of them.".into());
+    let titles: Option<Vec<String>> = serde_json::from_value(b["titles"].clone()).map_err(|_| bad())?;
+    let only_live: Option<bool> = serde_json::from_value(b["onlyLive"].clone()).map_err(|_| bad())?;
+    if titles.is_none() && only_live.is_none() {
+        return Err(bad());
+    }
+    a.t3.leave_out(&Change { forget_titles: titles.is_some(), titles: titles.unwrap_or_default(), only_live, ..Default::default() })?;
     a.t3.projects().map(Json)
 }
 async fn t3_find(State(a): S, Input(b): Input) -> Res<Response> {
@@ -1176,6 +1192,7 @@ pub fn routes(a: Arc<App>) -> Router {
         .route(signin::START, post(signin::start))
         .route(signin::BACK, get(signin::back))
         .route("/api/t3/projects", get(t3_projects).post(t3_send_project))
+        .route("/api/t3/leave-out", post(t3_leave_out))
         .route("/api/t3/find", post(t3_find))
         .route("/api/t3/connect", post(t3_connect))
         .route("/api/t3/disconnect", post(t3_disconnect))
@@ -1218,6 +1235,9 @@ pub fn background(a: &Arc<App>) {
             }
             if let Err(e) = app.access.follow_people() {
                 crate::err!("could not read the list of people: {}", e.1);
+            }
+            if let Err(e) = app.t3.follow_rule() {
+                crate::err!("could not read what of T3 Code stays off the board: {}", e.1);
             }
         }
     });

@@ -42,6 +42,8 @@ Se você ligou outras máquinas no T3 Code, os agentes delas também aparecem, c
 
 T3 Code em outro computador? No painel, cole o endereço `https://` que ele mostra em **Settings, Sharing & access**. `http://` só vale no computador do painel.
 
+Há conversas que não são para o painel? Em **T3 Code**, ou com `boardlings t3 leave-out`, escolha o que fica fora, também antes de conectar: por projeto, pelo começo do título ou tudo o que não está em andamento. Nada delas é guardado. Veja [o que fica fora do painel](docs/t3-code.md#what-stays-off-the-board), em inglês.
+
 Para desligar, escolha **Desconectar** no painel ou rode `boardlings disconnect`. Isso apaga o acesso e os cartões que vieram do T3 Code. Você também pode revogar no T3 Code, na mesma página de configurações.
 
 ## Usar sem o T3 Code

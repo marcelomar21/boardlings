@@ -7,6 +7,7 @@ pub mod client;
 pub mod demo;
 pub mod door;
 pub mod http;
+pub mod leave_out;
 pub mod mcp;
 pub mod names;
 pub mod net;

@@ -17,6 +17,7 @@ Each space has a `store.rs` of its own. `spaces.rs` keeps them, and the guard in
 | `store.rs` | Cards, agents and events. Every change passes here, inside a transaction, and is announced only once stored |
 | `t3.rs` | Finding T3 Code, the sign-in, the reading loop, the linked machines, each on a task of its own, turning conversations into cards. See [t3-code.md](t3-code.md) |
 | `http.rs` | Routes, the guard every request passes, protective headers, the live line, the embedded page |
+| `leave_out.rs` | Which conversations of T3 Code stay off the board: the rule, how a title is compared, and where a project that is left out is kept |
 | `rules.rs` | What a space asks of a card for an agent, whether finishing takes proof, and which cards only the person settles. Works out the column that is shown |
 | `mcp.rs` | The eleven tools for agents |
 | `door.rs` | The doors for errors: who may knock, what a report may say, and the one answer it gets. See [doors.md](doors.md) |
@@ -68,7 +69,7 @@ Whoever opens the board sees the agents at work without scrolling. In **Working*
 
 The list of agents starts with who needs the person, then who works, who waits, and the rest. Who works is drawn larger, at 64 px. Where the list is a row, on a phone or a narrow window, the first who works stays at the edge of it however many come before, until the row is scrolled to its place. An agent keeps the place that its name gave it when it entered the list, whatever the title becomes.
 
-T3 Code takes a conversation out of **Working** as soon as its run ends or waits, and it may be running again seconds later. So the page waits 6 seconds before it shows that somebody left (`LINGER`, in `app.js`). Meanwhile the card and the agent say what is new, with the piece in its new pose, but keep their place and size. This is only what the page shows: what the person does to the card, and the way back from it, start from where the server has it. If the agent goes on before that, nothing has moved. The time counts from when it stopped, whatever else arrives. Nothing waits when the card needs the person, is done, loses contact or is changed by the person on this page, nor when the agent starts another card.
+T3 Code takes a conversation out of **Working** as soon as its run ends or waits, and it may be running again seconds later. So the page waits 6 seconds before it shows that somebody left (`LINGER`, in `app.js`). Meanwhile the card and the agent say what is new, with the piece in its new pose, but keep their place and size. This is only what the page shows: what the person does to the card, and the way back from it, start from where the server has it. If the agent goes on before that, nothing has moved. The time counts from when it stopped, whatever else arrives. Nothing waits when the card needs the person, is done, loses contact or is changed by the person on this page, nor when the agent starts another card. A conversation that starts to stay off the board leaves the page at once too, with what was still to be said about it.
 
 ## Cards for agents
 
@@ -109,6 +110,12 @@ What keeps them apart:
 `boardlings space` changes the list in `board.db`. A running board follows the list on each request, and looks at it every second for its open lines. When a space is deleted its keys go in the same step, then its lines close, then its files are deleted. Its id is kept, without the name, and is never used again: a new space with the same name gets `studio-2`, so nothing that still knows the old one reaches the new one. The event numbers of a new space start from the clock, so a number from one space is never taken for one of another.
 
 A conversation that starts to belong to another space leaves the old one without a trace. Its card goes, and with it every event of T3 Code kept there, since old events quote titles. An open page hears only `reset`. If a space cannot be opened, its conversations wait for it and are not shown elsewhere. Version 0.1.0 puts every conversation in the main space, so when a board with more than one space starts, the cards that version wrote are taken out until T3 Code says where each one goes.
+
+### Conversations that stay off the board
+
+The rule is in `board.db`, for all spaces. `T3::heed` reads it and takes out what it covers from what was read, before `deal` puts anything in a space, and keeps only the ids, in memory, to count them and to be sure they are in no space. If the rule cannot be read, nothing is written. A running board looks at the rule every second, so that the terminal can change it.
+
+When a conversation goes, SQLite could keep a piece of it: `secure_delete` clears the place of a row, but not a copy that is left behind when rows move inside a page. So `Store::scrub` writes the file again (`VACUUM`) and empties the log beside it, whenever a card of T3 Code leaves a space. If something is in the way, the next reading tries again. `tests/leave_out.rs` looks for the titles in every byte of the data folder, of the copy and of what the program prints.
 
 ### Projects of several machines
 

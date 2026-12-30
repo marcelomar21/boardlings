@@ -544,6 +544,12 @@ export function say(text) {
   const next = () => { const words = queue.shift(); byId("say").textContent = words || ""; saying = words ? setTimeout(next, 1200) : null; };
   next();
 }
+/** What left the board is not named any more, also not by what still waits to be said. */
+export function hush(titles) {
+  const names = (words) => titles.some((title) => words.includes(title));
+  queue.splice(0, queue.length, ...queue.filter((words) => !names(words)));
+  if (names(byId("say").textContent)) byId("say").textContent = "";
+}
 export function toast(text, { bad = false, action = null } = {}) {
   const el = h("div", { class: "toast" + (bad ? " bad" : ""), role: bad ? "alert" : "status" }, icon(bad ? "failed" : "done"), h("span", { text }));
   if (action) el.append(h("button", { type: "button", class: "button", text: action.name, on: { click: () => { el.remove(); action.run(); } } }));

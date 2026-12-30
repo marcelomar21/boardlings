@@ -134,6 +134,7 @@ const TABLE: &[(&str, &str, &str, [u16; 4])] = &[
     ("DELETE", "/api/people/cy@example.com", "", [401, 403, 403, 200]),
     ("GET", "/api/t3/projects", "", [401, 403, 403, 200]),
     ("POST", "/api/t3/projects", "{\"id\":\"x\",\"space\":\"studio\"}", [401, 403, 403, DOES]),
+    ("POST", "/api/t3/leave-out", "{\"onlyLive\":false}", [401, 403, 403, 200]),
     ("POST", "/api/t3/find", "{\"origin\":1}", [401, 403, 403, 422]),
     ("POST", "/api/t3/connect", "{}", [401, 403, 403, DOES]),
     ("POST", "/api/t3/disconnect", "{}", [401, 403, 403, 200]),

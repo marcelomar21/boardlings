@@ -206,8 +206,8 @@ fn missing_and_strange_fields_do_no_harm() {
     ];
     let cards = t3::to_cards(&rows, &HashMap::new(), util::now_s());
     let ids: Vec<&str> = cards.iter().map(|c| c.id.as_str()).collect();
-    assert_eq!((ids.len(), ids[0], ids[2], ids[3], ids[4]), (5, "t3-bare", "t3-orphan", "t3-fork", "t3-end"));
-    assert!(cards[4].resting, "without a date it is still at rest");
+    assert_eq!((ids.len(), ids[0], ids[2], ids[3]), (4, "t3-bare", "t3-fork", "t3-end"), "a subagent gets no card, even when nobody knows its mother");
+    assert!(cards[3].resting, "without a date it is still at rest");
     assert!(ids[1].len() == 35 && ids[1][3..].bytes().all(|b| b.is_ascii_hexdigit()));
     assert_eq!((cards[0].title.as_str(), cards[0].agent.as_ref().unwrap().name.as_str()), ("Untitled", "Agent"));
     // Only a conversation without a title gets ours. One called like that has a title.
@@ -487,6 +487,13 @@ async fn disconnecting_clears_both_sides() {
     assert_eq!(t3::disconnect_file(&token_file(&b)).await.unwrap(), Some(true));
     live.until("\"reset\"").await;
     b.until("found", |b| b["t3"]["state"] == "found" && b["cards"] == json!([])).await;
+
+    // The command empties the spaces by itself. The open page hears of it even when the board finds nothing left to take out.
+    let b = connected(&f).await;
+    let mut live = Live::open(b.port, &format!("/api/live?since={}", b.state().await["seq"]), "").await;
+    std::fs::remove_file(token_file(&b)).unwrap();
+    boardlings::spaces::forget_t3(token_file(&b).parent().unwrap(), &b.app.access).unwrap();
+    live.until("\"reset\"").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

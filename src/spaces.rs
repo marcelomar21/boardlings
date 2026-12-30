@@ -158,6 +158,15 @@ pub fn forget_t3(dir: &Path, access: &Access) -> Res<()> {
     }
     done
 }
+/// Takes what the owner leaves out of every space, for a command. A running board notices the change by itself and tells its pages.
+pub fn leave_out(dir: &Path, access: &Access) -> Res<()> {
+    let (rule, mut done) = (access.leave_out()?, Ok(()));
+    for r in access.spaces()? {
+        let file = if r.id == MAIN { paths::DATABASE.into() } else { paths::space_file(&r.id) };
+        done = done.and(Store::open_existing(&dir.join(file)).map_err(broken(&r.id)).and_then(|s| s.leave_out(|c| rule.takes(c), false)));
+    }
+    done
+}
 fn remove_files(dir: &Path, id: &str) -> std::io::Result<()> {
     let file = paths::space_file(id);
     for end in ["-wal", "-shm", ""] {

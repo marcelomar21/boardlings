@@ -176,6 +176,12 @@ fn says_who_it_is_and_refuses_nonsense() {
         &["space", "delete", "nowhere"],
         &["space", "delete", "main"],
         &["space", "rename", "nowhere", "Name"],
+        &["t3"],
+        &["t3", "leave-out", "--only-live", "maybe"],
+        &["t3", "leave-out", "--machine", "m-attic"],
+        &["t3", "leave-out", "--project", "two\nlines"],
+        &["t3", "leave-out", "--project", "The name of a project"],
+        &["key", "list", "--title", "x"],
     ] {
         assert!(!run(&d.0, bad).0, "{bad:?}");
     }
@@ -1806,4 +1812,115 @@ async fn doors_survive(version: &str) {
     }
     // CI looks for this line: a test that was skipped passes too.
     eprintln!("went to {version} and came back");
+}
+
+/// The program itself, with all that it prints: chosen before the first start, changed while it runs, in the published version and back.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_left_out_stays_out_of_the_files_and_of_what_is_printed() {
+    let (t, logs) = (Temp::new(), Temp::new());
+    let f = t3_code().await;
+    let one = |id: &str, status: &str, title: &str, more: serde_json::Value| {
+        let mut row = thread(id, status, json!({ "title": title }));
+        row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        row
+    };
+    f.set(|f| {
+        f.threads = vec![
+            one("open", "running", "Water the ferns", json!({})),
+            one("title", "running", "[Privé] SENTINEL one", json!({})),
+            one("project", "running", "SENTINEL two", json!({ "projectId": "p2" })),
+            one("orphan", "running", "SENTINEL three", json!({ "parentThreadId": "archived", "relationshipToParent": "subagent" })),
+            one("ended", "completed", "SENTINEL four", json!({})),
+        ]
+    });
+    let said = std::sync::Mutex::new(String::new());
+    let command = |args: &[&str]| {
+        let (ok, text) = run(&t.0, args);
+        assert!(ok, "{args:?}: {text}");
+        said.lock().unwrap().push_str(&text);
+        text
+    };
+    assert_eq!(command(&["t3", "leave-out"]), "Left out, by how the title begins: none\nProjects left out: none\nOnly what is going on: off\n");
+    let rule = "Left out, by how the title begins: [prive]\nProjects left out: p2\nOnly what is going on: on\n";
+    assert_eq!(command(&["t3", "leave-out", "--title", "[prive]", "--project", "p2", "--only-live", "on"]), rule);
+
+    let start = |exe: &Path, log: &str| {
+        let e = std::fs::File::create(logs.0.join(log)).unwrap();
+        launch(program(exe, &t.0, &["--no-open"]).env("BOARDLINGS_T3_ORIGIN", format!("http://127.0.0.1:{}", f.port)).stderr(e))
+    };
+    let page = [("X-Boardlings", "1"), ("Content-Type", "application/json")];
+    let sorted = |b: &serde_json::Value| {
+        let mut l = titles(b);
+        l.sort();
+        l
+    };
+    let until = async |r: &Running, want: &[&str]| {
+        let mut b = json!(null);
+        for _ in 0..300 {
+            b = raw(r.1, "GET", "/api/board", &[], None).await.json();
+            if b["t3"]["state"] == "connected" && sorted(&b) == want {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("wanted {want:?}, got {b:#}");
+    };
+    let holding = |dir: &Path, word: &str| {
+        let files = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
+        files.filter(|p| std::fs::read(p).unwrap().windows(word.len()).any(|w| w == word.as_bytes())).collect::<Vec<_>>()
+    };
+    let nothing = |word: &str| {
+        for dir in [&t.0, &logs.0] {
+            assert!(holding(dir, word).is_empty(), "{word}: {:?}", holding(dir, word));
+        }
+        assert!(!said.lock().unwrap().contains(word), "{word}");
+    };
+    let r = start(exe(), "first");
+    let url = raw(r.1, "POST", "/api/t3/connect", &page, Some("{}")).await.json()["url"].as_str().unwrap().to_string();
+    assert_eq!(raw(r.1, "GET", &f.approve(&url), &[], None).await.status, 200);
+    until(&r, &["Water the ferns"]).await;
+    f.set(|f| f.threads.push(one("later", "running", "Paint the HEIRLOOM fence", json!({}))));
+    until(&r, &["Paint the HEIRLOOM fence", "Water the ferns"]).await;
+    // More is added to what there is, and a board that runs takes it in by itself.
+    assert!(command(&["t3", "leave-out", "--title", "PAINT", "--project", "p7", "--machine", "m-attic"]).starts_with("Left out, by how the title begins: [prive], PAINT\nProjects left out: p7 on machine m-attic, p2\n"));
+    until(&r, &["Water the ferns"]).await;
+    // An error on the way, with everything that it prints.
+    f.set(|f| f.garbage = true);
+    tokio::time::sleep(std::time::Duration::from_secs(7)).await;
+    f.set(|f| f.garbage = false);
+    until(&r, &["Water the ferns"]).await;
+    command(&["status"]);
+    let safe = Temp::new();
+    command(&["backup", safe.0.to_str().unwrap()]);
+    let copy = copy_in(&safe.0);
+    assert!(holding(&copy, "SENTINEL").is_empty() && holding(&copy, "HEIRLOOM").is_empty() && !holding(&copy, "Water the ferns").is_empty());
+    said.lock().unwrap().push_str(&r.2.join("\n"));
+    // Killed, and not closed in good order: what is in the files is what there was.
+    drop(r);
+    nothing("SENTINEL");
+    nothing("HEIRLOOM");
+    let kept = command(&["t3", "leave-out"]);
+
+    let Some(old) = published("0.5.0") else { return };
+    let r = start(&old, "old");
+    // It does not know the rule. Only a project that was left out goes nowhere there too.
+    until(&r, &["Paint the HEIRLOOM fence", "SENTINEL four", "SENTINEL three", "Water the ferns", "[Privé] SENTINEL one"]).await;
+    assert_eq!(raw(r.1, "POST", "/api/cards", &page, Some("{\"title\":\"Mine\"}")).await.status, 201);
+    drop(r);
+    assert!(!holding(&t.0, "SENTINEL").is_empty(), "the way to look finds what is there");
+    // Back here, what the rule knows goes before T3 Code says anything, and the subagent with its first answer.
+    f.set(|f| f.down = true);
+    let r = start(exe(), "back");
+    assert_eq!(sorted(&raw(r.1, "GET", "/api/board", &[], None).await.json()), ["Mine", "SENTINEL three", "Water the ferns"]);
+    f.set(|f| f.down = false);
+    until(&r, &["Mine", "Water the ferns"]).await;
+    // The file is written again right after the card leaves.
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    drop(r);
+    nothing("SENTINEL");
+    nothing("HEIRLOOM");
+    assert_eq!(command(&["t3", "leave-out"]), kept);
+    assert_eq!(command(&["t3", "leave-out", "--title", "none", "--title", "Other", "--project", "none", "--only-live", "off"]), "Left out, by how the title begins: Other\nProjects left out: none\nOnly what is going on: off\n");
+    // CI looks for this line: a test that was skipped passes too.
+    eprintln!("the rule went to 0.5.0 and came back");
 }

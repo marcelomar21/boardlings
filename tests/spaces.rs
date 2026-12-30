@@ -366,7 +366,7 @@ fn conversations(f: &T3Code, more: Vec<Value>) {
 #[tokio::test(flavor = "multi_thread")]
 async fn conversations_follow_their_project_and_leave_no_trace() {
     let f = t3_code().await;
-    // One that ended a while ago: its card will be gone when the project moves, but not what was said about it.
+    // One that ended a while ago: its card is gone when the project moves, and so is what was said about it.
     let ended = |ago: i64| thread("gone", "completed", json!({ "projectId": "p2", "title": format!("{SECRET} ended"), "settled": true, "settledAt": util::iso(util::now_s() - ago) }));
     conversations(&f, vec![ended(60)]);
     let b = connected(&f).await;
@@ -375,9 +375,9 @@ async fn conversations_follow_their_project_and_leave_no_trace() {
     b.until("it left", |b| b["cards"].as_array().unwrap().len() == 2).await;
     let t = furnish(b).await;
     let b = &t.b;
-    assert!(on_disk(b, "board.db").contains(&format!("{SECRET} ended")));
+    assert!(on_disk(b, "board.db").contains(&format!("{SECRET} chat")) && !on_disk(b, "board.db").contains(&format!("{SECRET} ended")));
     let list = b.get("/api/t3/projects").await.json();
-    assert_eq!(list["projects"], json!([{ "id": "p1", "name": "corner-shop", "space": "main", "machine": "" }, { "id": "p2", "name": "side-garden", "space": "main", "machine": "" }]));
+    assert_eq!(list["projects"], json!([{ "id": "p1", "name": "corner-shop", "space": "main", "machine": "", "left": false }, { "id": "p2", "name": "side-garden", "space": "main", "machine": "", "left": false }]));
 
     let from = seq(b, "main").await;
     let mut l = line(b, &t.main, &format!("since={from}"), "").await;
