@@ -19,7 +19,10 @@ fn exe() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_boardlings"))
 }
 fn run(data: &Path, args: &[&str]) -> (bool, String) {
-    let Output { status, stdout, stderr } = program(exe(), data, args).output().unwrap();
+    run_with(exe(), data, args)
+}
+fn run_with(exe: &Path, data: &Path, args: &[&str]) -> (bool, String) {
+    let Output { status, stdout, stderr } = program(exe, data, args).output().unwrap();
     (status.success(), String::from_utf8(stdout).unwrap() + &String::from_utf8(stderr).unwrap())
 }
 /// Runs a program that was just copied. On Linux, a test that starts another program at that moment
@@ -349,8 +352,18 @@ async fn a_folder_goes_to_the_new_version_and_back() {
     drop(r);
 
     let r = start(&t.0, &[]);
-    assert_eq!(board(&r, "").await.json()["cards"], before);
-    assert_eq!(board(&r, &builder).await.json()["cards"], before);
+    let same = async |auth: &str| {
+        let mut l = board(&r, auth).await.json()["cards"].clone();
+        for c in l.as_array_mut().unwrap() {
+            // What the first version did not have yet, and says nothing about these cards.
+            for new in ["machine", "lostSince"] {
+                assert_eq!(c.as_object_mut().unwrap().remove(new), Some(serde_json::Value::Null));
+            }
+        }
+        l
+    };
+    assert_eq!(same("").await, before);
+    assert_eq!(same(&builder).await, before);
     assert!(run(&t.0, &["space", "new", "Studio"]).0);
     let printer = key(exe(), &["key", "new", "printer", "--space", "studio"]);
     add(&r, "/api/cards?space=studio", "Only in the studio").await;
@@ -403,6 +416,105 @@ async fn conversations_that_the_first_version_mixed_are_apart_again() {
     let r = start(exe());
     let b = raw(r.1, "GET", "/api/board", &[("Authorization", &auth)], None).await;
     assert!(b.status == 200 && !b.body.contains("Autumn poster") && !b.body.contains("t3-poster"), "{}", b.body);
+}
+
+/// Needs version 0.2.0 as it was published: `BOARDLINGS_020=<file> cargo test`. CI downloads it.
+/// It knows one machine only. The rules of the others mean nothing to it, and it must not mistake them for its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_goes_to_several_machines_and_back() {
+    let Some(old) = std::env::var_os("BOARDLINGS_020").map(std::path::PathBuf::from) else { return eprintln!("skipped: BOARDLINGS_020 is not set") };
+    let t = Temp::new();
+    let f = t3_code().await;
+    let one = |id: &str, title: &str, project: &str| thread(id, "running", json!({ "projectId": project, "title": title }));
+    f.set(|f| f.threads = vec![one("a", "Near plants", "p1"), one("b", "Near poster", "p2")]);
+    let start = |exe: &Path| launch(program(exe, &t.0, &["--no-open"]).env("BOARDLINGS_T3_ORIGIN", format!("http://127.0.0.1:{}", f.port)));
+    let page = [("X-Boardlings", "1"), ("Content-Type", "application/json")];
+    let post = async |r: &Running, path: &str, body: serde_json::Value| raw(r.1, "POST", path, &page, Some(&body.to_string())).await;
+    let places = |b: &serde_json::Value| {
+        let mut l: Vec<String> = b["cards"].as_array().unwrap().iter().map(|c| format!("{}>{}", c["title"].as_str().unwrap(), c["space"].as_str().unwrap())).collect();
+        l.sort();
+        l
+    };
+    let until = async |r: &Running, want: &[&str]| {
+        let mut seen = vec![];
+        for _ in 0..300 {
+            let b = raw(r.1, "GET", "/api/board?space=all", &[], None).await.json();
+            seen = places(&b);
+            // Not only what is there, but what a program that just read T3 Code says is there.
+            if seen == want && b["t3"]["state"] == "connected" {
+                return b;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("wanted {want:?}, got {seen:?}");
+    };
+    let r = start(&old);
+    assert_eq!(raw(r.1, "GET", "/health", &[], None).await.json()["version"], "0.2.0");
+    assert_eq!(post(&r, "/api/demo", json!({ "on": false })).await.status, 200);
+    let url = post(&r, "/api/t3/connect", json!({})).await.json()["url"].as_str().unwrap().to_string();
+    assert_eq!(raw(r.1, "GET", &f.approve(&url), &[], None).await.status, 200);
+    until(&r, &["Near plants>main", "Near poster>main"]).await;
+    assert!(run_with(&old, &t.0, &["space", "new", "Studio"]).0 && run_with(&old, &t.0, &["space", "new", "Kitchen"]).0);
+    assert_eq!(post(&r, "/api/t3/projects", json!({ "id": "p2", "space": "studio" })).await.status, 200);
+    assert_eq!(post(&r, "/api/cards", json!({ "title": "Mine" })).await.status, 201);
+    assert_eq!(post(&r, "/api/cards?space=studio", json!({ "title": "Mine too" })).await.status, 201);
+    let before = until(&r, &["Mine too>studio", "Mine>main", "Near plants>main", "Near poster>studio"]).await;
+    let watcher = format!("Bearer {}", String::from_utf8(program(&old, &t.0, &["key", "new", "watcher", "--with-t3"]).output().unwrap().stdout).unwrap().trim());
+    drop(r);
+
+    // The same ids on the other machine, in other spaces.
+    let far = |l: Vec<serde_json::Value>| Far { threads: l, projects: vec![json!({ "id": "p1", "title": "attic-lamp" }), json!({ "id": "p2", "title": "attic-roof" })], ..Default::default() };
+    f.far("m-attic", "Attic", far(vec![one("a", "Attic lamp", "p1"), one("b", "Attic roof", "p2")]));
+    let r = start(exe());
+    let now = until(&r, &["Attic lamp>main", "Attic roof>main", "Mine too>studio", "Mine>main", "Near plants>main", "Near poster>studio"]).await;
+    for c in before["cards"].as_array().unwrap() {
+        let n = find(&now, c["id"].as_str().unwrap());
+        for k in ["title", "space", "source", "createdAt", "project"] {
+            assert_eq!(n[k], c[k], "{k}");
+        }
+    }
+    let mut ready = json!({});
+    for _ in 0..100 {
+        ready = raw(r.1, "GET", "/api/t3/projects", &[], None).await.json();
+        if ready["projects"].as_array().unwrap().len() == 4 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    for (name, space) in [("attic-lamp", "studio"), ("attic-roof", "kitchen")] {
+        let id = ready["projects"].as_array().unwrap().iter().find(|p| p["name"] == name).unwrap()["id"].clone();
+        assert_eq!(post(&r, "/api/t3/projects", json!({ "id": id, "space": space })).await.status, 200);
+    }
+    let apart = ["Attic lamp>studio", "Attic roof>kitchen", "Mine too>studio", "Mine>main", "Near plants>main", "Near poster>studio"];
+    until(&r, &apart).await;
+    drop(r);
+
+    // Back in 0.2.0. It never shows a conversation outside its space, not even before it hears from T3 Code.
+    f.set(|f| f.down = true);
+    let r = start(&old);
+    let look = async |r: &Running| (raw(r.1, "GET", "/api/board", &[("Authorization", &watcher)], None).await.body, places(&raw(r.1, "GET", "/api/board?space=all", &[], None).await.json()));
+    for down in [true, false] {
+        f.set(|f| f.down = down);
+        for _ in 0..if down { 10 } else { 60 } {
+            let (main, all) = look(&r).await;
+            assert!(main.contains("Near plants") && !["Attic", "attic", "Near poster", "m-attic"].iter().any(|w| main.contains(w)), "{main}");
+            assert!(all.iter().all(|c| apart.contains(&c.as_str())), "{all:?}");
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+    until(&r, &["Mine too>studio", "Mine>main", "Near plants>main", "Near poster>studio"]).await;
+    assert_eq!(post(&r, "/api/cards?space=kitchen", json!({ "title": "Added meanwhile" })).await.status, 201);
+    // A rule changed there, and a space deleted there, count here too.
+    assert_eq!(post(&r, "/api/t3/projects", json!({ "id": "p2", "space": "main" })).await.status, 200);
+    drop(r);
+    let r = start(exe());
+    until(&r, &["Added meanwhile>kitchen", "Attic lamp>studio", "Attic roof>kitchen", "Mine too>studio", "Mine>main", "Near plants>main", "Near poster>main"]).await;
+    drop(r);
+    let mut c = program(&old, &t.0, &["space", "delete", "kitchen"]).stdin(Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut c.stdin.take().unwrap(), b"kitchen\n").unwrap();
+    assert!(c.wait().unwrap().success());
+    let r = start(exe());
+    until(&r, &["Attic lamp>studio", "Attic roof>main", "Mine too>studio", "Mine>main", "Near plants>main", "Near poster>main"]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

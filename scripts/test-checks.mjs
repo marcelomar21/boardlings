@@ -112,14 +112,16 @@ test("every package has to have its program", unix, (t) => {
   mkdirSync(join(d, "scripts")); mkdirSync(out); mkdirSync(stubs);
   for (const f of ["scan-packages.sh", "check-binary.mjs"]) cpSync(join(SCRIPTS, f), join(d, "scripts", f));
   // The scanners only run on Linux and are not what is tested here.
-  writeFileSync(join(d, "scripts", "scan-secrets.sh"), "exit 0\n");
-  writeFileSync(join(stubs, "strings"), "#!/bin/sh\necho text\n", { mode: 0o755 });
+  writeFileSync(join(d, "scripts", "scan-secrets.sh"), 'cat "$1"/*/boardlings.txt\n');
+  const bits = "U".repeat(16) + "3".repeat(16);
+  writeFileSync(join(stubs, "strings"), `#!/bin/sh\nprintf '%s\\n' text ${bits} key=${bits} ${bits}4\n`, { mode: 0o755 });
   const pack = (name, file) => { writeFileSync(join(d, file), "a program"); assert.equal(run(d, "tar", ["-czf", join(out, name), file]).status, 0); };
   const scan = () => run(d, "sh", ["scripts/scan-packages.sh", "packages"], { env: { ...env, PATH: stubs + ":" + env.PATH } });
   assert.notEqual(scan().status, 0, "no package at all");
   pack("boardlings-linux-x64.tar.gz", "boardlings");
   let r = scan();
   assert.ok(r.status === 0 && r.said.includes("1 program(s)"), r.said);
+  assert.ok(r.said.includes(`text\nkey=${bits}\n${bits}4\n`), "only the exact table is left out: " + r.said);
   pack("boardlings-macos-arm64.tar.gz", "LICENSE");
   r = scan();
   assert.ok(r.status !== 0 && r.said.includes("boardlings-macos-arm64.tar.gz has no program"), r.said);

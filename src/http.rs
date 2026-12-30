@@ -116,6 +116,7 @@ impl App {
         b["demo"] = json!(s.demo.on());
         b["locked"] = json!(self.locked);
         b["t3"] = if sees.t3 { json!(self.t3.status(Some(&s.id))) } else { Value::Null };
+        sees.trim(&mut b);
         Ok(b)
     }
     /// Every space in one answer, each card and agent with the space it is in. Only for the person.
@@ -195,6 +196,14 @@ pub struct Sees {
     pub t3: bool,
     /// The only space of a key. `None`: every one.
     pub space: Option<String>,
+}
+impl Sees {
+    /// The address of T3 Code may carry the name of a machine, or of a person. On this computer it says nothing, so a key still gets that one.
+    fn trim(&self, v: &mut Value) {
+        if self.space.is_some() && v["t3"]["origin"].as_str().is_some_and(|o| o.starts_with("https:")) {
+            v["t3"]["origin"] = Value::Null;
+        }
+    }
 }
 /// The spaces one request may touch. Routes have no other way to a board.
 #[derive(Clone)]
@@ -300,7 +309,9 @@ async fn t3_find(State(a): S, Input(b): Input) -> Res<Response> {
     if !b["origin"].is_null() && !b["origin"].is_string() {
         return Err(Fail(422, "bad_origin", "The origin has to be text.".into()));
     }
-    Ok(Json(a.t3.find(b["origin"].as_str()).await?).into_response())
+    // On its own task: closing the tab in the middle must not leave the old access half revoked.
+    let done = tokio::spawn(async move { a.t3.find(b["origin"].as_str(), b["replace"] == true).await }).await;
+    Ok(Json(done.unwrap_or_else(|_| Err(Fail(503, "busy", "Something went wrong. Try again.".into())))?).into_response())
 }
 async fn t3_connect(State(a): S) -> Res<Json<Value>> {
     Ok(Json(json!({ "url": a.t3.connect().await? })))
@@ -387,7 +398,9 @@ async fn live(State(a): S, Extension(scope): In, Extension(sees): E, h: HeaderMa
     let (ids, all): (Vec<String>, bool) = (scope.spaces.iter().map(|s| s.id.clone()).collect(), scope.all);
     // The line must not keep a deleted space open.
     drop(scope);
+    let who = sees.clone();
     let change = move |at: &[i64], n: usize, mut v: Value| {
+        who.trim(&mut v);
         let id = if all {
             v["space"] = json!(ids[n]);
             ids.iter().zip(at).map(|(id, s)| format!("{id}:{s}")).collect::<Vec<_>>().join(",")

@@ -314,7 +314,7 @@ async fn conversations_follow_their_project_and_leave_no_trace() {
     let b = &t.b;
     assert!(on_disk(b, "board.db").contains(&format!("{SECRET} ended")));
     let list = b.get("/api/t3/projects").await.json();
-    assert_eq!(list, json!({ "projects": [{ "id": "p1", "name": "corner-shop", "space": "main" }, { "id": "p2", "name": "side-garden", "space": "main" }] }));
+    assert_eq!(list["projects"], json!([{ "id": "p1", "name": "corner-shop", "space": "main", "machine": "" }, { "id": "p2", "name": "side-garden", "space": "main", "machine": "" }]));
 
     let from = seq(b, "main").await;
     let mut l = line(b, &t.main, &format!("since={from}"), "").await;
@@ -427,7 +427,7 @@ async fn disconnecting_forgets_every_space_and_keeps_the_choice() {
     for (space, file) in [("main", "board.db"), ("studio", "space-studio.db")] {
         assert!(!b.get(&format!("/api/board?space={space}")).await.body.contains("t3-") && !on_disk(b, file).contains("t3-p"), "{space}");
     }
-    assert_eq!(b.get("/api/t3/projects").await.json(), json!({ "projects": [] }));
+    assert_eq!(b.get("/api/t3/projects").await.json()["projects"], json!([]));
     // Connected again, what was private stays where the person put it.
     let from = seq(b, "main").await;
     let r = b.send("POST", "/api/t3/connect", json!({})).await;

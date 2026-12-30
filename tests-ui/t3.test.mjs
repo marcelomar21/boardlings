@@ -10,7 +10,7 @@ let browser;
 before(async () => { browser = await launch(); });
 after(() => browser.close());
 
-test("not found, then found at the address the person types; other machines are refused", async (t) => {
+test("not found, then found at the address the person types; plain http to another computer is refused", async (t) => {
   const t3 = await fakeT3(), b = await board(), p = await browser.page();
   t.after(async () => { await p.close(); await b.close(); await t3.close(); });
   await p.go(b.url);
@@ -19,7 +19,12 @@ test("not found, then found at the address the person types; other machines are 
   await p.has("#drawer", "Not affiliated with or endorsed by T3 Code.");
   await p.type("#t3-origin", "http://t3.example.com:3773");
   await p.click(".look button");
-  await p.has("#t3-problem", "on this computer");
+  await p.has("#t3-problem", "http only works for a T3 Code on this computer");
+  for (const bad of ["t3.example.com", "ftp://t3.example.com", "https://user:x@t3.example.com"]) {
+    await p.type("#t3-origin", bad);
+    await p.click(".look button");
+    await p.has("#t3-problem", "Use the address T3 Code shows");
+  }
   await p.type("#t3-origin", t3.origin);
   await p.click(".look button");
   await p.has("#t3-now", "T3 Code is running");
@@ -115,7 +120,7 @@ test("connect, watch, lose, find again, expire, connect again, disconnect", asyn
   assert.equal(t3.revoked, 2, "once after the 401, once now");
   await p.key("Escape");
   await p.until("only the person's card is left", () => [...document.querySelectorAll(".card h3")].map((x) => x.textContent).join() === "My own card");
-  assert.deepEqual([...t3.calls].sort(), ["t3_project_list", "t3_thread_list"], "no conversation was opened");
+  assert.deepEqual([...t3.calls].sort(), ["t3_environment_links", "t3_project_list", "t3_thread_list"], "no conversation was opened");
   assert.deepEqual(p.problems, []);
 });
 

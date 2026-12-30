@@ -109,7 +109,7 @@ test("no inline script or style, no markup made from text, nothing from other si
   for (const [name, text] of Object.entries(files)) {
     if (/\.html$/.test(name)) { assert.doesNotMatch(text, /<style|\sstyle=|\son\w+=|<script(?![^>]*\ssrc=)/i, name); assert.match(text, /default-src 'none'; script-src 'self'; style-src 'self'/, name); }
     if (/\.js$/.test(name)) assert.doesNotMatch(text, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function|setAttribute\("style"/, name);
-    const outside = (text.match(/https?:\/\/[^\s"'`)]+/g) || []).filter((u) => !u.startsWith("http://www.w3.org/") && u !== "https://." && u !== "http://localhost:3773" && u !== "http://localhost:3773.");
+    const outside = (text.match(/https?:\/\/[^\s"'`)]+/g) || []).filter((u) => !u.startsWith("http://www.w3.org/") && u !== "https://." && !["https://,", "http://localhost", "http://localhost:3773"].includes(u));
     assert.deepEqual(outside, [], name);
   }
 });
