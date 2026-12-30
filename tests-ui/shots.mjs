@@ -1,11 +1,11 @@
-// Pictures of the page in its main situations, with made-up data: node tests-ui/shots.mjs <folder>
+// Pictures of the page in its main situations, with made-up data: node tests-ui/shots.mjs <folder> [part of a name]
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { launch, sleep } from "./browser.mjs";
 import { board } from "./board.mjs";
 import { fakeT3, thread } from "./fake-t3.mjs";
 
-const out = process.argv[2];
+const out = process.argv[2], only = process.argv[3] || "";
 if (!out) throw new Error("Give the folder for the pictures.");
 mkdirSync(out, { recursive: true });
 const sizes = { computer: { width: 1440, height: 900, scale: 2 }, "390": { width: 390, height: 844, scale: 2, touch: true } };
@@ -29,9 +29,21 @@ const shared = await board({ demo: false });
 shared.command(["space", "rename", "main", "Home"]);
 shared.command(["space", "new", "Studio"]);
 for (const [space, title, column] of [["main", "Pick a color for the hallway", "you"], ["main", "Buy soil for the balcony", "next"], ["studio", "Approve the autumn poster", "you"], ["studio", "Choose the paper", "you"], ["studio", "Write the release notes", "next"]]) await shared.ask("POST", "/api/cards?space=" + space, { title, column });
+const work = await board({ demo: false });
+await work.ask("PATCH", "/api/rules", { owner: "Ana", personTag: "needs-ana", asks: ["context", "deliver", { name: "Budget", example: "Up to 200, with the delivery." }] });
+const brief = { context: "The door has no sign, and people ask next door.", deliver: "A sign with the name and the hours.", budget: "Up to 200." };
+for (const c of [
+  { title: "Sign the lease of the workshop", for: "agent", brief, tags: ["needs-ana", "paper"], assignee: "Ana", due: "2026-02-03", nextStep: "Read the second page again", note: "The owner of the building wants it back this week." },
+  { title: "Make a sign for the door", for: "agent", brief: { context: brief.context } },
+  { title: "Compare three printers", for: "agent", brief, due: "2099-04-12", assignee: "Rui", tags: ["paper"] },
+  { title: "Water the ferns" },
+  { title: "Pick the paper", waitingFor: "Rui", nextStep: "Ask for a sample" },
+  { title: "Call the electrician", column: "waiting" },
+]) await work.ask("POST", "/api/cards", c);
 const pick = (name) => async (p) => { await p.click(".space-pick", name); await cards(p); };
 const wrong = [];
 async function shoot(name, b, how, steps = []) {
+  if (!name.includes(only)) return;
   const p = await browser.page(how);
   await p.go(b.url);
   await p.until("content", () => document.querySelector(".column, #form"));
@@ -39,31 +51,12 @@ async function shoot(name, b, how, steps = []) {
   await sleep(700);
   // A picture of a panel without the panel is worse than none.
   const panelOpen = await p.run(() => !!document.getElementById("drawer")?.open);
-  if (panelOpen !== /panel|not-found|expired|-card-|portuguese/.test(name)) throw new Error(`${name}: the panel is ${panelOpen ? "open" : "closed"}`);
+  if (panelOpen !== /panel|not-found|expired|-card-|portuguese|settings/.test(name)) throw new Error(`${name}: the panel is ${panelOpen ? "open" : "closed"}`);
   await p.shot(join(out, name + ".png"));
   wrong.push(...p.problems.map((x) => name + ": " + x));
   await p.close();
 }
-const tab = (view) => (p) => p.run((v) => document.querySelector(`.tab[data-view="${v}"]`).click(), view), panel = (p) => p.click("#t3-open"), cards = (p) => p.until("cards", () => document.querySelector(".card"));
-try {
-  await Promise.all(Object.entries(sizes).flatMap(([size, how]) => [false, true].map(async (dark) => {
-    const look = `${size}-${dark ? "dark" : "light"}`, page = { ...how, dark };
-    await shoot(`board-${look}`, demo, page, [cards, tab("working")]);
-    await shoot(`t3-panel-${look}`, found, page, [panel]);
-    await shoot(`t3-connected-${look}`, linked, page, [cards, tab("you")]);
-    await shoot(`t3-connected-panel-${look}`, linked, page, [panel]);
-    await shoot(`spaces-everything-${look}`, shared, page, [cards]);
-    if (dark) return;
-    await shoot(`t3-not-found-${look}`, demo, page, [panel]);
-    await shoot(`empty-${look}`, empty, page);
-    await shoot(`new-card-${look}`, empty, page, [(p) => p.click("#new")]);
-    await shoot(`mirror-card-${look}`, linked, page, [(p) => p.click(".card-open", "Rename")]);
-    await shoot(`own-card-${look}`, linked, page, [cards, tab("next"), (p) => p.click(".card-open", "Call the printer")]);
-    await shoot(`spaces-studio-${look}`, shared, page, [pick("Studio")]);
-    await shoot(`spaces-new-card-${look}`, shared, page, [(p) => p.click("#new")]);
-    await shoot(`enter-${look}`, locked, page);
-    await shoot(`portuguese-${look}`, linked, { ...page, language: "pt-BR" }, [cards, panel]);
-  })));
+async function rest() {
   await shoot("small-window-1024", demo, { width: 1024, height: 768, scale: 2 }, [cards]);
   const p = await browser.page({ ...sizes.computer, scale: 1 });
   await p.go(demo.url);
@@ -75,9 +68,38 @@ try {
   await linked.ask("GET", "/api/board");
   await sleep(4000);
   for (const [size, how] of Object.entries(sizes)) await shoot(`t3-expired-${size}-light`, linked, how, [panel]);
+}
+const tab = (view) => (p) => p.run((v) => document.querySelector(`.tab[data-view="${v}"]`).click(), view), panel = (p) => p.click("#t3-open"), cards = (p) => p.until("cards", () => document.querySelector(".card"));
+try {
+  await Promise.all(Object.entries(sizes).flatMap(([size, how]) => [false, true].map(async (dark) => {
+    const look = `${size}-${dark ? "dark" : "light"}`, page = { ...how, dark };
+    await shoot(`board-${look}`, demo, page, [cards, tab("working")]);
+    await shoot(`t3-panel-${look}`, found, page, [panel]);
+    await shoot(`t3-connected-${look}`, linked, page, [cards, tab("you")]);
+    await shoot(`t3-connected-panel-${look}`, linked, page, [panel]);
+    await shoot(`spaces-everything-${look}`, shared, page, [cards]);
+    await shoot(`work-board-${look}`, work, page, [cards, tab("you")]);
+    await shoot(`work-open-card-${look}`, work, page, [cards, tab("next"), (p) => p.click(".card-open", "Compare three")]);
+    await shoot(`work-only-you-card-${look}`, work, page, [cards, tab("you"), (p) => p.click(".card-open", "Sign the lease")]);
+    await shoot(`work-draft-card-${look}`, work, page, [cards, tab("you"), (p) => p.click(".card-open", "Make a sign")]);
+    await shoot(`work-missing-card-${look}`, work, page, [(p) => p.click("#new"), (p) => p.click(".choice", "For an agent"), (p) => p.type("#field-title", "Paint the back wall"), (p) => p.type("#field-ask-context", "The paint is peeling next to the window.")]);
+    await shoot(`work-settings-${look}`, work, page, [cards, (p) => p.click("#settings")]);
+    await shoot(`work-portuguese-card-${look}`, work, { ...page, language: "pt-BR" }, [(p) => p.click("#new"), (p) => p.click(".choice", "Para um agente"), (p) => p.type("#field-title", "Pintar a parede dos fundos")]);
+    if (dark) return;
+    await shoot(`t3-not-found-${look}`, demo, page, [panel]);
+    await shoot(`empty-${look}`, empty, page);
+    await shoot(`new-card-${look}`, empty, page, [(p) => p.click("#new")]);
+    await shoot(`mirror-card-${look}`, linked, page, [(p) => p.click(".card-open", "Rename")]);
+    await shoot(`own-card-${look}`, linked, page, [cards, tab("next"), (p) => p.click(".card-open", "Call the printer")]);
+    await shoot(`spaces-studio-${look}`, shared, page, [pick("Studio")]);
+    await shoot(`spaces-new-card-${look}`, shared, page, [(p) => p.click("#new")]);
+    await shoot(`enter-${look}`, locked, page);
+    await shoot(`portuguese-${look}`, linked, { ...page, language: "pt-BR" }, [cards, panel]);
+  })));
+  if (!only) await rest();
 } finally {
   await browser.close();
-  await Promise.all([demo, empty, linked, found, locked, shared].map((b) => b.close()));
+  await Promise.all([demo, empty, linked, found, locked, shared, work].map((b) => b.close()));
   await t3.close();
 }
 console.log(wrong.length ? wrong.join("\n") : "The console was clean in every picture.");

@@ -72,17 +72,17 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
       area.dataset.name = ask.name;
       answers.set(ask.id, area);
       const mark = ask.old ? null : h("span", { class: "mark", data: { ask: ask.id } });
-      return labeled("ask-" + ask.id, ask.name, area, { hint: ask.example && t("exampleIs", { example: ask.example }), extra: mark });
+      return labeled("ask-" + ask.id, ask.name, area, { hint: ask.example && (fresh || !area.value.trim()) && t("exampleIs", { example: ask.example }), extra: mark });
     }));
     if (at) { const again = document.getElementById(at[0]); again?.focus(); again?.setSelectionRange(at[1], at[1]); }
   }
   const lacking = () => (forAgent() ? asksOf(where()).filter((x) => !answers.get(x.id)?.value.trim()) : []);
 
   // ---- the parts that open when wanted ----
-  const summary = h("span", { class: "hint" }), more = h("details", { class: "fold more" }, h("summary", {}, t("more"), summary));
+  const summary = h("span", { class: "hint" }), more = h("details", { class: "fold extra" }, h("summary", {}, t("more"), summary));
   const waitField = field("waitingFor", "fieldWaitingFor", waitingFor, { optional: true, hint: "fieldWaitingForHint" }), columnField = field("column", "fieldColumn", column);
   const status = h("p", { class: "standing", role: "status" });
-  const go = h("button", { class: "button strong" }), notice = h("p", { class: "notice", role: "status" }), foot = h("div", { class: "actions" });
+  const go = h("button", { class: "button strong" }), notice = h("p", { class: "notice", role: "status" }), foot = h("div", { class: "actions keep" });
   const say = (el, value) => { if (el.textContent !== value) el.textContent = value; }; // a screen reader hears it only when it changes
   /** Shows what goes with what was typed so far. */
   function follow() {

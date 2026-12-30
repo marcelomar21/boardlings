@@ -14,12 +14,12 @@ export function rulesForm(first, submit, { explain, shut }) {
   const boxes = Object.fromEntries(KNOWN.map((id) => [id, h("input", { type: "checkbox", value: id })]));
   const owner = h("input", { type: "text", maxlength: 80, autocomplete: "off" }), tag = h("input", { type: "text", maxlength: 30, autocomplete: "off" });
   const own = h("ol", { class: "own" }), plus = button("askAdd", () => { add({}); follow(); own.lastElementChild.querySelector("input").focus(); });
-  const notice = h("p", { class: "notice", role: "status" }), problem = h("p", { class: "problem", role: "alert" }), go = h("button", { class: "button strong", text: t("save") }), foot = h("div", { class: "actions" }, go);
+  const notice = h("p", { class: "notice", role: "status" }), problem = h("p", { class: "problem", role: "alert" }), go = h("button", { class: "button strong", text: t("save") }), foot = h("div", { class: "actions keep" }, go);
 
   function add({ id = "", name = "", example = "" }) {
     const ask = h("input", { type: "text", maxlength: 40, autocomplete: "off", class: "own-name" }), like = h("input", { type: "text", maxlength: 200, autocomplete: "off", class: "own-like" });
     ask.value = name; like.value = example || "";
-    const row = h("li", { data: { id } }, ask, like, h("button", { type: "button", class: "button square", on: { click: () => { const near = row.previousElementSibling || row.nextElementSibling; row.remove(); follow(); (near ? near.querySelector("input") : plus).focus(); } } }, icon("close")));
+    const row = h("li", { data: { id } }, h("span", { class: "hint", "aria-hidden": "true" }), ask, like, h("button", { type: "button", class: "button square", on: { click: () => { const near = row.previousElementSibling || row.nextElementSibling; row.remove(); follow(); (near ? near.querySelector("input") : plus).focus(); } } }, icon("close")));
     own.append(row);
   }
   /** Numbers the questions, for whoever does not see where they are. */
@@ -28,7 +28,7 @@ export function rulesForm(first, submit, { explain, shut }) {
     own.hidden = !rows.length;
     for (const [i, row] of rows.entries()) {
       const [ask, like] = row.querySelectorAll("input"), n = i + 1;
-      ask.setAttribute("aria-label", t("askName", { n })); ask.placeholder = t("askName", { n });
+      ask.setAttribute("aria-label", t("askName", { n })); row.querySelector(".hint").textContent = t("askName", { n });
       like.setAttribute("aria-label", t("askLike", { n })); like.placeholder = t("askLike", { n });
       row.querySelector("button").setAttribute("aria-label", t("askRemove", { n })); row.querySelector("button").title = t("askRemove", { n });
     }

@@ -98,7 +98,7 @@ test("what is being written survives closing, reloading and changing one's mind"
   await p.click(".choice", "For an agent");
   await p.type("#field-title", "Half a thought");
   await p.type("#field-ask-deliver", "Something with <b>bold</b>");
-  await p.click(".more > summary");
+  await p.click(".extra > summary");
   await p.run(() => { const e = document.getElementById("field-due"); e.value = "2027-02-03"; e.dispatchEvent(new Event("input", { bubbles: true })); });
   await p.key("Escape");
   await closed(p);
@@ -114,7 +114,7 @@ test("what is being written survives closing, reloading and changing one's mind"
   assert.deepEqual(await values(), all);
   // For me, and then for an agent after all.
   await p.click(".choice", "For me");
-  assert.equal(await go(p), "Add");
+  assert.equal(await go(p), "Add card");
   await p.key("Escape");
   await p.click("#new");
   await p.click(".choice", "For an agent");
@@ -152,7 +152,7 @@ test("only the person settles it: said on the card, and out of the queue", async
   const { id } = await agent("card_add", { title: "Sign the lease", tags: ["needs-ana"] });
   await lands(p, "Sign the lease", "next");
   await p.click(".card-open", "Sign the lease");
-  await p.click(".more > summary");
+  await p.click(".extra > summary");
   assert.equal(await p.run(() => document.getElementById("field-tags").value), "needs-ana");
   await p.type("#field-assignee", "Ana");
   await p.click(".drawer .button.strong", "Save");
@@ -185,8 +185,8 @@ test("the fields show only when they are filled, and a date that passed says so"
   await p.has(".card", "Overdue: ");
   assert.ok(await p.run(() => document.querySelector('.due[data-late="true"] svg') && !document.querySelector("#board img")), "a sign and words, not only a color");
   await p.click(".card-open", "Full");
-  assert.deepEqual(await p.run((x) => [document.querySelectorAll("#drawer img").length, document.getElementById("field-nextStep").value === x, document.getElementById("field-ask-deliver").value === x, document.querySelector(".more").open, document.querySelector(".facts").getClientRects().length]), [0, true, true, false, 0]);
-  await p.has(".more > summary", "Jan 2, 2020");
+  assert.deepEqual(await p.run((x) => [document.querySelectorAll("#drawer img").length, document.getElementById("field-nextStep").value === x, document.getElementById("field-ask-deliver").value === x, document.querySelector(".extra").open, document.querySelector(".facts").closest("details").open], bad), [0, true, true, false, false]);
+  await p.has(".extra > summary", "Jan 2, 2020");
   // A wrong link inside the closed part opens it.
   await p.run(() => { document.getElementById("field-link").value = "nope"; });
   await p.click(".drawer .button.strong", "Save");
@@ -283,14 +283,14 @@ test("by keyboard and by ear", async (t) => {
 
 for (const [language, dark] of [["en-US", true], ["pt-BR", false]]) test(`390 px in ${language}: the settings and a full card fit`, async (t) => {
   const { b, p } = await scene(t, { page: { ...PHONE, language, dark } });
-  await b.ask("PATCH", "/api/rules", { owner: "Ana", personTag: "needs-ana", asks: ["context", "deliver", "check", { name: "A question with a rather long name, still", example: "An example. ".repeat(16) }] });
+  await b.ask("PATCH", "/api/rules", { owner: "Ana", personTag: "needs-ana", asks: ["context", "deliver", "check", { name: "A question with a rather long name", example: "An example. ".repeat(16) }] });
   await b.ask("POST", "/api/cards", { title: "Everything filled in", for: "agent", due: "2020-01-02", assignee: "Ana", tags: ["needs-ana", "a-tag-without-a-single-space-x", "paper"], nextStep: "Compare the three offers", column: "you" });
   await p.click('.tab[data-view="you"]');
   await p.has(".card", language === "pt-BR" ? "Só você resolve" : "Only you can settle this");
   assert.ok(await p.run(() => document.documentElement.scrollWidth <= innerWidth));
   await p.click(".card-open", "Everything");
   assert.notEqual(await p.run(() => document.activeElement.id), "field-title", "the keyboard of the phone stays down");
-  await p.click(".more > summary");
+  await p.click(".extra > summary");
   assert.deepEqual(await fits(p), []);
   await p.key("Escape");
   await p.click("#settings");

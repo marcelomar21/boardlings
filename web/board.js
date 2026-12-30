@@ -114,7 +114,7 @@ function fillCard(node, card) {
   if (step && card.column !== "done") parts.push(h("p", { class: "step", text: step }));
   if (card.nextStep && card.column !== "done") parts.push(h("p", { class: "step", text: t("nextIs", { step: card.nextStep }) }));
   const small = [
-    card.for === "agent" && ["you", "next"].includes(card.column) && h("li", {}, icon("working"), h("span", { text: t("forAgents") })),
+    card.for === "agent" && card.column === "next" && h("li", {}, icon("working"), h("span", { text: t("forAgents") })),
     due && h("li", { class: "due", data: { late: String(due.late) } }, icon(due.late ? "failed" : "day"), h("span", { text: due.text })),
     card.assignee && h("li", { title: t("inCharge", { name: card.assignee }) }, icon("person"), h("span", { class: "sr", text: t("inCharge", { name: "" }) }), h("span", { text: card.assignee })),
     ...(card.tags || []).map((tag) => h("li", { class: "tagged", title: t("tagged", { tag }) }, h("span", { text: tag }))),
