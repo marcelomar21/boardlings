@@ -4,6 +4,7 @@ use boardlings::{paths, t3, util};
 use common::*;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::time::Duration;
 
 fn token_file(b: &Board) -> std::path::PathBuf {
     b.dir.0.join(paths::TOKEN)
@@ -68,7 +69,7 @@ async fn conversations_become_cards_and_follow_along() {
     }
     // Nothing changed, so nothing is announced.
     let seq = b.state().await["seq"].clone();
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(b.state().await["seq"], seq);
     // It ends: the card is done and the character leaves.
     let mut live = Live::open(b.port, &format!("/api/live?since={seq}"), "").await;
@@ -318,8 +319,8 @@ async fn what_is_left_to_revoke_stays_until_the_person_acts() {
     let looks = async || {
         let (t, from) = (std::time::Instant::now(), f.on.lock().unwrap().asked);
         while f.on.lock().unwrap().asked < from + 8 {
-            assert!(t.elapsed() < std::time::Duration::from_secs(10), "it stopped looking");
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            assert!(t.elapsed() < Duration::from_secs(10), "it stopped looking");
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
     let told = |s: &Value| s["t3"]["message"].as_str().is_some_and(|m| m.contains("Revoke Boardlings there"));
@@ -372,7 +373,7 @@ async fn the_token_never_goes_to_another_user() {
     let s = b.until("lost", |b| b["t3"]["state"] == "lost").await;
     assert!(s["t3"]["message"].as_str().unwrap().contains("Another user"), "{}", s["t3"]);
     let asked = f.on.lock().unwrap().asked;
-    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(f.on.lock().unwrap().asked, asked, "nothing was sent");
     // The token is still there for when T3 Code is back.
     assert!(token_file(&b).exists());
@@ -411,7 +412,7 @@ async fn a_slow_t3_code_is_not_called_another_user() {
     let said = |s: &Value| s["message"].as_str().unwrap_or("").contains("could not confirm in time");
     assert!(said(&s["t3"]), "{}", s["t3"]);
     let asked = f.on.lock().unwrap().asked;
-    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!((f.on.lock().unwrap().asked, token_file(&b).exists()), (asked, true), "nothing was sent, and the token waits");
     SLOW.lock().unwrap().remove(&f.port);
     b.until("back", |b| b["t3"]["state"] == "connected").await;
@@ -522,22 +523,41 @@ async fn looking_again_hurries_the_next_try() {
     f.set(|f| f.down = true);
     b.until("lost", |b| b["t3"]["state"] == "lost").await;
     // By now the wait between two tries is almost five seconds long.
-    tokio::time::sleep(std::time::Duration::from_millis(4000)).await;
+    tokio::time::sleep(Duration::from_millis(4000)).await;
     f.set(|f| f.down = false);
     let t = std::time::Instant::now();
     assert_eq!(b.send("POST", "/api/t3/find", json!({})).await.status, 200);
     b.until("back", |b| b["t3"]["state"] == "connected").await;
-    assert!(t.elapsed() < std::time::Duration::from_millis(2500), "{:?}", t.elapsed());
+    assert!(t.elapsed() < Duration::from_millis(2500), "{:?}", t.elapsed());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_slow_check_does_not_slow_the_board_down() {
     let f = t3_code().await;
-    LATE.lock().unwrap().insert(f.port, std::time::Duration::from_millis(900));
+    LATE.lock().unwrap().insert(f.port, Duration::from_millis(900));
     let b = connected(&f).await;
     let t = std::time::Instant::now();
     f.set(|f| f.threads = vec![thread("a", "running", json!({}))]);
     b.until("the news", |b| !find(b, "t3-a").is_null()).await;
     // Ten times the check would be nine seconds of silence.
-    assert!(t.elapsed() < std::time::Duration::from_secs(4), "{:?}", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_connection_does_not_wait_for_the_old_one() {
+    let f = t3_code().await;
+    f.far("m-far", "Far", Far { threads: vec![thread("b", "running", json!({}))], ..Default::default() });
+    // What waits for its turn is not waited for either.
+    let b = connected_with(&f, Setup { machines: Some(20_000), ..Default::default() }).await;
+    b.until("the far one", |b| b["cards"].as_array().unwrap().len() == 1).await;
+    f.set(|f| (f.slow, f.threads) = (Duration::from_secs(9), vec![thread("a", "running", json!({}))]));
+    while f.on.lock().unwrap().waiting == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    b.send("POST", "/api/t3/disconnect", json!({})).await;
+    f.set(|f| f.slow = Duration::ZERO);
+    let t = std::time::Instant::now();
+    connect(&b, &f).await;
+    b.until("both", |b| b["cards"].as_array().unwrap().len() == 2).await;
+    assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
 }

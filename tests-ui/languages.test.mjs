@@ -65,7 +65,7 @@ test("pt-BR: what a person or an agent wrote is never translated, even in the wo
   await b.ask("PATCH", "/api/cards/demo-6", { column: "waiting", note: "Follow the system setting by default." });
   await p.until("the changes", () => document.querySelector('[data-column="waiting"] .card[data-id="main/demo-6"]'));
   assert.deepEqual([await title("demo-7"), await title("demo-8"), await title("demo-6"), await title("demo-9")], ["Remove the old login screen", "Write the release notes for version 2.4", pt("Export invoices as CSV"), pt("Remove the old login screen")]);
-  const note = async (id) => { await p.click(`.card[data-id="main/${id}"] .card-open`); const written = await p.run(() => document.getElementById("field-note").value); await p.key("Escape"); return written; };
+  const note = async (id) => { await p.click(`.card[data-id="main/${id}"] .card-open`); await p.until("the card open", () => document.getElementById("field-note")); const written = await p.run(() => document.getElementById("field-note").value); await p.key("Escape"); return written; };
   assert.deepEqual([await note("demo-7"), await note("demo-6"), await note("demo-2")], ["Waiting for the full test run.", "Follow the system setting by default.", pt("Follow the system setting by default.")]);
 
   await b.ask("POST", "/api/demo", { on: false });

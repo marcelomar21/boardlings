@@ -18,8 +18,9 @@ case "$build" in windows-*) here=$(cygpath -w "$PWD") home=$(cygpath -w "$HOME")
 flags="--remap-path-prefix=$home=/user${sep}--remap-path-prefix=$here=/boardlings"
 case "$build" in windows-*)
   flags="$flags${sep}-Ctarget-feature=+crt-static"
-  # The same for the C code, which names its own files in its errors. Git Bash must not rewrite the path.
-  export CFLAGS="-d1trimfile:$home\\" MSYS2_ENV_CONV_EXCL=CFLAGS ;;
+  # The same for the C code, which names its own files in its errors, with the long path or with the
+  # short one (RUNNER~1). Git Bash must not rewrite them.
+  export CFLAGS="-d1trimfile:$home\\ -d1trimfile:$(cygpath -d "$HOME")\\" MSYS2_ENV_CONV_EXCL=CFLAGS ;;
 esac
 CARGO_ENCODED_RUSTFLAGS=$flags cargo build --release --locked --target "$target"
 node scripts/check-binary.mjs "target/$target/release/boardlings$ext"

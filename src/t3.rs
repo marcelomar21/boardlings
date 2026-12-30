@@ -189,6 +189,8 @@ pub struct T3 {
     access: Arc<Access>,
     inner: Mutex<Inner>,
     wake: Notify,
+    /// A connection began or ended: `Inner::turn` is another.
+    turned: Notify,
 }
 #[derive(Debug, PartialEq)]
 enum Trouble {
@@ -370,7 +372,7 @@ impl T3 {
         let machines = machines.into_inner().unwrap_or_default();
         let status = Status { state: if saved.is_some() { Link::Connecting } else { Link::NotFound }, origin: origin.as_ref().map(Origin::to_string), since: Some(util::now()), threads: 0, message: None, code: None };
         let inner = Inner { status, counts: HashMap::new(), projects: BTreeMap::new(), me, home, cards: None, machines, left_out: 0, listed: false, origin, saved, turn: 0, pending: HashMap::new() };
-        Ok(Self { config, spaces, access, inner: Mutex::new(inner), wake: Notify::new() })
+        Ok(Self { config, spaces, access, inner: Mutex::new(inner), wake: Notify::new(), turned: Notify::new() })
     }
     /// What a space may know: the number of conversations is its own. `None` counts them all.
     pub fn status(&self, space: Option<&str>) -> Status {
@@ -499,6 +501,7 @@ impl T3 {
     }
     fn drop_token(&self, i: &mut Inner) -> Option<Saved> {
         i.turn += 1;
+        self.turned.notify_waiters();
         i.forget_machines();
         if let Some(Err(_)) = self.config.token.as_ref().map(|p| paths::remove(p)) {
             eprintln!("could not delete the T3 Code token file in the data folder; delete it by hand");
@@ -724,6 +727,7 @@ impl T3 {
             let wrote = free && self.config.token.as_ref().is_some_and(|f| serde_json::to_string(&saved).is_ok_and(|s| paths::write_private(f, &s).is_ok()));
             if wrote {
                 i.turn += 1;
+                self.turned.notify_waiters();
                 i.origin = Some(p.doors.origin.clone());
                 i.saved = Some(saved);
                 i.pending.clear();
@@ -812,9 +816,13 @@ impl T3 {
             let got = if util::now_s() >= s.expires {
                 Err(Trouble::Expired)
             } else {
-                match self.who(reader, &s, &o, turn).await {
-                    Ok(()) => reader.read(&s).await,
-                    Err(t) => Err(t),
+                let read = async {
+                    self.who(reader, &s, &o, turn).await?;
+                    reader.read(&s).await
+                };
+                match self.during(turn, read).await {
+                    Some(got) => got,
+                    None => continue,
                 }
             };
             let took = began.elapsed().saturating_sub(std::mem::take(&mut reader.line.opening));
@@ -930,10 +938,10 @@ impl T3 {
             };
             self.follow_all(&mut tasks, turn);
             if listed {
-                tokio::time::sleep(self.config.machines).await;
+                self.during(turn, tokio::time::sleep(self.config.machines)).await;
             }
             let reader = reader.get_or_insert_with(|| Reader::new(&o, self.config.owner, None));
-            let got = reader.links(&s).await;
+            let Some(got) = self.during(turn, reader.links(&s)).await else { continue };
             let old = matches!(got, Ok(None));
             {
                 let mut i = lock(&self.inner);
@@ -957,7 +965,7 @@ impl T3 {
             self.follow_all(&mut tasks, turn);
             if old {
                 // It takes an update of T3 Code for this to change.
-                tokio::time::sleep(self.config.machines * 4).await;
+                self.during(turn, tokio::time::sleep(self.config.machines * 4)).await;
             }
         }
     }
@@ -982,7 +990,7 @@ impl T3 {
             if ready {
                 let began = Instant::now();
                 let r = reader.get_or_insert_with(|| Reader::new(&o, self.config.owner, Some(id.clone())));
-                let got = if expired { Err(Trouble::Expired) } else { tokio::time::timeout(FAR_TIME, r.read(&s)).await.unwrap_or(Err(Trouble::Down)) };
+                let got = if expired { Err(Trouble::Expired) } else { self.during(turn, tokio::time::timeout(FAR_TIME, r.read(&s))).await.and_then(Result::ok).unwrap_or(Err(Trouble::Down)) };
                 let (good, took) = (got.is_ok(), began.elapsed().saturating_sub(std::mem::take(&mut r.line.opening)));
                 self.take_machine(&id, turn, got, &r.projects, &mut fails);
                 if !good {
@@ -1067,6 +1075,19 @@ impl T3 {
             }
         };
         Some(rest)
+    }
+    /// Leaves `work` as soon as the connection it belongs to is over: nothing more is asked with that token, and the next connection does not wait for it.
+    async fn during<T>(&self, turn: u64, work: impl std::future::Future<Output = T>) -> Option<T> {
+        let mut over = std::pin::pin!(self.turned.notified());
+        over.as_mut().enable();
+        if lock(&self.inner).turn != turn {
+            return None;
+        }
+        tokio::select! {
+            biased;
+            _ = over => None,
+            r = work => Some(r),
+        }
     }
     /// Sleeps, but wakes up for a new connection.
     async fn nap(&self, d: Duration) {

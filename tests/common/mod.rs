@@ -261,6 +261,10 @@ pub struct Fake {
     /// The authorization headers and the bodies that came to doors nobody should have used.
     pub leaked: Vec<String>,
     pub threads: Vec<Value>,
+    /// How long it takes to answer about its own machine.
+    pub slow: Duration,
+    /// The questions that found it slow.
+    pub waiting: usize,
     pub scope: String,
     pub down: bool,
     /// Requests that arrived, whatever the answer.
@@ -379,9 +383,13 @@ async fn token(State(f): F, Form(b): Form<HashMap<String, String>>) -> Response 
 async fn tools(State(f): F, h: HeaderMap, Json(m): Json<Value>) -> Response {
     let args = m["params"]["arguments"].clone();
     let machine = args["environmentId"].as_str().map(String::from);
-    if let Some(slow) = machine.as_ref().and_then(|m| f.on.lock().unwrap().far.get(m).map(|m| m.slow)) {
-        tokio::time::sleep(slow).await;
-    }
+    let slow = {
+        let mut f = f.on.lock().unwrap();
+        let slow = machine.as_ref().map_or(f.slow, |m| f.far.get(m).map_or(Duration::ZERO, |m| m.slow));
+        f.waiting += usize::from(slow > Duration::ZERO);
+        slow
+    };
+    tokio::time::sleep(slow).await;
     let mut f = f.on.lock().unwrap();
     let bearer = h.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("").to_string();
     if f.deny || !f.tokens.contains(&bearer) {
@@ -520,11 +528,14 @@ pub async fn connected(f: &T3Code) -> Board {
 }
 pub async fn connected_with(f: &T3Code, s: Setup) -> Board {
     let b = board(Setup { t3: Some(f.port), background: true, ..s }).await;
+    connect(&b, f).await;
+    b
+}
+pub async fn connect(b: &Board, f: &T3Code) {
     let r = b.send("POST", "/api/t3/connect", json!({})).await;
     assert_eq!(r.status, 200, "{}", r.body);
     let back = f.approve(r.json()["url"].as_str().unwrap());
     let r = b.get(&back).await;
     assert_eq!(r.status, 200, "{}", r.body);
     b.until("connected", |b| b["t3"]["state"] == "connected").await;
-    b
 }
