@@ -8,7 +8,7 @@ import { doorsView } from "/doors.js";
 import { author, comments, history } from "/talk.js";
 import { archive, proofOf, storable } from "/archive.js";
 import { resting } from "/resting.js";
-import { drawMachines, machineOf, lostText } from "/machines.js";
+import { drawMachines, leaveForm, machineOf, lostText } from "/machines.js";
 import { S, many, guest, settles, current, spaceName, columnName, agentStateName, reasonName, pullLabel, linkName, stepOf, toast, cardEl, whyLines, missingNames } from "/board.js";
 
 let act = {}, view = null; // view: { kind: "card" | "new" | "finish" | "archive" | "resting" | "t3" | "rules" | "doors", id, ... }
@@ -193,8 +193,10 @@ let blocked = false; // the browser did not open it
 const drawPlaces = () => { const mine = view; return drawMachines(mine, () => view === mine, act, explain); };
 
 export function openT3() {
-  openWith({ kind: "t3", key: null }, t("t3Title"),
+  const leave = leaveForm(act, { explain, shut });
+  openWith({ kind: "t3", key: null, leave, dirty: leave.dirty, ask: leave.ask }, t("t3Title"),
     h("div", { id: "t3-now" }),
+    leave.el,
     h("section", { class: "places", id: "t3-places", hidden: true }),
     h("section", { class: "reads" },
       h("div", {}, h("h3", { text: t("t3ReadsHead") }), h("ul", { class: "yes" }, ...t("t3Reads").map((x) => h("li", {}, icon("done"), h("span", { text: x }))))),

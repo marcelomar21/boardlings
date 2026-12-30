@@ -35,8 +35,9 @@ test("a machine is named only when there is another one", async (t) => {
   await p.has(".card", "Prune the roses");
   await p.click("#t3-open");
   await p.has("#t3-now", "Connected");
-  await sleep(500);
-  assert.deepEqual(await p.run(() => [document.querySelectorAll(".machine, .agent-machine").length, document.getElementById("t3-places").hidden]), [0, true]);
+  await p.until("its projects", () => document.querySelectorAll("#t3-places .place").length === 2);
+  assert.deepEqual(await shown(p, "#t3-places h3, #t3-places h4"), ["Projects"]);
+  assert.equal(await p.run(() => document.querySelectorAll(".machine, .agent-machine, .machine-group, .machine-state").length), 0);
   await p.key("Escape");
   await p.type("#search", "this computer");
   await p.has(".column .quiet", "No match here.");

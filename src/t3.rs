@@ -5,6 +5,7 @@
 //! (`follow`), so that one that is slow or gone holds up nobody.
 use crate::access::{machine_in, project_in, project_key, Access, MAIN};
 use crate::client::{self, Answer, Bad, Line, Origin, Owner, Silence};
+use crate::leave_out::{space_in, Change, LeaveOut};
 use crate::paths;
 use crate::said::Notice;
 use crate::spaces::Spaces;
@@ -109,10 +110,28 @@ struct Machine {
     lost: bool,
     /// The link has to be approved again in T3 Code.
     expired: bool,
+    hidden: Hidden,
+}
+/// What was read and gets no card, by the id its card would have.
+#[derive(Default)]
+struct Hidden {
+    subagents: HashSet<String>,
+    /// Left out by the person.
+    out: HashSet<String>,
+}
+/// Takes what the person leaves out from the cards. Nothing but the id of it is kept.
+fn sift(cards: &mut Vec<Card>, hidden: &mut Hidden, rule: &LeaveOut) {
+    cards.retain(|c| {
+        let out = rule.takes(c);
+        if out {
+            hidden.out.insert(c.id.clone());
+        }
+        !out
+    });
 }
 impl Machine {
     fn new(name: String) -> Self {
-        Self { name, cards: vec![], projects: BTreeMap::new(), seen: None, heard: false, lost: false, expired: false }
+        Self { name, cards: vec![], projects: BTreeMap::new(), seen: None, heard: false, lost: false, expired: false, hidden: Hidden::default() }
     }
     /// The cards as they go to the board. Those of a machine without contact stay where they were, with nobody moving.
     fn shown(&self, now: i64) -> impl Iterator<Item = Card> + '_ {
@@ -161,6 +180,10 @@ struct Inner {
     home: Option<String>,
     /// The cards of the machine T3 Code is connected at. `None` until its first answer: before that, nothing goes to the boards.
     cards: Option<Vec<Card>>,
+    /// Of the same machine.
+    hidden: Hidden,
+    /// What the boards were last cleaned by.
+    rule: LeaveOut,
     machines: BTreeMap<String, Machine>,
     /// Linked, and more than `MACHINES`.
     left_out: usize,
@@ -301,13 +324,20 @@ fn of_machine(key: &str, mut cards: Vec<Card>) -> Vec<Card> {
         return cards;
     }
     for c in &mut cards {
-        c.id = format!("t3-m.{}", &util::sha(&project_key(key, &c.id))[..32]);
+        c.id = id_at(key, std::mem::take(&mut c.id));
         if let Some(a) = c.agent.as_mut() {
             a.id = c.id.clone();
         }
         c.t3_project = Some(project_key(key, c.t3_project.as_deref().unwrap_or("")));
     }
     cards
+}
+fn id_at(key: &str, id: String) -> String {
+    if key.is_empty() {
+        id
+    } else {
+        format!("t3-m.{}", &util::sha(&project_key(key, &id))[..32])
+    }
 }
 fn by_key(key: &str, projects: &HashMap<String, String>) -> BTreeMap<String, String> {
     projects.iter().map(|(id, name)| (project_key(key, id), clip(name, 80))).collect()
@@ -320,6 +350,13 @@ impl Drop for Task {
     }
 }
 impl Inner {
+    /// Is this a project of a machine that is here?
+    fn knows(&self, project: &str) -> Res<()> {
+        if !self.projects.contains_key(project) && !self.machines.values().any(|m| m.projects.contains_key(project)) {
+            return fail(404, "not_found", "T3 Code has no project with this id.");
+        }
+        Ok(())
+    }
     /// What goes in front of the projects of a machine: see `project_key`.
     fn key<'a>(&self, machine: &'a str) -> &'a str {
         if Some(machine) == self.home.as_deref() {
@@ -331,6 +368,7 @@ impl Inner {
     fn forget_machines(&mut self) {
         self.projects.clear();
         self.machines.clear();
+        self.hidden = Hidden::default();
         (self.me, self.unsure, self.cards, self.left_out, self.listed) = (None, false, None, 0, false);
     }
 }
@@ -344,6 +382,15 @@ impl T3 {
     pub fn new(config: Config, spaces: Arc<Spaces>, access: Arc<Access>) -> Res<Self> {
         let saved = config.token.as_ref().and_then(|p| read_saved(p));
         let origin = saved.as_ref().and_then(|s| Origin::parse(&s.origin));
+        let mut rule = access.leave_out()?;
+        // An earlier version, which does not know what to leave out, may have used this folder in between.
+        if rule.any() {
+            if let Err(e) = spaces.each(|s| s.store.leave_out(|c| rule.takes(c), false)) {
+                only_log(e)?;
+                // Then the first reading does it.
+                rule = LeaveOut::default();
+            }
+        }
         let ready = match saved {
             // Nothing is known until the first answer, so nobody moves yet.
             Some(_) => spaces.each(|s| s.store.mirror_away(Source::T3)),
@@ -380,7 +427,8 @@ impl T3 {
             .or_else(only_log)?;
         let machines = machines.into_inner().unwrap_or_default();
         let status = Status { state: if saved.is_some() { Link::Connecting } else { Link::NotFound }, origin: origin.as_ref().map(Origin::to_string), since: Some(util::now()), threads: 0, message: None, code: None };
-        let inner = Inner { status, counts: HashMap::new(), projects: BTreeMap::new(), me, unsure: false, home, cards: None, machines, left_out: 0, listed: false, origin, saved, turn: 0, pending: HashMap::new() };
+        let inner =
+            Inner { status, counts: HashMap::new(), projects: BTreeMap::new(), me, unsure: false, home, cards: None, hidden: Hidden::default(), rule, machines, left_out: 0, listed: false, origin, saved, turn: 0, pending: HashMap::new() };
         Ok(Self { config, spaces, access, inner: Mutex::new(inner), wake: Notify::new(), turned: Notify::new() })
     }
     /// What a space may know: the number of conversations is its own. `None` counts them all.
@@ -408,13 +456,14 @@ impl T3 {
     /// The projects of each machine and the space of each project, and the machines, the connected one first. `id` is only a handle: ids of
     /// T3 Code repeat between machines.
     pub fn projects(&self) -> Res<Value> {
-        let to = self.access.projects()?;
+        let (to, rule) = (self.access.projects()?, self.access.leave_out()?);
         let i = lock(&self.inner);
         let short = |id: &str| util::sha(id)[..12].to_string();
         let list = |machine: &str, l: &BTreeMap<String, String>| {
             let mut all: Vec<_> = l.iter().collect();
             all.sort_by_key(|(id, name)| (name.to_lowercase(), (*id).clone()));
-            all.into_iter().map(|(id, name)| json!({ "id": id, "name": name, "space": to.get(id).map_or(MAIN, String::as_str), "machine": machine })).collect::<Vec<_>>()
+            let place = |id: &str| to.get(id).map_or(MAIN, |s| space_in(s));
+            all.into_iter().map(|(id, name)| json!({ "id": id, "name": name, "space": place(id), "machine": machine, "left": rule.project(id) })).collect::<Vec<_>>()
         };
         let mut projects = list("", &i.projects);
         // Without T3 Code there is no news of any of them.
@@ -435,17 +484,75 @@ impl T3 {
             };
             machines.push(json!({ "id": short(id), "name": m.name, "state": state, "since": (m.lost || gone).then_some(&m.seen) }));
         }
-        Ok(json!({ "projects": projects, "machines": machines, "leftOut": i.left_out }))
+        let hidden = i.hidden.out.len() + i.machines.values().map(|m| m.hidden.out.len()).sum::<usize>();
+        let leave = json!({ "titles": rule.titles, "onlyLive": rule.only_live, "conversations": hidden });
+        Ok(json!({ "projects": projects, "machines": machines, "leftOut": i.left_out, "leaveOut": leave }))
+    }
+    /// Changes what stays off the board. It holds at once for what is there, and what comes back in comes with the next reading.
+    pub fn leave_out(&self, change: &Change) -> Res<()> {
+        if self.config.token.is_none() {
+            // Nothing of the example is kept, so it would not hold when the person connects.
+            return fail(409, "example_only", "This is the example board. Run `boardlings` to choose what stays off yours.");
+        }
+        let mut i = lock(&self.inner);
+        self.access.change_leave_out(change)?;
+        self.catch_up(&mut i)
+    }
+    /// Keeps a project off the board.
+    pub fn leave_project(&self, project: &str) -> Res<()> {
+        let mut i = lock(&self.inner);
+        i.knows(project)?;
+        self.access.change_leave_out(&Change { projects: vec![project.into()], ..Default::default() })?;
+        self.catch_up(&mut i)
+    }
+    /// Catches up with `boardlings t3 leave-out`, also while T3 Code does not answer.
+    pub fn follow_rule(&self) -> Res<()> {
+        let rule = self.access.leave_out()?;
+        let mut i = lock(&self.inner);
+        if rule.same(&i.rule) {
+            return Ok(());
+        }
+        self.catch_up(&mut i)
+    }
+    fn catch_up(&self, i: &mut Inner) -> Res<()> {
+        self.heed(i)?;
+        self.wake.notify_one();
+        self.recount(i)
+    }
+    /// Takes what the person leaves out from what was read and, when that changed, from the boards. Nothing goes to a board before this.
+    fn heed(&self, i: &mut Inner) -> Res<()> {
+        let rule = self.access.leave_out()?;
+        sift(i.cards.as_mut().unwrap_or(&mut vec![]), &mut i.hidden, &rule);
+        i.machines.values_mut().for_each(|m| sift(&mut m.cards, &mut m.hidden, &rule));
+        if !rule.same(&i.rule) {
+            for s in self.spaces.all()?.0 {
+                s.store.leave_out(|c| rule.takes(c), true)?;
+            }
+        }
+        i.rule = rule;
+        Ok(())
+    }
+    /// Tells the pages how many conversations each space has now.
+    fn recount(&self, i: &mut Inner) -> Res<()> {
+        if i.counts.is_empty() {
+            return Ok(());
+        }
+        let mut counts = HashMap::new();
+        for s in self.spaces.all()?.0 {
+            counts.insert(s.id.clone(), s.store.count(Some(Source::T3))? as usize);
+        }
+        let (state, notice) = (i.status.state, i.status.code);
+        self.set(i, state, counts, notice);
+        Ok(())
     }
     /// Sends a project to a space, with the conversations it already has.
     pub fn send_project(&self, project: &str, space: &str) -> Res<()> {
         // The reader puts cards on the boards with this lock held, so it never works with half of the change.
         let mut i = lock(&self.inner);
-        if !i.projects.contains_key(project) && !i.machines.values().any(|m| m.projects.contains_key(project)) {
-            return fail(404, "not_found", "T3 Code has no project with this id.");
-        }
+        i.knows(project)?;
         let to = self.spaces.get(space)?;
-        if self.access.projects()?.get(project).map_or(MAIN, String::as_str) == space {
+        let left = self.access.leave_out()?.project(project);
+        if !left && self.access.projects()?.get(project).map_or(MAIN, String::as_str) == space {
             return Ok(());
         }
         let (open, bad) = self.spaces.all()?;
@@ -458,29 +565,33 @@ impl T3 {
             cards.append(&mut s.store.take_project(project)?);
         }
         to.store.adopt(&cards)?;
-        let mut counts = HashMap::new();
-        for s in &open {
-            counts.insert(s.id.clone(), s.store.count(Some(Source::T3))? as usize);
+        if left {
+            // Back on the board, with the next reading.
+            return self.catch_up(&mut i);
         }
-        let (state, notice) = (i.status.state, i.status.code);
-        if !i.counts.is_empty() {
-            self.set(&mut i, state, counts, notice);
-        }
-        Ok(())
+        self.recount(&mut i)
     }
     /// Puts what every machine said on the boards. Nothing while the first answer of the connected one is on its way: the cards there are would go.
     fn show(&self, i: &mut Inner) {
-        let Some(mut cards) = i.cards.clone() else { return };
-        let now = util::now_s();
-        cards.extend(i.machines.values().flat_map(|m| m.shown(now)));
-        let counts = self.deal(cards).unwrap_or_else(|e| {
+        if i.cards.is_none() {
+            return;
+        }
+        let done = self.heed(i).and_then(|()| {
+            let mut cards = i.cards.clone().unwrap_or_default();
+            let now = util::now_s();
+            cards.extend(i.machines.values().flat_map(|m| m.shown(now)));
+            let hidden = i.machines.values().map(|m| &m.hidden).chain([&i.hidden]).flat_map(|h| h.subagents.iter().chain(&h.out)).cloned().collect();
+            self.deal(cards, hidden)
+        });
+        let counts = done.unwrap_or_else(|e| {
             crate::err!("could not store the T3 Code conversations: {}", e.1);
             i.counts.clone()
         });
         self.set(i, Link::Connected, counts, None);
     }
-    /// Puts each conversation in the space of its project, and only there. Returns how many each space has.
-    fn deal(&self, cards: Vec<Card>) -> Res<HashMap<String, usize>> {
+    /// Puts each conversation in the space of its project, and only there. Those in `hidden` leave every space, if they ever were in one.
+    /// Returns how many each space has.
+    fn deal(&self, cards: Vec<Card>, hidden: HashSet<String>) -> Res<HashMap<String, usize>> {
         let to = self.access.projects()?;
         let (open, bad) = self.spaces.all()?;
         let mut hands: HashMap<&str, Vec<Card>> = HashMap::new();
@@ -493,9 +604,10 @@ impl T3 {
         }
         let (mut counts, mut done) = (HashMap::new(), Ok(()));
         // Out of the old space first: for a moment a conversation may be nowhere, but never in two places.
-        if open.len() > 1 {
+        if open.len() > 1 || !hidden.is_empty() {
             for s in &open {
-                let away: HashSet<String> = hands.iter().filter(|(id, _)| **id != s.id).flat_map(|(_, l)| l.iter().map(|c| c.id.clone())).collect();
+                let mut away: HashSet<String> = hands.iter().filter(|(id, _)| **id != s.id).flat_map(|(_, l)| l.iter().map(|c| c.id.clone())).collect();
+                away.extend(hidden.iter().cloned());
                 if !away.is_empty() {
                     s.store.let_go(&away)?;
                 }
@@ -1061,7 +1173,9 @@ impl T3 {
         match got {
             Ok(rows) => {
                 *fails = 0;
-                m.cards = of_machine(&key, to_cards(&rows, projects, util::now_s()));
+                let (cards, subagents) = read_rows(&rows, projects, util::now_s());
+                m.cards = of_machine(&key, cards);
+                m.hidden = Hidden { subagents: subagents.into_iter().map(|id| id_at(&key, id)).collect(), out: HashSet::new() };
                 m.projects = by_key(&key, projects);
                 let now = Some(util::now());
                 // The page shows hours and minutes, so once a minute is enough to be exact there.
@@ -1094,7 +1208,9 @@ impl T3 {
             Ok(rows) => {
                 *fails = 0;
                 let key = i.me.as_deref().map(|me| i.key(me).to_string()).unwrap_or_default();
-                let cards = of_machine(&key, to_cards(&rows, projects, util::now_s()));
+                let (cards, subagents) = read_rows(&rows, projects, util::now_s());
+                let cards = of_machine(&key, cards);
+                i.hidden = Hidden { subagents: subagents.into_iter().map(|id| id_at(&key, id)).collect(), out: HashSet::new() };
                 i.cards = Some(if i.unsure { self.sure(cards) } else { cards });
                 i.projects = by_key(&key, projects);
                 self.show(&mut i);
@@ -1395,6 +1511,22 @@ pub(crate) fn known_name(instance: &str) -> String {
 }
 /// Turns conversations into cards. Reads field by field: a missing or unknown one never breaks the rest.
 pub fn to_cards(rows: &[Value], projects: &HashMap<String, String>, now: i64) -> Vec<Card> {
+    read_rows(rows, projects, now).0
+}
+/// The conversation that started this one as its subagent, whether it is in the list or not. A `fork` has a parent too, but a person opened
+/// it and goes on with it, so it is a conversation like any other. When T3 Code does not say what the two are, it counts as a subagent:
+/// its title stays off the board.
+fn started_by(r: &Value) -> Option<&str> {
+    let helps = r["relationshipToParent"].as_str().filter(|s| !s.is_empty()).unwrap_or("subagent") == "subagent";
+    r["parentThreadId"].as_str().filter(|p| helps && !p.is_empty())
+}
+/// Ids go in addresses: anything unusual is replaced by its digest.
+fn card_id(id: &str) -> String {
+    let plain = id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
+    format!("t3-{}", if plain { id.to_string() } else { util::sha(id)[..32].to_string() })
+}
+/// The cards, and the ids that the subagents would have if they got one.
+fn read_rows(rows: &[Value], projects: &HashMap<String, String>, now: i64) -> (Vec<Card>, Vec<String>) {
     let mut by_id: HashMap<&str, &Value> = HashMap::new();
     let mut order = vec![];
     // Pages can shift while they are read, so the same conversation may come twice: the first is the newest.
@@ -1407,18 +1539,13 @@ pub fn to_cards(rows: &[Value], projects: &HashMap<String, String>, now: i64) ->
         }
     }
     let status = |r: &Value| r["status"].as_str().unwrap_or("").to_string();
-    fn parent_of<'a>(r: &'a Value, listed: &HashMap<&str, &Value>) -> Option<&'a str> {
-        let helps = r["relationshipToParent"].as_str().unwrap_or("subagent") == "subagent";
-        r["parentThreadId"].as_str().filter(|p| helps && listed.contains_key(p))
-    }
-    let parent = |r| parent_of(r, &by_id);
     let mut helpers: HashMap<&str, usize> = HashMap::new();
-    let mut cards = vec![];
+    let (mut cards, mut subagents) = (vec![], vec![]);
     for id in &order {
         let mut top = *id;
         for _ in 0..20 {
-            match parent(by_id[top]) {
-                Some(p) => top = by_id.get_key_value(p).map_or(top, |x| *x.0),
+            match started_by(by_id[top]).and_then(|p| by_id.get_key_value(p)) {
+                Some((p, _)) => top = *p,
                 None => break,
             }
         }
@@ -1428,7 +1555,11 @@ pub fn to_cards(rows: &[Value], projects: &HashMap<String, String>, now: i64) ->
     }
     for id in order {
         let r = by_id[id];
-        if parent(r).is_some() || r["archived"] == true || r["archivedAt"].is_string() {
+        if started_by(r).is_some() {
+            subagents.push(card_id(id));
+            continue;
+        }
+        if r["archived"] == true || r["archivedAt"].is_string() {
             continue;
         }
         let (st, settled) = (status(r), r["settled"] == true || r["settledAt"].is_string());
@@ -1471,9 +1602,7 @@ pub fn to_cards(rows: &[Value], projects: &HashMap<String, String>, now: i64) ->
             }
             _ => continue,
         };
-        // Ids go in addresses: anything unusual is replaced by its digest.
-        let plain = id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
-        let card_id = format!("t3-{}", if plain { id.to_string() } else { util::sha(id)[..32].to_string() });
+        let card_id = card_id(id);
         let title = first(r, &["title"]).map(|t| clip(&t, crate::store::TITLE));
         let untitled = title.is_none();
         let mut c = Card::new(card_id.clone(), Source::T3, title.unwrap_or("Untitled".into()), column);
@@ -1497,5 +1626,5 @@ pub fn to_cards(rows: &[Value], projects: &HashMap<String, String>, now: i64) ->
         });
         cards.push(c);
     }
-    cards
+    (cards, subagents)
 }

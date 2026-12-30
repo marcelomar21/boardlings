@@ -1,8 +1,23 @@
 // They panic when whoever reads leaves early. `out!` and `err!`, in src/util.rs, do not.
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 use boardlings::{
-    access::Access, access::MAIN, backup, client, client::Origin, door, door::Terms, door::WhenDone, err, http, net, out, paths, people::By, rules::Rules, rules::KNOWN, shell, signin, spaces, spaces::Spaces, store::Fail, store::Store, t3,
-    util,
+    access::{machine_in, project_in, project_key, Access, MAIN},
+    backup, client,
+    client::Origin,
+    door,
+    door::Terms,
+    door::WhenDone,
+    err, http,
+    leave_out::Change,
+    net, out, paths,
+    people::By,
+    rules::Rules,
+    rules::KNOWN,
+    shell, signin, spaces,
+    spaces::Spaces,
+    store::Fail,
+    store::Store,
+    t3, util,
 };
 use serde_json::{json, Value};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -19,6 +34,11 @@ Works with T3 Code. Not affiliated with or endorsed by T3 Code.
   boardlings demo               open an example board; nothing is saved
   boardlings status             what is running and what is connected
   boardlings disconnect         disconnect T3 Code and delete its cards
+  boardlings t3 leave-out       what of T3 Code stays off the board; also before connecting, and with the board running
+      --title <start>           conversations whose title begins like this; once for each
+      --project <id>            a project; once for each. With --machine <id>, of a machine linked in T3 Code
+      --only-live <on or off>   show only what works, waits or asks for something
+                                what you give is added; --title none and --project none take away all there were
   boardlings key new <name>     create a key for an agent; --with-t3 lets it see the T3 Code cards,
                                 --space <id> puts it in another space
   boardlings key list           list the keys
@@ -99,12 +119,23 @@ struct Options {
     hide: Vec<String>,
     per_hour: Option<i64>,
     when_done: Option<WhenDone>,
+    titles: Vec<String>,
+    projects: Vec<String>,
+    machine: Option<String>,
+    only_live: Option<bool>,
     words: Vec<String>,
 }
 impl Options {
     /// Opens a board, instead of doing one thing and ending.
     fn serves(&self) -> bool {
         self.words.is_empty() || self.words == ["demo"]
+    }
+}
+fn on_or_off(name: &str, v: &str) -> Out<bool> {
+    match v {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(format!("{name} is on or off.")),
     }
 }
 fn read(args: impl Iterator<Item = String>) -> Out<Options> {
@@ -132,17 +163,15 @@ fn read(args: impl Iterator<Item = String>) -> Out<Options> {
             "--spare-key" => o.spare_key = true,
             "--owner" => o.owner = Some(value("a name")?),
             "--person-tag" => o.person_tag = Some(value("a tag")?),
-            "--proof" => {
-                o.proof = Some(match value("on or off")?.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => return Err("--proof is on or off.".into()),
-                })
-            }
+            "--proof" => o.proof = Some(on_or_off(&name, &value("on or off")?)?),
             "--per-hour" => o.per_hour = Some(value("a number")?.parse().map_err(|_| "--per-hour needs a number from 1 to 1000.")?),
             "--when-done" => o.when_done = Some(WhenDone::parse(&value("reopen or new")?).ok_or("--when-done is reopen or new.")?),
             "--ask" => o.asks.push(value("something to ask")?),
             "--hide-tag" => o.hide.push(value("a tag")?),
+            "--title" => o.titles.push(value("the beginning of a title")?),
+            "--project" => o.projects.push(value("the id of a project")?),
+            "--machine" => o.machine = Some(value("the id of a machine")?),
+            "--only-live" => o.only_live = Some(on_or_off(&name, &value("on or off")?)?),
             "--help" | "-h" => o.words = vec!["help".into()],
             "--version" | "-V" => o.words = vec!["version".into()],
             n if n.starts_with('-') => return Err(format!("Unknown option: {n}. See boardlings --help.")),
@@ -186,6 +215,7 @@ async fn run(o: Options) -> Out<()> {
         || (o.space.is_some() && !matches!(words.as_slice(), ["key" | "door", "new", _] | ["people", "add", _]))
         || ((o.per_hour.is_some() || o.when_done.is_some()) && !matches!(words.as_slice(), ["door", "new" | "set", _]))
         || ((o.owner.is_some() || o.person_tag.is_some() || o.proof.is_some() || !o.asks.is_empty() || !o.hide.is_empty()) && !matches!(words.as_slice(), ["space", "set", _]))
+        || ((!o.titles.is_empty() || !o.projects.is_empty() || o.machine.is_some() || o.only_live.is_some()) && words != ["t3", "leave-out"])
     {
         return Err("This option does not go with this command. See boardlings --help.".into());
     }
@@ -194,6 +224,7 @@ async fn run(o: Options) -> Out<()> {
         ["demo"] => serve(o, true).await,
         ["status"] => status(),
         ["disconnect"] => disconnect().await,
+        ["t3", "leave-out"] => leave_out(&o),
         ["key", "new", name] => {
             let (access, space) = (access()?, o.space.as_deref().unwrap_or(MAIN));
             let key = access.new_key(name, o.with_t3, space).map_err(say)?;
@@ -412,6 +443,36 @@ fn print_rules(r: &Rules) {
     out!("A card for an agent has to say: {}", if asks.is_empty() { "only its title".into() } else { asks.iter().map(|a| a.name()).collect::<Vec<_>>().join(", ") });
     out!("Proof when a card is done: {}", if r.proof { "on" } else { "off" });
     out!("Tags that do not show on a closed card: {}", if r.hidden().is_empty() { "none".into() } else { r.hidden().join(", ") });
+}
+/// `boardlings t3 leave-out`: says what stays off the board, after changing what was asked.
+fn leave_out(o: &Options) -> Out<()> {
+    if o.machine.is_some() && !o.projects.iter().any(|p| p != "none") {
+        return Err("--machine goes with --project. See boardlings --help.".into());
+    }
+    let access = access()?;
+    if !o.titles.is_empty() || !o.projects.is_empty() || o.only_live.is_some() {
+        let (none, machine) = (|l: &[String]| l.iter().any(|x| x == "none"), o.machine.as_deref().unwrap_or(""));
+        access
+            .change_leave_out(&Change {
+                forget_titles: none(&o.titles),
+                titles: o.titles.iter().filter(|t| *t != "none").cloned().collect(),
+                only_live: o.only_live,
+                forget_projects: none(&o.projects),
+                projects: o.projects.iter().filter(|p| *p != "none").map(|p| project_key(machine, p)).collect(),
+            })
+            .map_err(say)?;
+        spaces::leave_out(&folder()?, &access).map_err(say)?;
+    }
+    let rule = access.leave_out().map_err(say)?;
+    let list = |l: Vec<String>| if l.is_empty() { "none".into() } else { l.join(", ") };
+    let project = |k: &String| match machine_in(k) {
+        "" => k.clone(),
+        machine => format!("{} on machine {machine}", project_in(k)),
+    };
+    out!("Left out, by how the title begins: {}", list(rule.titles.clone()));
+    out!("Projects left out: {}", list(rule.projects.iter().map(project).collect()));
+    out!("Only what is going on: {}", if rule.only_live { "on" } else { "off" });
+    Ok(())
 }
 async fn delete_space(id: &str) -> Out<()> {
     let (d, access) = (folder()?, access()?);

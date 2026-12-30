@@ -277,6 +277,12 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
     await p.click("#t3-open");
     await p.has("#t3-now h3", say.t3FoundHead);
     await check(p, "T3 Code found");
+    await p.until("the rule", () => !document.querySelector("#field-leave").disabled);
+    await p.type("#field-leave", "a\n".repeat(51));
+    await p.click("#t3-leave .button");
+    await p.has("#t3-leave .problem", say.errLeaveTitles);
+    await check(p, "too many beginnings of titles");
+    await p.type("#field-leave", "");
     const ask = async () => {
       const n = p.opened.length;
       await p.click("#t3-now .actions .strong");
@@ -366,6 +372,10 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
     await p.has("#t3-places h3", say.placesHead);
     await p.has("#t3-places .hint", say.spaceMain);
     await check(p, "where each project goes");
+    await p.choose("#place-0", "-");
+    await p.has("#leave-now", say.leaveNow.one.replace("{n}", 1));
+    await check(p, "a project that is left out");
+    await p.choose("#place-0", "main");
     await p.key("Escape");
     await p.run(async () => { const { S, render } = await import("/board.js"); S.spaces[1].broken = true; render(); });
     await p.has("#bar", say.spaceBroken.replace("{name}", "Studio"));

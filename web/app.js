@@ -261,7 +261,9 @@ const actions = {
     render();
   },
   async t3Projects() { return source.ask("GET", "/api/t3/projects"); },
-  async t3Send(id, space) { return (await source.ask("POST", "/api/t3/projects", { id, space })).projects; },
+  async t3Send(id, space) { return source.ask("POST", "/api/t3/projects", { id, space }); },
+  async t3Leave(id) { return source.ask("POST", "/api/t3/projects", { id, left: true }); },
+  async t3LeaveOut(values) { return source.ask("POST", "/api/t3/leave-out", values); },
   async t3Connect() { return source.ask("POST", "/api/t3/connect"); },
   async t3Disconnect() { const answer = await source.ask("POST", "/api/t3/disconnect"); await load(); return answer; },
 };

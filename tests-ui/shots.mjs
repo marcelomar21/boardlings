@@ -31,6 +31,10 @@ const connect = async (b) => {
   await fetch(/href="([^"]+)"/.exec(await fetch(url).then((r) => r.text()))[1].replace(/&amp;/g, "&"));
 };
 await connect(linked);
+// Something stays off the board: chosen before the first connection in `apart`, and holding in `ruling`.
+const [apart, ruling] = await Promise.all([board({ demo: false }), board({ demo: false, t3: t3.origin })]), ruled = (p) => p.until("the rule", () => document.querySelector("#field-leave")?.value);
+for (const b of [apart, ruling]) b.command(["t3", "leave-out", "--title", "Nightly", "--title", "[Private]", "--only-live", "on"]);
+await connect(ruling);
 await linked.ask("POST", "/api/cards", { title: "Call the printer shop", note: "Ask about the matte paper.", project: "home", column: "next" });
 const shared = await board({ demo: false });
 shared.command(["space", "rename", "main", "Home"]);
@@ -187,6 +191,9 @@ try {
     await shoot(`t3-panel-${look}`, found, page, [panel]);
     await shoot(`t3-connected-${look}`, linked, page, [cards, tab("you")]);
     await shoot(`t3-connected-panel-${look}`, linked, page, [panel]);
+    await shoot(`leave-out-before-${look}`, apart, page, [panel, ruled]);
+    await shoot(`leave-out-panel-${look}`, ruling, page, [panel, ruled, (p) => p.until("the projects", () => document.querySelector(".place"))]);
+    await shoot(`leave-out-portuguese-panel-${look}`, ruling, { ...page, language: "pt-BR" }, [panel, ruled, (p) => p.until("the projects", () => document.querySelector(".place"))]);
     await shoot(`resting-${look}`, linked, page, [cards, (p) => p.click("#resting"), (p) => p.click(".stored summary")]);
     await shoot(`spaces-everything-${look}`, shared, page, [cards]);
     await shoot(`work-board-${look}`, work, page, [cards, tab("you")]);
@@ -254,7 +261,7 @@ try {
   if (!only) await rest();
 } finally {
   await browser.close();
-  await Promise.all([demo, empty, linked, found, locked, shared, work, later, group, doors, signed, spare].map((b) => b.close()));
+  await Promise.all([demo, empty, linked, apart, ruling, found, locked, shared, work, later, group, doors, signed, spare].map((b) => b.close()));
   await Promise.all([t3.close(), several.close(), accounts.close()]);
 }
 console.log(wrong.length ? wrong.join("\n") : "The console was clean in every picture.");

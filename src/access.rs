@@ -119,6 +119,7 @@ impl Access {
         c.execute("INSERT INTO people_names(id,email,name) SELECT lower(hex(randomblob(8))),email,email FROM people WHERE email NOT IN (SELECT email FROM people_names WHERE email IS NOT NULL)", [])?;
         crate::people::clean_names(&c)?;
         c.execute_batch(crate::door::TABLE)?;
+        c.execute_batch(crate::leave_out::TABLE)?;
         // Keys from before this column see no T3 Code either.
         add_column(&c, "keys", "t3", "INTEGER NOT NULL DEFAULT 0")?;
         // Keys from before this column open the main space.
@@ -199,6 +200,8 @@ impl Access {
         t.execute("DELETE FROM keys WHERE space=?1", [id])?;
         t.execute("DELETE FROM doors WHERE space=?1", [id])?;
         t.execute("DELETE FROM t3_projects WHERE space=?1", [id])?;
+        // One that is left out stays out.
+        t.execute("UPDATE t3_projects SET space='-main' WHERE space='-'||?1", [id])?;
         t.execute("DELETE FROM people_spaces WHERE space=?1", [id])?;
         Ok(t.commit()?)
     }
@@ -270,7 +273,7 @@ impl Access {
         }
         Ok(())
     }
-    /// Where the T3 Code projects go, by `project_key`. One that is not here goes to the main space.
+    /// Where the T3 Code projects go, by `project_key`. One that is not here goes to the main space. See `leave_out.rs` for those that go nowhere.
     pub fn projects(&self) -> Res<HashMap<String, String>> {
         let c = lock(&self.con);
         let mut q = c.prepare("SELECT project,space FROM t3_projects")?;

@@ -134,6 +134,8 @@ jobs:
           done
           cargo test --locked --test cli a_board_of_version_0_4_0 -- --nocapture 2>&1 | tee "$RUNNER_TEMP/tags.txt"
           grep -qF 'the tags came back from 0.4.0' "$RUNNER_TEMP/tags.txt"
+          cargo test --locked --test cli what_is_left_out -- --nocapture 2>&1 | tee "$RUNNER_TEMP/left.txt"
+          grep -qF 'the rule went to 0.5.0 and came back' "$RUNNER_TEMP/left.txt"
       - name: Page tests
         if: runner.os == 'Linux' && hashFiles('tests-ui/run.mjs') != ''
         run: node tests-ui/run.mjs

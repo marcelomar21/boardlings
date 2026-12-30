@@ -42,6 +42,8 @@ If you linked other machines in T3 Code, their agents show up too, each card wit
 
 T3 Code on another computer? In the panel, paste the `https://` address it shows under **Settings, Sharing & access**. Plain `http://` only works on the computer of the board.
 
+Some conversations are not for the board? Under **T3 Code**, or with `boardlings t3 leave-out`, choose what stays off it, also before you connect: by project, by how the title begins, or everything that is not going on. Nothing of them is stored. See [what stays off the board](docs/t3-code.md#what-stays-off-the-board).
+
 To disconnect, choose **Disconnect** on the board or run `boardlings disconnect`. This deletes the access and the cards that came from T3 Code. You can also revoke it in T3 Code, in the same settings page.
 
 ## Use it without T3 Code

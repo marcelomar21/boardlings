@@ -712,6 +712,7 @@ mod tests {
             ("DELETE", "/api/people/ana@example.com/account"),
             ("GET", "/api/t3/projects"),
             ("POST", "/api/t3/find"),
+            ("POST", "/api/t3/leave-out"),
             ("GET", "/api/cards/a/something-new"),
             ("POST", "/api/cards/a/work/more"),
             ("GET", "/api/cards/a/comments/1"),

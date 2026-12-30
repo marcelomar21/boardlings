@@ -22,6 +22,33 @@ The sign-in uses PKCE (S256) and a `state` that works once, for ten minutes. T3 
 
 The token lives in `t3-token.json`, in the data folder, readable only by you. It is not in the API, in the events or in what the program prints. T3 Code gives it 30 days.
 
+## What stays off the board
+
+Some conversations are nobody else's business. You can keep them off the board, in three ways that add up:
+
+- **A project**, of one machine.
+- **How the title begins.** Capitals, accents and extra spaces make no difference.
+- **Only what is going on**: a card only for what works, waits or asks for something. What stopped or was settled stays out, also of the **Resting** drawer.
+
+A conversation that is left out gets no card, in any space. Boardlings takes it out of each reading before anything is written, so nothing of it goes to the files, to the events, to the log, to a copy, to an agent with a key or to a guest. Only an owner sees how many there are now, and not which ones. One that was on the board and starts to be left out goes with everything kept about it, and the file of each space is written again without it.
+
+It is off until you ask for it, and it can be there **before you connect**, so it holds from the first reading. On the board it is under **T3 Code**, for owners. In a terminal, with the board running or not:
+
+```sh
+boardlings t3 leave-out --title "[private]"     # once for each beginning
+boardlings t3 leave-out --only-live on          # or off
+boardlings t3 leave-out --project <id>          # once for each project
+boardlings t3 leave-out                         # says what there is
+```
+
+What you give is added to what there was. `--title none` and `--project none` take away all there were, and can go in the same command as the new ones. A board that is running follows the change within a second or so, and what comes back in comes with the next reading.
+
+- `--project` takes the id of the project in T3 Code, not its name. A project of a linked machine also takes `--machine` and the id of that machine, the one T3 Code calls `environmentId`. On the board you choose by name.
+- While Boardlings does not know which machine it is connected to, a project without `--machine` stays out on every machine that has one with that id.
+- Titles change. A conversation that gets another title is judged again in the next reading, by the new one. One that has no title yet shows as "Untitled" until T3 Code gives it one: if that matters, leave out its project.
+- Disconnecting and connecting again keeps the choice. So does a [copy](server.md#4-a-copy-in-a-safe-place): the rule goes in it, with the beginnings of titles as you wrote them.
+- A copy made before, and anything outside the data folder, still has what it had.
+
 ## Another address
 
 Paste the address T3 Code shows under Settings, Sharing & access, with or without `/mcp` at the end:
@@ -84,7 +111,9 @@ A T3 Code that runs as another user, even the administrator, is refused as well.
 
 A snoozed conversation rests even if it had a question or a failure: it was put off with that in sight. It only comes out when it runs again or when the snooze ends. What rests on a machine without contact stays in the drawer too.
 
-A subagent does not get a card: it counts on the card of the conversation that started it. A link that is not `http` or `https` is dropped.
+A subagent never gets a card: it counts on the card of the conversation that started it. If that one is archived or not in the list, the subagent shows nowhere. T3 Code says what a conversation is to the one it came from: a `subagent` is one, and so is a conversation that has a parent without saying how. A `fork` is not: a person opened it and goes on with it, so it gets its own card.
+
+A link that is not `http` or `https` is dropped.
 
 The fields of the answer are not a promise from T3 Code, so each one is read on its own: a missing or new field does not break the rest. If an older version refuses the filters Boardlings sends, it asks again without them.
 
@@ -103,6 +132,10 @@ Every project goes to the main space until you choose another one, on the board,
 | `expired` | T3 Code ended the access. Boardlings asks it to revoke the token, in case it was still good, then deletes the token and the cards; connect again |
 
 A T3 Code with many conversations takes longer to read, so it is read less often: reading never takes more than a tenth of the time. At most 2,000 conversations are read, newest first. The time to check who is on the other side does not count.
+
+## Going back to version 0.5.0 or earlier
+
+Going back loses no card and not the choice of what stays off the board. But those versions **do not know that choice**. They still leave out the projects, and they show and store the conversations left out by their titles, the ones that are not going on, and the subagents whose conversation is not in the list. When you come back, the ones left out go before the board opens, and those subagents go with the first reading of their machine. If it matters, disconnect before you go back.
 
 ## Going back to version 0.2.0
 

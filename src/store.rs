@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tokio::sync::broadcast;
 
@@ -380,6 +381,8 @@ pub struct Store {
     con: Mutex<Connection>,
     /// The rules as the open pages know them.
     told: Mutex<rules::Kept>,
+    /// Something of T3 Code that left may still be in the bytes of the file. See `scrub`.
+    stained: AtomicBool,
     pub live: broadcast::Sender<News>,
 }
 
@@ -869,7 +872,7 @@ impl Store {
         reports::tables(&c)?;
         rename_agents(&mut c)?;
         let told = kept_rules(&c)?;
-        Ok(Self { con: Mutex::new(c), told: Mutex::new(told), live: broadcast::channel(256).0 })
+        Ok(Self { con: Mutex::new(c), told: Mutex::new(told), stained: AtomicBool::new(true), live: broadcast::channel(256).0 })
     }
     /// A space made by hand starts empty, and its events do not start at 1: see `spaces::first_number`.
     pub fn begin(&self) -> Res<()> {
@@ -1276,7 +1279,7 @@ impl Store {
     // ---- cards that mirror another place ----
     /// Makes the cards of `source` match `cards`, announcing only what changed.
     pub fn mirror(&self, source: Source, cards: Vec<Card>) -> Res<()> {
-        self.change(|t, evs| {
+        let left = self.change(|t, evs| {
             let old = self::cards(t, "WHERE source=?1", [source.key()])?;
             let mut old: HashMap<String, Card> = old.into_iter().map(|c| (c.id.clone(), c)).collect();
             // The first reading after an update finds, all at once, that much of what was called done is only resting.
@@ -1299,6 +1302,12 @@ impl Store {
                 }
                 busy.extend(c.agent.map(|w| w.id));
             }
+            let left = source == Source::T3 && !old.is_empty();
+            if left {
+                // What was said of a conversation goes with it: older events quote the title.
+                let ids = json!(old.keys().collect::<Vec<_>>()).to_string();
+                t.execute(&format!("DELETE FROM events WHERE source='t3' AND {QUOTED} IN (SELECT value FROM json_each(?1))"), [ids])?;
+            }
             for id in old.into_keys() {
                 t.execute("DELETE FROM cards WHERE id=?1", [&id])?;
                 event(t, evs, Some(source), "removed", json!({ "id": id }))?;
@@ -1311,17 +1320,21 @@ impl Store {
                 evs.clear();
                 event(t, evs, None, "reset", Value::Null)?;
             }
-            Ok(())
-        })
+            Ok(left)
+        })?;
+        if left {
+            self.scrub();
+        }
+        Ok(())
     }
-    // ---- conversations that change spaces ----
+    // ---- conversations that change spaces, or that stay off the board ----
     // The old space keeps no trace: a `removed` event would name the card, and older events quote it. Those of the other
     // conversations go too, and an open page reads the board again.
-    /// Lets go of the cards that are in another space now, by id.
+    /// Lets go of the cards that are in another space now, or in none, by id.
     pub fn let_go(&self, ids: &HashSet<String>) -> Res<()> {
         let mut any = false;
         self.change(|t, evs| {
-            let mut q = t.prepare("SELECT id FROM cards WHERE source='t3' UNION SELECT coalesce(body->>'$.card.id', body->>'$.agent.id', body->>'$.id') FROM events WHERE source='t3'")?;
+            let mut q = t.prepare(&format!("SELECT id FROM cards WHERE source='t3' UNION SELECT {QUOTED} FROM events WHERE source='t3'"))?;
             let here = q.query_map([], |r| r.get::<_, Option<String>>(0))?.collect::<Result<Vec<_>, _>>()?;
             for id in here.iter().flatten().filter(|id| ids.contains(*id)) {
                 any = true;
@@ -1333,9 +1346,26 @@ impl Store {
             }
             Ok(())
         })?;
-        if any {
-            self.settle()?;
+        if any || self.stained.load(Ordering::Relaxed) {
+            self.scrub();
         }
+        Ok(())
+    }
+    /// The person changed what stays off the board. Older events may quote a conversation that is not here any more, so all of them go.
+    /// `tell`: the open pages read the board again even when another `boardlings` already took the cards out.
+    pub fn leave_out(&self, takes: impl Fn(&Card) -> bool, tell: bool) -> Res<()> {
+        self.change(|t, evs| {
+            for c in cards(t, "WHERE source='t3'", [])?.iter().filter(|c| takes(c)) {
+                t.execute("DELETE FROM cards WHERE id=?1", [&c.id])?;
+                t.execute("DELETE FROM agents WHERE id=?1", [&c.id])?;
+            }
+            forget_t3_events(t, evs)?;
+            if tell && evs.is_empty() {
+                event(t, evs, None, "reset", Value::Null)?;
+            }
+            Ok(())
+        })?;
+        self.scrub();
         Ok(())
     }
     /// Takes out the cards of a T3 Code project, to give them to another space.
@@ -1350,7 +1380,7 @@ impl Store {
             forget_t3_events(t, evs)?;
             Ok(cards)
         })?;
-        self.settle()?;
+        self.scrub();
         Ok(cards)
     }
     pub fn adopt(&self, cards: &[Card]) -> Res<()> {
@@ -1379,6 +1409,17 @@ impl Store {
     /// The write-ahead log would keep the old pages around.
     fn settle(&self) -> Res<()> {
         Ok(lock(&self.con).query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?)
+    }
+    /// Writes the file again without what left. `secure_delete` clears the place of a row, but not a copy of it that SQLite leaves behind when
+    /// it moves rows inside a page. If something is in the way, the next reading of T3 Code tries again.
+    fn scrub(&self) {
+        let c = lock(&self.con);
+        // In memory: nothing of the board goes through a file of the system on the way.
+        let done = c.execute_batch("PRAGMA temp_store=MEMORY; VACUUM;").and_then(|()| c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0)));
+        let before = self.stained.swap(!matches!(done, Ok(0)), Ordering::Relaxed);
+        if let Some(e) = done.err().filter(|_| !before) {
+            crate::err!("could not write the file of a space again: {e}");
+        }
     }
     /// The cards that came from T3 Code, as they were left.
     pub fn mirrored(&self) -> Res<Vec<Card>> {
@@ -1440,6 +1481,8 @@ impl Store {
         })
     }
 }
+/// The card or the agent that an event of T3 Code is about.
+const QUOTED: &str = "coalesce(body->>'$.card.id', body->>'$.agent.id', body->>'$.id')";
 /// An agent as it is while it works. Only a key makes one.
 fn worker(who: &Actor, step: &Value) -> Res<Worker> {
     let Actor::Agent(name) = who else { return fail(403, "agents_only", "Only an agent with a key can say it is working.") };
