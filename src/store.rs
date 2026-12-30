@@ -274,6 +274,13 @@ fn cards(t: &Connection, rest: &str, p: impl rusqlite::Params) -> Res<Vec<Card>>
         let mut c: Card = serde_json::from_str(&data)?;
         if let Some(m) = more {
             c.more = serde_json::from_str(&m)?;
+            // An earlier version moves a card without knowing what is here.
+            if c.column != Column::Waiting {
+                c.more.waiting_for = None;
+            }
+            if !matches!(c.column, Column::Next | Column::Working) {
+                c.more.said = false;
+            }
         }
         v.push(c);
     }
@@ -329,6 +336,7 @@ fn drop_agent(t: &Transaction, evs: &mut Events, source: Source, id: &str) -> Re
 /// Names what happened to a card, stores it and announces it.
 fn save(t: &Transaction, evs: &mut Events, old: &Card, new: &mut Card) -> Res<()> {
     if old.looks_like(new) {
+        new.updated_at = old.updated_at.clone(); // what is answered is what is stored
         return Ok(());
     }
     new.version = old.version + 1;

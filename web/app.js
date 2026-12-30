@@ -1,7 +1,8 @@
 // Start here: ties the server, the board and the panel together, and carries out what the person asks.
 import { Source, RequestError, cardIn, inTheSpace } from "/data.js";
-import { S, current, here, showPick, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName } from "/board.js";
-import { mountPanel, openCard, openNew, openT3, refresh, explain } from "/panel.js";
+import { S, current, here, showPick, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName, missingNames } from "/board.js";
+import { mountPanel, openCard, openNew, openT3, openSettings, refresh, explain } from "/panel.js";
+import { forgetText } from "/form.js";
 import { t, translate } from "/strings.js";
 import { h, byId, memory } from "/util.js";
 import * as gestures from "/choreography.js";
@@ -18,6 +19,7 @@ async function leave() {
     if (!out) return toast(t("signOutFailed"), { bad: true });
   }
   source.stop();
+  forgetText(); // whoever uses this browser next does not get to read it
   location.replace("/enter");
 }
 
@@ -26,6 +28,7 @@ function apply(board) {
   S.cards = new Map((board.cards || []).map((card) => [card.id, card]));
   S.agents = new Map((board.agents || []).map((agent) => [agent.id, agent]));
   S.spaces = board.spaces || [];
+  S.rules = board.rules || {};
   const wanted = S.loaded ? S.space : memory.get("space"), there = S.spaces.some((x) => x.id === wanted);
   if (S.loaded && wanted !== null && !there) toast(t("spaceGone"));
   S.space = there ? wanted : null;
@@ -143,9 +146,14 @@ const actions = {
   async move(id, column, dropped) {
     const card = S.cards.get(id);
     if (!card || card.readOnly || card.column === column) return false;
-    const guess = { ...card, column, doneAt: column === "done" ? new Date(Date.now() + S.skew).toISOString() : null };
+    const guess = { ...card, why: undefined, missing: undefined, waitingFor: undefined, column, doneAt: column === "done" ? new Date(Date.now() + S.skew).toISOString() : null };
     place(guess, "moved", dropped);
-    try { place(cardIn(await source.ask("PATCH", path(card), { column, version: card.version }), card.space), "moved"); return true; }
+    try {
+      const now = cardIn(await source.ask("PATCH", path(card), { column, version: card.version }), card.space);
+      place(now, "moved");
+      if (now.missing && column === "next") toast(t("draftNeeds", { what: missingNames(now) }));
+      return true;
+    }
     catch (error) {
       if (S.cards.get(id) === guess) place(card, "moved");
       if (error.status === 401) status("locked");
@@ -160,6 +168,7 @@ const actions = {
     const back = card.column === "done" ? "next" : card.column, done = card.column !== "done";
     if (await actions.move(id, done ? "done" : "next") && done) toast(t("completed", { title: card.title.slice(0, 60) }), { action: { name: t("undo"), run: () => actions.move(id, back) } });
   },
+  async changeRules(space, changes) { S.rules[space] = await source.ask("PATCH", inTheSpace("/api/rules", space), changes); render(); },
   async demo(on) { try { await source.ask("POST", inTheSpace("/api/demo", current()), { on }); await load(); byId("board").focus(); } catch (error) { toast(explain(error), { bad: true }); } },
   async t3Find(origin) {
     const before = S.t3, answer = await source.ask("POST", "/api/t3/find", origin ? { origin } : {});
@@ -220,6 +229,7 @@ mountPanel(actions);
 dragging();
 byId("new").addEventListener("click", openNew);
 byId("t3-open").addEventListener("click", openT3);
+byId("settings").addEventListener("click", openSettings);
 byId("leave").addEventListener("click", leave);
 byId("theme").addEventListener("click", (event) => toggleTheme(event.currentTarget));
 addEventListener("online", () => source.hurry());

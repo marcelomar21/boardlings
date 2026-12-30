@@ -196,6 +196,34 @@ async fn spaces_are_made_renamed_and_deleted_under_a_running_board() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_rules_of_a_space_change_under_a_running_board() {
+    let t = Temp::new();
+    let r = start(&t.0, &[]);
+    let page = [("X-Boardlings", "1"), ("Content-Type", "application/json")];
+    assert_eq!(run(&t.0, &["space", "show", "main"]).1, "Owner: none\nTag for a person: none\nA card for an agent has to say: What to deliver\n");
+    let c = raw(r.1, "POST", "/api/cards", &page, Some(&json!({ "title": "Sign", "tags": ["needs-ana"], "assignee": "Ana" }).to_string())).await.json();
+    assert_eq!(c["column"], "next");
+    let (ok, said) = run(&t.0, &["space", "set", "main", "--owner", "Ana", "--person-tag", "needs-ana", "--ask", "context", "--ask", "Budget: Up to 200"]);
+    assert_eq!((ok, said.as_str()), (true, "Owner: Ana\nTag for a person: needs-ana\nA card for an agent has to say: Context, Budget\n"));
+    let b = raw(r.1, "GET", "/api/board", &[], None).await.json();
+    let c = b["cards"].as_array().unwrap().iter().find(|x| x["id"] == c["id"]).unwrap();
+    assert_eq!((c["why"].as_str(), b["rules"]["asks"][1]["example"].as_str()), (Some("only_you"), Some("Up to 200")));
+    // What is not named stays.
+    assert!(run(&t.0, &["space", "set", "main", "--ask", "none"]).1.ends_with("Owner: Ana\nTag for a person: needs-ana\nA card for an agent has to say: only its title\n"));
+    assert!(run(&t.0, &["space", "set", "main", "--owner", "none"]).1.contains("Owner: none\nTag for a person: needs-ana"));
+    for (args, why) in [
+        (&["space", "set", "main"][..], ""),
+        (&["space", "set", "nowhere", "--owner", "Ana"], "no space"),
+        (&["space", "show", "nowhere"], "no space"),
+        (&["space", "set", "main", "--person-tag", "a,b"], ""),
+        (&["space", "set", "main", "--owner"], "--owner needs a name"),
+        (&["status", "--owner", "Ana"], "does not go with"),
+    ] {
+        let (ok, said) = run(&t.0, args);
+        assert!(!ok && said.contains(why), "{args:?}: {said}");
+    }
+}
+#[tokio::test(flavor = "multi_thread")]
 async fn disconnecting_leaves_the_example_as_the_person_left_it() {
     let t = Temp::new();
     let r = start(&t.0, &[]);
@@ -283,6 +311,87 @@ async fn a_folder_goes_to_the_new_version_and_back() {
     let r = start(&t.0, &[]);
     assert_eq!(titles(&board(&r, &builder).await.json()), ["From the old one", "Added meanwhile"]);
     assert_eq!(titles(&board(&r, &printer).await.json()), ["Only in the studio"]);
+}
+
+/// From the version before this one, and back to it: `BOARDLINGS_PREVIOUS=<file> cargo test`. CI downloads it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_fields_of_a_card_survive_the_previous_version() {
+    let Some(old) = std::env::var_os("BOARDLINGS_PREVIOUS").map(std::path::PathBuf::from) else { return eprintln!("skipped: BOARDLINGS_PREVIOUS is not set") };
+    let t = Temp::new();
+    let page = [("X-Boardlings", "1"), ("Content-Type", "application/json")];
+    let ask = async |r: &Running, method: &str, path: &str, body: serde_json::Value| {
+        let a = raw(r.1, method, path, &page, Some(&body.to_string())).await;
+        assert!((200..300).contains(&a.status), "{method} {path}: {}", a.body);
+        a.json()
+    };
+    let cards = async |r: &Running, space: &str| raw(r.1, "GET", &format!("/api/board?space={space}"), &[], None).await.json()["cards"].clone();
+    let by = |all: &serde_json::Value, title: &str| all.as_array().unwrap().iter().find(|c| c["title"] == title).unwrap_or_else(|| panic!("{title}: {all}")).clone();
+
+    let r = start_with(&old, &t.0, &[]);
+    assert_eq!(raw(r.1, "GET", "/health", &[], None).await.json()["version"], "0.2.0");
+    assert!(program(&old, &t.0, &["space", "new", "Studio"]).output().unwrap().status.success());
+    let key = format!("Bearer {}", String::from_utf8(program(&old, &t.0, &["key", "new", "builder"]).output().unwrap().stdout).unwrap().trim());
+    for space in ["main", "studio"] {
+        ask(&r, "POST", &format!("/api/demo?space={space}"), json!({ "on": false })).await;
+        for column in ["you", "next", "waiting", "done"] {
+            ask(&r, "POST", &format!("/api/cards?space={space}"), json!({ "title": format!("{space} {column}"), "note": "Kept", "column": column })).await;
+        }
+    }
+    let agent = [("Authorization", key.as_str()), ("Content-Type", "application/json")];
+    let mine = raw(r.1, "POST", "/api/cards", &agent, Some("{\"title\":\"By an agent\"}")).await.json();
+    assert_eq!(raw(r.1, "POST", &format!("/api/cards/{}/work", mine["id"].as_str().unwrap()), &agent, Some("{\"step\":\"Reading\"}")).await.status, 200);
+    let before = [cards(&r, "main").await, cards(&r, "studio").await];
+    drop(r);
+
+    // Here, the cards of before are the same, to the letter.
+    let r = start(&t.0, &[]);
+    assert_eq!([cards(&r, "main").await, cards(&r, "studio").await], before);
+    ask(&r, "PATCH", "/api/rules", json!({ "owner": "Ana", "personTag": "needs-ana", "asks": ["deliver", "Budget"] })).await;
+    let all = json!({ "due": "2027-03-04", "nextStep": "Ask the printer", "assignee": "Rui", "tags": ["paper"], "brief": { "deliver": "A sign", "budget": "200" } });
+    let full = |title: &str, more: serde_json::Value| {
+        let mut c = all.clone();
+        c.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap());
+        c["title"] = json!(title);
+        c["for"] = json!("agent");
+        c
+    };
+    ask(&r, "POST", "/api/cards", full("Full", json!({}))).await;
+    ask(&r, "POST", "/api/cards", full("Waits", json!({ "waitingFor": "Bia" }))).await;
+    ask(&r, "POST", "/api/cards", full("Only Ana", json!({ "assignee": "Ana", "tags": ["needs-ana"] }))).await;
+    ask(&r, "POST", "/api/cards", json!({ "title": "Draft", "for": "agent" })).await;
+    let new = cards(&r, "main").await;
+    assert_eq!((by(&new, "Only Ana")["why"].as_str(), by(&new, "Draft")["missing"][0].as_str()), (Some("only_you"), Some("deliver")));
+    drop(r);
+
+    // There, the board opens and works. It does not know the new fields, so a draft looks like any other card.
+    let r = start_with(&old, &t.0, &[]);
+    let there = cards(&r, "main").await;
+    assert_eq!(there.as_array().unwrap().len(), new.as_array().unwrap().len());
+    for (title, column) in [("Full", "next"), ("Waits", "waiting"), ("Only Ana", "next"), ("Draft", "next")] {
+        let c = by(&there, title);
+        assert!(c["column"] == column && c.get("due").is_none() && c.get("brief").is_none(), "{c}");
+    }
+    let path = |title: &str| format!("/api/cards/{}", by(&there, title)["id"].as_str().unwrap());
+    ask(&r, "PATCH", &path("Full"), json!({ "title": "Full, edited there", "column": "you" })).await;
+    ask(&r, "PATCH", &path("Waits"), json!({ "column": "next" })).await;
+    ask(&r, "POST", "/api/cards", json!({ "title": "Added there" })).await;
+    drop(r);
+
+    // And back: nothing was lost on the way.
+    let r = start(&t.0, &[]);
+    let now = cards(&r, "main").await;
+    let c = by(&now, "Full, edited there");
+    for (field, value) in all.as_object().unwrap() {
+        assert_eq!((&c[field], &by(&now, "Waits")[field]), (value, value), "{field}");
+    }
+    assert_eq!((c["column"].as_str(), c["for"].as_str()), (Some("you"), Some("agent")));
+    let c = by(&now, "Waits");
+    assert!(c["column"] == "next" && c.get("waitingFor").is_none(), "it does not wait any more: {c}");
+    for title in ["Only Ana", "Draft"] {
+        assert_eq!(by(&now, title), by(&new, title));
+    }
+    assert_eq!(by(&now, "Added there")["column"], "next");
+    assert_eq!(cards(&r, "studio").await, before[1]);
 }
 
 /// The published program puts every conversation in the main space. Back in the new version, nobody there sees those of the others.

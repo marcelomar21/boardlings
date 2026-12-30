@@ -51,6 +51,30 @@ const en = {
   goneElsewhere: "This card was removed.",
   mirror: "This card mirrors a conversation in T3 Code. To change it, open the conversation.",
   readOnly: "This card cannot be edited here.",
+  onlyYou: "Only you can settle this", waitingFor: "Waiting for {name}", waitingWho: "Say who it is waiting for", nextIs: "Next: {step}",
+  dueOn: "Due {day}", dueToday: "Due today", overdue: "Overdue: {day}", inCharge: "In charge: {name}", tagged: "Tag: {tag}",
+  draftNeeds: "Draft. Missing: {what}", forAgents: "For an agent",
+
+  whoFor: "Who is it for?", forMe: "For me", forMeHint: "A reminder, or something you do.", forAgent: "For an agent", forAgentHint: "Work that an agent picks up from the queue.",
+  missingMark: "missing", readyMark: "ready", exampleIs: "For example: {example}",
+  stillMissing: "Still missing: {what}. Save it as a draft now and finish later. No agent takes it until then.",
+  allThere: "It is complete. An agent can take it from Up next.",
+  addDraft: "Save as a draft", addQueue: "Add to the queue", addedDraft: "Draft saved. It is in Needs you until it is complete.", addedQueue: "Added to the queue.",
+  textKept: "Your text is kept. New card brings it back.", textBack: "This is what you were writing.", startOver: "Start over",
+  askContext: "Context", askContextLike: "Customers ask for the opening hours by phone. The page does not show them.",
+  askDeliver: "What to deliver", askDeliverLike: "A page with the opening hours, linked from the menu.",
+  askCheck: "How to check", askCheckLike: "Open the page on a phone: the hours of the seven days are there.",
+  fieldNextStep: "Next step", fieldWaitingFor: "Waiting for", fieldWaitingForHint: "The name of a person, or of what it waits for.",
+  fieldDue: "Due date", fieldAssignee: "In charge", fieldTags: "Tags", fieldTagsHint: "With a comma between them.",
+  more: "More", about: "About this card",
+
+  spaceSettings: "Space settings", settingsAsk: "What a card for an agent has to say",
+  settingsAskHint: "A card without all of it stays as a draft, and no agent takes it. This also holds for the cards already in the queue.",
+  askName: "Question {n}", askLike: "Example for question {n}", askAdd: "Add a question", askRemove: "Remove question {n}", askNeedsName: "Write the question, or remove it.",
+  settingsYou: "What only you can settle", settingsYouHint: "A card that nobody has started, with this tag and with you in charge, goes to Needs you. No agent takes it from the queue. Leave both empty to turn it off.",
+  fieldOwner: "Your name, as on the cards", fieldPersonTag: "Tag that asks for a person", settingsHalf: "Fill in both, or leave both empty.",
+  errRefused: "One of these values does not fit. Your text is still here.",
+
   agent: "Agent", model: "Model", state: "State", created: "Created", updated: "Updated", finished: "Finished",
   saved: "Saved.", added: "Added.", removed: "Deleted.", completed: "Done: {title}", undo: "Undo",
 
@@ -143,6 +167,30 @@ const pt = {
   goneElsewhere: "Este cartão foi removido.",
   mirror: "Este cartão espelha uma conversa do T3 Code. Para mudar, abra a conversa.",
   readOnly: "Este cartão não pode ser editado aqui.",
+  onlyYou: "Só você resolve", waitingFor: "Esperando {name}", waitingWho: "Falta dizer quem", nextIs: "Próximo: {step}",
+  dueOn: "Prazo {day}", dueToday: "Vence hoje", overdue: "Atrasado: {day}", inCharge: "Responsável: {name}", tagged: "Etiqueta: {tag}",
+  draftNeeds: "Rascunho. Falta: {what}", forAgents: "Para um agente",
+
+  whoFor: "Para quem é?", forMe: "Para mim", forMeHint: "Um lembrete, ou algo que você faz.", forAgent: "Para um agente", forAgentHint: "Trabalho que um agente pega na fila.",
+  missingMark: "falta", readyMark: "pronto", exampleIs: "Por exemplo: {example}",
+  stillMissing: "Ainda falta: {what}. Guarde como rascunho agora e termine depois. Nenhum agente pega antes disso.",
+  allThere: "Está completo. Um agente pode pegar em A seguir.",
+  addDraft: "Guardar rascunho", addQueue: "Pôr na fila", addedDraft: "Rascunho guardado. Ele fica em Com você até ficar completo.", addedQueue: "Está na fila.",
+  textKept: "Seu texto está guardado. Novo cartão traz de volta.", textBack: "Isto é o que você estava escrevendo.", startOver: "Começar de novo",
+  askContext: "Contexto", askContextLike: "Os clientes ligam para saber o horário. A página não mostra.",
+  askDeliver: "O que entregar", askDeliverLike: "Uma página com o horário de funcionamento, com link no menu.",
+  askCheck: "Como conferir", askCheckLike: "Abrir a página no celular: o horário dos sete dias está lá.",
+  fieldNextStep: "Próximo passo", fieldWaitingFor: "Esperando quem", fieldWaitingForHint: "O nome da pessoa, ou do que ele espera.",
+  fieldDue: "Prazo", fieldAssignee: "Responsável", fieldTags: "Etiquetas", fieldTagsHint: "Separadas por vírgula.",
+  more: "Mais", about: "Sobre este cartão",
+
+  spaceSettings: "Configurar o espaço", settingsAsk: "O que um cartão para agente precisa dizer",
+  settingsAskHint: "Sem tudo isso, o cartão fica como rascunho e nenhum agente pega. Vale também para os cartões que já estão na fila.",
+  askName: "Pergunta {n}", askLike: "Exemplo da pergunta {n}", askAdd: "Acrescentar pergunta", askRemove: "Tirar a pergunta {n}", askNeedsName: "Escreva a pergunta, ou tire-a.",
+  settingsYou: "O que só você resolve", settingsYouHint: "Um cartão que ninguém começou, com esta etiqueta e com você como responsável, vai para Com você. Nenhum agente o pega na fila. Deixe os dois vazios para desligar.",
+  fieldOwner: "Seu nome, como nos cartões", fieldPersonTag: "Etiqueta que pede uma pessoa", settingsHalf: "Preencha os dois, ou deixe os dois vazios.",
+  errRefused: "Um destes valores não serve. Seu texto continua aqui.",
+
   agent: "Agente", model: "Modelo", state: "Estado", created: "Criado", updated: "Atualizado", finished: "Concluído",
   saved: "Salvo.", added: "Criado.", removed: "Apagado.", completed: "Feito: {title}", undo: "Desfazer",
 
@@ -205,6 +253,12 @@ export function translate(root = document) {
   for (const node of root.querySelectorAll("[data-t-hint]")) node.placeholder = t(node.dataset.tHint);
 }
 
+/** A day written as 2027-01-31, without a clock: it is the same day in every time zone. */
+export function day(iso) {
+  const [year, month, date] = String(iso).split("-").map(Number), then = new Date(year, month - 1, date), near = year === new Date().getFullYear();
+  return Number.isNaN(then.getTime()) ? "" : new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", ...(near ? {} : { year: "numeric" }) }).format(then);
+}
+export const list = (words) => new Intl.ListFormat(locale, { style: "long", type: "conjunction" }).format(words);
 const relative = new Intl.RelativeTimeFormat(locale, { numeric: "auto", style: "narrow" });
 const exact = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
 export function ago(iso, now) {

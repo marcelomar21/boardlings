@@ -79,6 +79,14 @@ jobs:
           mkdir "$RUNNER_TEMP/old"
           tar -xzf "$RUNNER_TEMP/old.tar.gz" -C "$RUNNER_TEMP/old"
           echo "BOARDLINGS_OLD=$RUNNER_TEMP/old/boardlings" >>"$GITHUB_ENV"
+      - name: The version before this one, for the same
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL --proto '=https' -o "$RUNNER_TEMP/previous.tar.gz" https://github.com/marcelomar21/boardlings/releases/download/v0.2.0/boardlings-linux-x64.tar.gz
+          echo "ce120e44225670b5c8706897f347cc02866bd01833ff1e156f954c86b073a345  $RUNNER_TEMP/previous.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/previous"
+          tar -xzf "$RUNNER_TEMP/previous.tar.gz" -C "$RUNNER_TEMP/previous"
+          echo "BOARDLINGS_PREVIOUS=$RUNNER_TEMP/previous/boardlings" >>"$GITHUB_ENV"
       - run: cargo test --locked --no-fail-fast
       - name: Page tests
         if: runner.os == 'Linux' && hashFiles('tests-ui/run.mjs') != ''
