@@ -5,12 +5,31 @@ Everything runs on `http://127.0.0.1:4747` (next free port if taken). JSON in an
 ## Rules for every request
 
 - `Host` must be a loopback name with our port, the host given with `--host`, or exactly the one of `--public-url`, which takes the place of `--host` here. Anything else: 403.
-- If `Origin` is present it must be our own: `http://` and the `Host`, or exactly the address given with `--public-url`. No CORS headers are ever sent. `Sec-Fetch-Site: cross-site` is refused, except a top-level `GET /` and the OAuth callback.
+- If `Origin` is present it must be our own: `http://` and the `Host`, or exactly the address given with `--public-url`. No CORS headers are ever sent. `Sec-Fetch-Site: cross-site` is refused, except a top-level `GET /` and the returns of a sign-in.
 - Writes from the page need `X-Boardlings: 1` and `Content-Type: application/json`. Agents use `Authorization: Bearer <key>`.
-- With `--host`, `--public-url` or `--require-key`, every route except `/enter` and its assets needs the access key (session cookie, HttpOnly, SameSite=Strict, and Secure with `--public-url`).
+- With `--host`, `--public-url` or `--require-key`, every route except `/enter` and its assets needs the access key, or an account with `--sign-in` (session cookie, HttpOnly, SameSite=Strict, and Secure with `--public-url`).
 - `POST /enter` `{ key }`: 200 sets the session cookie for seven days, 401 wrong key, 429 too many tries. Open without the key: `/enter`, `/enter.js`, `/enter.css`, `/back.js`, `/base.css`, `/strings.js`, `/theme.js`, `/favicon.svg`, `/health`.
 - Errors: `{ "error": "short_code", "message": "plain sentence" }` with 400, 401, 403, 404, 409, 413, 422, 429 or 503.
 - Sentences are always in English here. The page never shows them: it has its own, in the language of the browser, chosen by the code that comes along.
+
+## People
+
+Only with `--sign-in`. Without it none of this exists, and no answer has the fields `me` and `signIn`.
+
+- `POST /signin` `{ choose? }` → `{ url }`, the page of the account provider, and a cookie that ties the sign-in to this browser for ten minutes. `choose`: ask which account. 503 `silent` when the provider does not answer. At another name than the one of `--public-url`, `url` is the entry page there.
+- `GET /signin/back` is where the provider returns to. It answers with a small page: 200 sets the session cookie for seven days, and 400, 403, 429 or 503 say why not. It takes nothing else from the address, so it cannot send anybody elsewhere.
+- `POST /enter` answers 403 `no_access_key`, unless the board has `--spare-key`. Whoever enters with the key has the rights of an owner.
+- `GET /api/board` also has `signIn: true` and `me: { email, role: "owner" | "guest", t3 }`, or `null` for the access key. A key of an agent does not get these.
+
+An owner opens everything. A guest opens only the spaces they were given. For a guest, `?space=all` is all of theirs, no `space` is the first of theirs, any other space is a 404 `no_space`, and `spaces`, `list` and `threads` count only theirs. `t3` is `null` for a guest who may not see it. A guest may use the routes for reading and for cards, and `POST /api/leave`. Everywhere else the answer is 403 `owner_only`.
+
+For owners:
+
+- `GET /api/people` → `{ people: [{ email, role, spaces, t3, created }], me, signIn }`
+- `POST /api/people` `{ email, role, spaces?, t3? }` adds or changes somebody → the new list. 422 `bad_email`, `no_spaces` or `too_many_people`, 409 `last_owner`.
+- `DELETE /api/people/:email` → the new list. Their sessions end in the same step, and their live lines close.
+
+When the rights of somebody change, their live lines get `reload`.
 
 ## Spaces
 
@@ -56,9 +75,9 @@ One per live conversation. `said` comes when the step is a sentence of the board
 - `DELETE /api/cards/:id`. An agent can only delete the cards it made
 - `POST /api/cards/:id/work` `{ step }` (agents) · `DELETE /api/cards/:id/work`
 - `POST /api/demo` `{ on: bool }`
-- `POST /api/leave` → 204. Signs out: every session sent with the request ends on the server and the cookie is deleted. A live line of that session closes within 20 seconds.
+- `POST /api/leave` `{ everywhere? }` → 204. Signs out: every session sent with the request ends on the server and the cookie is deleted. `everywhere`: and so do the other sessions of this person, or of the access key. A live line of that session closes within 20 seconds, or at once with `--sign-in`.
 
-Limits: title 200 characters, note 4,000, request 64 kB, 12 live lines, 16 requests at once, 256 connections, 5 seconds for a connection to send its first request, or the next one after an answer. `POST /enter` has a limit of its own: 1 kB, 32 at once, 4 seconds to send it.
+Limits: title 200 characters, note 4,000, request 64 kB, 12 live lines (for each person, with `--sign-in`), 16 requests at once, 256 connections, 5 seconds for a connection to send its first request, or the next one after an answer. `POST /enter` has a limit of its own: 1 kB, 32 at once, 4 seconds to send it. The sign-in has the same limits, apart, and asks the provider about 4 people at a time.
 
 ## T3 Code
 

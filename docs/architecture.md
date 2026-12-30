@@ -1,6 +1,6 @@
 # Architecture
 
-One program, one process, one SQLite file for each space. No account, no cloud, no telemetry, no update check: Boardlings sends nothing out: the only place it talks to is the T3 Code you connect. An agent with a key does read the board, and may send on what it reads. [api.md](api.md) is the contract with the page.
+One program, one process, one SQLite file for each space. No account, no cloud, no telemetry, no update check: Boardlings sends nothing out. The only place it talks to is the T3 Code you connect and, if you ask for it with `--sign-in`, the account provider you chose. An agent with a key does read the board, and may send on what it reads. [api.md](api.md) is the contract with the page.
 
 ```
 T3 Code ──(OAuth + MCP, read only)──▶ t3.rs ─┐
@@ -19,8 +19,11 @@ Each space has a `store.rs` of its own. `spaces.rs` keeps them, and the guard in
 | `mcp.rs` | The six tools for agents |
 | `spaces.rs` | The open spaces, making and deleting one, catching up with what the command line did |
 | `access.rs` | Agent keys, the access key and sessions, stored as SHA-256 digests; the list of spaces and which T3 Code project goes where |
-| `said.rs` | The notices about the T3 Code connection, each with the code the page translates |
-| `client.rs` | HTTP to the one address of T3 Code: plain on loopback, TLS anywhere else, with the certificates the system trusts. No proxy, no redirects |
+| `people.rs` | The people on the list, what each one opens, their sessions, and what a guest may ask for |
+| `signin.rs` | Entering with an account: OpenID Connect, and the check of what the provider answers |
+| `backup.rs` | Copying every space while the board runs, and the way back |
+| `said.rs` | The notices about the T3 Code connection and about signing in, each with the code the page translates |
+| `client.rs` | HTTP to T3 Code and to the account provider: plain on loopback, TLS anywhere else, with the certificates the system trusts. No proxy, no redirects |
 | `net.rs` | Accepting connections, with limits on headers, connections and stalled readers |
 | `demo.rs` | The made-up team shown on a new board |
 | `paths.rs` | The data folder, the lock, private file writes |
@@ -76,6 +79,23 @@ An agent's key reads the board and changes cards, and what an agent reads goes w
 A cookie belongs to an address, not to a port. When you open the board at an address, the browser also sends the session to any other service on that same address, whatever its port, and that service could use it to enter the board. This is why a session lasts seven days and **Sign out** ends it on the server. If you do not trust everything that runs on that address, give the board a name of its own.
 
 `--public-url https://board.example` is for a proxy that adds HTTPS. The board keeps listening on `127.0.0.1` and asks for the access key there too. It accepts that one `Host` and that one origin, only with `https`, and marks the cookie `Secure`. The names of `--host` stop counting. The proxy has to pass on the `Host` it received. Never make it write another `Host`, such as `127.0.0.1:4747`: the check above compares the origin with the `Host`, so a made-up one either breaks every change or, with the origin removed as well, hides which site is asking.
+
+## People
+
+`--sign-in` puts an account in the place of the access key. How to set it up is in [server.md](server.md).
+
+The guard finds out who is calling, and settles two things before any route runs: the spaces, as for a key, and whether a guest may use this route at all. The list of what a guest may do is short and is in one place, `guest_may`. A route that is not on it is closed to guests, so a new one starts closed. `tests/people.rs` has a table with every route and every role, and fails when a route is missing from it.
+
+What a guest must not learn is that there are other spaces. The answer for one is the same as for a space that does not exist, and nothing that is counted, listed or marked as changed includes them. The rights are read from the database on each request, and again before each event of an open line, so a change made on the page or with `boardlings people` counts at once.
+
+The sign-in:
+
+- The board asks for a code, with PKCE, a `state` and a `nonce`. These wait in a cookie of the browser that started, with a mark that only this run of the board can make. The server keeps nothing for a sign-in that did not finish, so there is nothing to fill up.
+- The id token has to be signed by a key that the provider publishes, with RS256, RS384, RS512, PS256 or ES256, and be from that provider, for this board alone, in date, with that `nonce`, and with an address that the provider says it verified. Anything else lets nobody in. The log says why, without the token.
+- The address to come back to is made from `--public-url`. Nothing in a request can change where the browser goes.
+- The provider is asked for the first time when somebody signs in. If it is down, the board starts, and whoever is inside stays inside.
+
+The people and their sessions are in tables that version 0.2.0 does not read, so if you go back to it they are kept, and none of them can enter there.
 
 ## Data folder
 
