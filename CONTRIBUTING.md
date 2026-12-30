@@ -38,7 +38,7 @@ node tests-ui/run.mjs
 
 ## Rules of the project
 
-- Local first: no account, no telemetry, no request to anyone but the T3 Code of the person.
+- Local first: no telemetry, no account unless the person asks for it with `--sign-in`, and no request to anyone but their T3 Code and, then, the provider they chose.
 - From T3 Code, read only, and never the messages.
 - A character moves because something happened, never as decoration.
 - The page is plain HTML, CSS and JavaScript, with no framework and nothing loaded from outside.

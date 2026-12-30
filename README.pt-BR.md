@@ -111,7 +111,7 @@ Com dois ou mais, eles aparecem no topo do painel, com quantos cartões estão c
 - Do T3 Code ele lê título, estado, datas, projeto, modelo e links de pull request de cada conversa. **Ele nunca lê suas mensagens.** Veja [docs/t3-code.md](docs/t3-code.md) (em inglês).
 - Ele usa três ferramentas do T3 Code, para listar conversas, projetos e máquinas ligadas. Pede só acesso de leitura e recusa qualquer coisa além disso.
 - A chave de acesso fica em um arquivo que só você pode ler.
-- **O Boardlings não envia nada para fora**: sem telemetria e sem busca de atualização. Um agente a quem você der uma chave pode ler o painel, e o que ele lê vai para onde esse agente mandar.
+- **O Boardlings não envia nada para fora**: sem telemetria e sem busca de atualização. Só com `--sign-in`, em um servidor, ele também pergunta ao provedor de contas que você escolheu quem está entrando. Um agente a quem você der uma chave pode ler o painel, e o que ele lê vai para onde esse agente mandar.
 
 ## No seu servidor
 
@@ -124,6 +124,17 @@ boardlings --public-url https://board.example.com
 ```
 
 Ele continua escutando só em `127.0.0.1`, pede a chave de acesso e aceita só esse endereço. O proxy precisa repassar o `Host` que recebeu e não pode segurar `/api/live`, que fica aberto. **Nunca faça o proxy reescrever o `Host` nem tirar o `Origin` para escapar de um 403**: isso esconde qual site está pedindo, e é essa conferência que barra os outros sites.
+
+Com `--sign-in`, cada pessoa entra com a própria conta, de qualquer provedor OpenID Connect, e cada convidado abre só os espaços que você escolher. [docs/server.md](docs/server.md) (em inglês) mostra o caminho inteiro: o proxy, as contas, as pessoas e as cópias.
+
+## Cópias
+
+```sh
+boardlings backup /backup      # copia todos os espaços para uma pasta nova lá, mesmo com o painel aberto
+boardlings restore /backup/boardlings-20270115-031500
+```
+
+A cópia é conferida antes de o comando dizer que terminou. Ela não leva sessão, nem o token do T3 Code, nem segredo. O `restore` só funciona onde ainda não há painel.
 
 ## "Desenvolvedor não identificado"
 

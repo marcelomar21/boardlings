@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { launch, sleep } from "./browser.mjs";
 import { board } from "./board.mjs";
 import { fakeT3, thread } from "./fake-t3.mjs";
+import { enterAs, fakeProvider, signedBoard } from "./signin.mjs";
 
 const out = process.argv[2], only = process.argv[3] || "";
 if (!out) throw new Error("Give the folder for the pictures.");
@@ -35,6 +36,27 @@ const shared = await board({ demo: false });
 shared.command(["space", "rename", "main", "Home"]);
 shared.command(["space", "new", "Studio"]);
 for (const [space, title, column] of [["main", "Pick a color for the hallway", "you"], ["main", "Buy soil for the balcony", "next"], ["studio", "Approve the autumn poster", "you"], ["studio", "Choose the paper", "you"], ["studio", "Write the release notes", "next"]]) await shared.ask("POST", "/api/cards?space=" + space, { title, column });
+const accounts = await fakeProvider(["ana@example.com", "bo@example.com", "dee@example.com", "eve@example.com"]);
+const fill = async (b) => {
+  b.command(["space", "rename", "main", "Home"]);
+  b.command(["space", "new", "Studio"]);
+  b.command(["space", "new", "Garden"]);
+  b.command(["people", "owner", "ana@example.com"]);
+  b.command(["people", "add", "bo@example.com", "--space", "studio"]);
+  b.command(["people", "add", "cy@example.com", "--space", "studio,garden", "--with-t3"]);
+  b.command(["people", "add", "eve@example.com", "--space", "garden"]);
+  await b.ask("PATCH", "/api/rules?space=studio", { owner: "Ana", personTag: "ana decide" });
+  await b.ask("PATCH", "/api/rules?space=garden", { owner: "Eve" });
+  const lease = await b.ask("POST", "/api/cards?space=studio", { title: "Assinar o contrato do ateliê", assignee: "Ana", tags: ["ana decide", "contrato"], due: "2099-02-03", note: "A dona do prédio quer de volta nesta semana." });
+  await b.ask("POST", `/api/cards/${lease.id}/comments?space=studio`, { text: "Falta conferir a página 3." });
+  for (const title of ["Encomendar a tinta", "Comparar três gráficas", "Pintar a parede dos fundos"]) {
+    const { id } = await b.ask("POST", "/api/cards?space=studio", { title, column: "done", proof: "Vi pronto na segunda." });
+    if (title !== "Encomendar a tinta") await b.ask("POST", `/api/cards/${id}/archive?space=studio`);
+  }
+  for (const [space, title, column] of [["main", "Pick a color for the hallway", "you"], ["main", "Buy soil for the balcony", "next"], ["studio", "Approve the autumn poster", "you"], ["studio", "Choose the paper", "you"], ["studio", "Write the release notes", "next"], ["garden", "Draw the beds by season", "you"]]) await b.ask("POST", "/api/cards?space=" + space, { title, column });
+};
+const [signed, spare] = await Promise.all([signedBoard(accounts, { fill }), signedBoard(accounts, { spareKey: true })]);
+const as = (email) => (p) => enterAs(p, email), bottom = (p) => p.run(() => scrollTo(0, document.body.scrollHeight)), people = async (p) => { await p.click("#people"); await p.until("the list", () => document.querySelector(".person")); };
 const work = await board({ demo: false });
 await work.ask("PATCH", "/api/rules", { owner: "Ana", personTag: "needs-ana", asks: ["context", "deliver", { name: "Budget", example: "Up to 200, with the delivery." }] });
 const brief = { context: "The door has no sign, and people ask next door.", deliver: "A sign with the name and the hours.", budget: "Up to 200." };
@@ -72,21 +94,30 @@ await knock(watcher, { title: "Cart: the total is empty", project: "corner-shop"
 await knock(nightly, { title: "The backup stopped halfway", detail: "Disk full", brief: { context: "It runs at two in the morning." } });
 await doors.ask("POST", "/api/cards", { title: "Call the printer shop", column: "you" });
 for (let i = 0; i < 30; i++) await knock(watcher, { title: "Cart: the total is empty" });
-const door = async (p) => { await p.click(".drawer button", "See the doors"); await p.until("the doors", () => document.querySelector(".doors li")); };
+const seeDoors = async (p) => { await p.click(".drawer button", "See the doors"); await p.until("the doors", () => document.querySelector(".doors li")); };
 const pick = (name) => async (p) => { await p.click(".space-pick", name); await cards(p); };
+// She came in once, and has another account with the same address now.
+if ("signin-unlink-panel signin-other-account signin-people-panel".includes(only)) {
+  const p = await browser.page({ anyCertificate: true });
+  await p.go(signed.url);
+  await enterAs(p, "eve@example.com");
+  await p.close();
+  accounts.renewed.add("eve@example.com");
+}
 const wrong = [];
 async function shoot(name, b, how, steps = []) {
   if (!name.includes(only)) return;
   const p = await browser.page(how);
   await p.go(b.url);
-  await p.until("content", () => document.querySelector(".column, #form"));
+  await p.until("content", () => document.querySelector(".column, #form, #account"));
   for (const step of steps) await step(p);
   await sleep(700);
   // A picture of a panel without the panel is worse than none.
   const panelOpen = await p.run(() => !!document.getElementById("drawer")?.open);
   if (panelOpen !== /panel|address|not-found|expired|-card-|portuguese|settings|resting/.test(name)) throw new Error(`${name}: the panel is ${panelOpen ? "open" : "closed"}`);
   await p.shot(join(out, name + ".png"));
-  wrong.push(...p.problems.map((x) => name + ": " + x));
+  // The refusal of an account comes with a 403, and the console says so.
+  wrong.push(...p.problems.filter((x) => !(/not-listed|other-account/.test(name) && x.includes("status of 403"))).map((x) => name + ": " + x));
   await p.close();
 }
 async function rest() {
@@ -136,12 +167,28 @@ try {
     await shoot(`door-board-${look}`, doors, page, [cards, tab("next")]);
     await shoot(`door-open-card-${look}`, doors, page, [cards, tab("next"), (p) => p.click(".card-open", "Checkout")]);
     await shoot(`door-draft-card-${look}`, doors, page, [cards, tab("you"), (p) => p.click(".card-open", "Cart")]);
-    await shoot(`door-list-panel-${look}`, doors, page, [cards, (p) => p.click("#settings"), door]);
-    await shoot(`door-made-panel-${look}`, doors, page, [cards, (p) => p.click("#settings"), door, (p) => p.type("#field-doorName", look), (p) => p.click(".drawer button", "Create door"), (p) => p.until("made", () => document.querySelector(".fresh code"))]);
+    await shoot(`door-list-panel-${look}`, doors, page, [cards, (p) => p.click("#settings"), seeDoors]);
+    await shoot(`door-made-panel-${look}`, doors, page, [cards, (p) => p.click("#settings"), seeDoors, (p) => p.type("#field-doorName", look), (p) => p.click(".drawer button", "Create door"), (p) => p.until("made", () => document.querySelector(".fresh code"))]);
     await shoot(`door-portuguese-panel-${look}`, doors, { ...page, language: "pt-BR" }, [cards, (p) => p.click("#settings"), (p) => p.click(".drawer button", "Ver as portas")]);
     await shoot(`machines-you-${look}`, group, page, [cards, tab("you")]);
     await shoot(`machines-panel-${look}`, group, page, [panel, (p) => p.until("the machines", () => document.querySelector(".machine-group .place")), (p) => p.run(() => document.getElementById("t3-places").scrollIntoView())]);
+    const door = { ...page, anyCertificate: true, language: "pt-BR" };
+    await shoot(`signin-enter-${look}`, signed, door);
+    await shoot(`signin-people-panel-${look}`, signed, door, [as("ana@example.com"), people]);
+    await shoot(`signin-guest-${look}`, signed, door, [as("bo@example.com"), cards]);
+    await shoot(`signin-only-person-card-${look}`, signed, door, [as("bo@example.com"), cards, (p) => p.click(".card-open", "Assinar o contrato"), (p) => p.has(".talk", "página 3")]);
     if (dark) return;
+    await shoot(`signin-guest-done-${look}`, signed, door, [as("bo@example.com"), cards, tab("done")]);
+    await shoot(`signin-guest-archive-panel-${look}`, signed, door, [as("bo@example.com"), cards, tab("done"), (p) => p.click("#column-done .stored-open"), (p) => p.click(".stored summary", "Pintar a parede")]);
+    await shoot(`signin-owner-archive-panel-${look}`, signed, door, [as("ana@example.com"), cards, pick("Studio"), tab("done"), (p) => p.click("#column-done .stored-open")]);
+    await shoot(`signin-enter-english-${look}`, signed, { ...door, language: "en-US" });
+    await shoot(`signin-enter-spare-${look}`, spare, door);
+    await shoot(`signin-owner-${look}`, signed, door, [as("ana@example.com"), cards, bottom]);
+    await shoot(`signin-not-listed-${look}`, signed, door, [(p) => p.click("#account-go"), (p) => p.click("a", "dee@"), (p) => p.until("the refusal", () => document.querySelector(".after"))]);
+    await shoot(`signin-change-panel-${look}`, signed, door, [as("ana@example.com"), people, (p) => p.click(".person:nth-child(3) .button"), (p) => p.run(() => document.querySelector("#person-email").closest("form").scrollIntoView())]);
+    await shoot(`signin-remove-panel-${look}`, signed, door, [as("ana@example.com"), people, (p) => p.click(".person:nth-child(2) .button.danger", "Tirar")]);
+    await shoot(`signin-unlink-panel-${look}`, signed, door, [as("ana@example.com"), people, (p) => p.click(".person:nth-child(4) .button.danger", "Desvincular")]);
+    await shoot(`signin-other-account-${look}`, signed, door, [(p) => p.click("#account-go"), (p) => p.click("a", "eve@"), (p) => p.until("the refusal", () => document.querySelector(".after"))]);
     await shoot(`machines-working-${look}`, group, page, [cards, tab("working")]);
     await shoot(`machines-card-${look}`, group, page, [(p) => p.click(".card-open", "Which units")]);
     await shoot(`machines-lost-card-${look}`, group, { ...page, language: "pt-BR" }, [(p) => p.click(".card-open", "Pick the paper")]);
@@ -162,8 +209,8 @@ try {
   if (!only) await rest();
 } finally {
   await browser.close();
-  await Promise.all([demo, empty, linked, found, locked, shared, work, later, group, doors].map((b) => b.close()));
-  await Promise.all([t3.close(), several.close()]);
+  await Promise.all([demo, empty, linked, found, locked, shared, work, later, group, doors, signed, spare].map((b) => b.close()));
+  await Promise.all([t3.close(), several.close(), accounts.close()]);
 }
 console.log(wrong.length ? wrong.join("\n") : "The console was clean in every picture.");
 process.exit(wrong.length ? 1 : 0);

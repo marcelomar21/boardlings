@@ -21,9 +21,10 @@ const KEPT = "new-card";
 let text = null; // also here, for a browser that remembers nothing
 function takeText() {
   if (text) return text;
-  try { const kept = JSON.parse(memory.get(KEPT)); return kept && typeof kept === "object" ? kept : null; } catch { return null; }
+  // Of whoever had this browser before, with another account, nothing is shown.
+  try { const kept = JSON.parse(memory.get(KEPT)); return kept && typeof kept === "object" && kept.by === S.me?.email ? kept : null; } catch { return null; }
 }
-function keepText(values) { text = values; if (values) memory.set(KEPT, JSON.stringify(values)); else memory.drop(KEPT); }
+function keepText(values) { text = values; if (values) memory.set(KEPT, JSON.stringify({ ...values, by: S.me?.email })); else memory.drop(KEPT); }
 export const forgetText = () => keepText(null);
 
 const words = (value) => value.replace(/\s+/g, " ").trim();
@@ -168,7 +169,7 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
       notice.textContent = "";
       if (fresh) memory.set("last-for", values.for);
       try { await submit(values); }
-      catch (error) { notice.textContent = error.status === 409 && error.code !== "archived" ? t("changedElsewhere") : explain(error); }
+      catch (error) { notice.textContent = error.status === 409 && !["archived", "only_you"].includes(error.code) ? t("changedElsewhere") : explain(error); }
       finally { go.disabled = false; }
     },
   } },

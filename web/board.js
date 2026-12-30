@@ -19,6 +19,7 @@ export const S = {
   rules: {}, // what each space asks of its cards
   left: {}, // what the doors of each space left out
   spaces: [], space: null, // the space on the screen; null shows them all
+  me: null, signIn: false, // who entered with an account, and whether there is such a door
   locked: false, loaded: false, line: "starting", skew: 0,
   search: "", agent: null, view: "you", more: {},
   away: new Set(), // cards that went to the archive while this page was open
@@ -50,6 +51,10 @@ export const spaceName = (id) => S.spaces.find((x) => x.id === id)?.name || t("s
 /** The only space on the screen. Null when they are all there. */
 export const current = () => (many() ? S.space : S.spaces[0]?.id ?? null);
 export const here = (x) => !many() || S.space === null || x.space === S.space;
+/** Opens only some spaces, and does not know that there are others. */
+export const guest = () => S.me?.role === "guest";
+/** Some cards wait for the person of the space. A guest is somebody else, unless the space has their name. */
+export const settles = (card) => card.why !== "only_you" || !guest() || !!S.rules[card.space]?.yours;
 /** What the space asks of a card for an agent, in the language of the page unless somebody wrote it. */
 const ASKS = { context: ["askContext", "askContextLike"], deliver: ["askDeliver", "askDeliverLike"], check: ["askCheck", "askCheckLike"] };
 export const KNOWN = Object.keys(ASKS);
@@ -80,8 +85,10 @@ function cardsIn(column) {
   return list.sort((a, b) => order(a, b) || !!a.lostSince - !!b.lostSince || time(a.createdAt) - time(b.createdAt) || (a.id < b.id ? -1 : 1)); // steady: progress never reshuffles a column
 }
 /** The place of a card in Needs you, as a text to sort by: a date that passed or is today, an agent that stopped to ask, a date to
- *  come, what only the person settles, and the rest. Among dates, the first one goes first. */
+ *  come, what only the person settles, and the rest. Among dates, the first one goes first. What waits for somebody else is not urgent
+ *  for whoever is looking, whatever its date. */
 function urgency(card, day) {
+  if (!settles(card)) return "4";
   if (card.due && card.due <= day) return "0 " + card.due;
   if (card.reason === "input" && !card.lostSince) return "1"; // without contact with its machine, nobody would hear the answer
   if (card.due) return "2 " + card.due;
@@ -172,7 +179,7 @@ export function tagsOf(card) {
 /** Why the card is where it is, when a rule of the space put it there. */
 export function whyLines(card) {
   const lines = [];
-  if (card.why === "only_you") lines.push(h("p", { class: "reason", data: { reason: "only-you" } }, icon("person"), h("span", { text: t("onlyYou") })));
+  if (card.why === "only_you") lines.push(h("p", { class: "reason", data: { reason: "only-you" } }, icon("person"), h("span", { text: settles(card) ? t("onlyYou") : t("onlyThem", { name: S.rules[card.space].owner }) })));
   if (card.missing) lines.push(h("p", { class: "reason", data: { reason: "draft" } }, icon("draft"), h("span", { text: t("draftNeeds", { what: missingNames(card) }) })));
   const wait = waitOf(card);
   if (wait) lines.push(h("p", { class: "reason", data: { reason: wait.unknown ? "unknown" : "waiting" } }, icon("waiting"), h("span", { text: wait.text })));
@@ -213,7 +220,7 @@ function fillCard(node, card) {
   if (link) foot.push(link);
   const proof = externalLink(linkIn(card.proof), { class: "chip", "aria-label": `${t("openProof")}: ${card.title}, ${t("newTab")}` }, icon("done"), h("span", { text: t("fieldProof") }));
   if (proof) foot.push(proof);
-  const finish = !card.readOnly && h("button", {
+  const finish = !card.readOnly && settles(card) && h("button", {
     type: "button", class: card.column === "done" ? "chip act" : "stamp", data: { part: "done" }, "aria-label": `${t(card.column === "done" ? "reopen" : "complete")}: ${card.title}`, title: t(card.column === "done" ? "reopen" : "complete"),
     on: { click: () => act.toggleDone(card.id) },
   }, icon(card.column === "done" ? "retry" : "done"));
@@ -250,10 +257,10 @@ function cardNode(card) {
     const stamp = r.el.dataset.blOutcome;
     if (card.column === "done") { if (stamp !== "done") mark(r.el, "done"); } else if (stamp === "done") clearMark(r.el);
   }
-  const sig = JSON.stringify([card, many() && S.space === null && spaceName(card.space), machineOf(card), dueOf(card), card.missing && missingNames(card), waitOf(card), tagsOf(card)]);
+  const sig = JSON.stringify([card, many() && S.space === null && spaceName(card.space), machineOf(card), dueOf(card), card.missing && missingNames(card), waitOf(card), tagsOf(card), settles(card) || S.rules[card.space].owner]);
   if (sig !== r.sig) { r.sig = sig; fillCard(r.body, card); }
   r.el.dataset.column = card.column;
-  r.el.classList.toggle("movable", !card.readOnly);
+  r.el.classList.toggle("movable", !card.readOnly && settles(card));
   r.el.classList.toggle("lost", !!card.lostSince);
   const stamp = r.el.querySelector("time");
   stamp.textContent = ago(stamp.dateTime, now());
@@ -377,7 +384,7 @@ function renderSpaces() {
   el.hidden = !many();
   if (el.hidden) return;
   const needs = (id) => [...S.cards.values()].filter((card) => card.column === "you" && counts(card) && (id === null || card.space === id)).length;
-  const list = [{ id: null, name: t("everything") }, ...S.spaces.map(({ id }) => ({ id, name: spaceName(id) }))].map((x) => ({ ...x, n: needs(x.id), on: S.space === x.id }));
+  const list = [...(guest() ? [] : [{ id: null, name: t("everything") }]), ...S.spaces.map(({ id }) => ({ id, name: spaceName(id) }))].map((x) => ({ ...x, n: needs(x.id), on: S.space === x.id }));
   once("spaces", JSON.stringify(list), () => {
     const had = el.contains(document.activeElement) ? document.activeElement.dataset.space : null;
     redraw(el, ...list.map(({ id, name, n, on }) => h("button", {
@@ -392,6 +399,12 @@ function renderTop() {
   renderSpaces();
   byId("demo-tag").hidden = !demo();
   byId("leave").hidden = !S.locked;
+  byId("leave-all").hidden = !S.signIn;
+  byId("people").hidden = !S.signIn || guest();
+  byId("me").hidden = !S.me;
+  byId("me").textContent = S.me ? S.me.email : "";
+  byId("t3-open").hidden = byId("settings").hidden = guest();
+  byId("new").hidden = guest() && !S.spaces.length;
   once("line", S.line, () => {
     const [key, sign] = LINE[S.line] || LINE.error, el = byId("live");
     el.dataset.line = S.line;
@@ -411,6 +424,7 @@ function renderBar() {
   const shown = [...S.cards.values()].some(here), lost = S.spaces.find((x) => x.broken && here({ space: x.id })), left = S.spaces.flatMap(({ id }) => (here({ space: id }) ? (S.left[id] || []).map((x) => ({ ...x, space: id })) : []))[0];
   if (S.stale) kind = "stale";
   else if (lost) kind = "broken";
+  else if (guest()) kind = S.loaded && !S.spaces.length ? "none" : null; // the others are for whoever can do something about them
   else if (left) kind = "left";
   else if (S.t3.state === "expired") kind = "expired";
   else if (S.t3.state === "lost") kind = "lost";
@@ -427,6 +441,7 @@ function renderBar() {
       broken: () => [h("p", { text: t("spaceBroken", { name: spaceName(lost.id) }) }), button("retry", act.reload)],
       left: () => [h("p", { text: t({ full: "leftFull", many: "leftMany", busy: "leftBusy" }[left.why] || "leftLimit", { n: left.count, name: left.door, most: left.perHour, when: when(left.since) }) }), seen],
       stale: () => [h("p", { text: t("staleBar") }), button("retry", act.reload)],
+      none: () => [h("p", { text: t("noSpaceBar") })],
       expired: () => [h("p", { text: t("expiredBar") }), button("t3ConnectAgain", act.t3, true)],
       lost: () => [h("p", { text: t("lostBar") }), button("details", act.t3)],
       demo: () => [h("p", { text: t("demoText") }), button("connectT3", act.t3, true), button("demoOff", () => act.demo(false))],

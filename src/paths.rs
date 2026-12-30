@@ -4,6 +4,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 pub const DATABASE: &str = "board.db";
+/// The database while `boardlings restore` writes it.
+pub const NEW_DATABASE: &str = "board.db.new";
 pub const TOKEN: &str = "t3-token.json";
 const LOCK: &str = "boardlings.lock";
 const RUNNING: &str = "running.json";
@@ -12,11 +14,11 @@ pub fn space_file(id: &str) -> String {
     format!("space-{id}.db")
 }
 /// Everything we ever write in the folder, besides the files of the spaces.
-pub const FILES: &[&str] = &[DATABASE, "board.db-wal", "board.db-shm", TOKEN, "t3-token.json.new", RUNNING, "running.json.new", LOCK];
+pub const FILES: &[&str] = &[DATABASE, "board.db-wal", "board.db-shm", NEW_DATABASE, "board.db.new-wal", "board.db.new-shm", "board.db.new-journal", TOKEN, "t3-token.json.new", RUNNING, "running.json.new", LOCK];
 
 /// Is this file ours? `uninstall --purge` removes those and nothing else.
 pub fn ours(name: &str) -> bool {
-    let space = ["", "-wal", "-shm"].iter().find_map(|end| name.strip_prefix("space-")?.strip_suffix(&format!(".db{end}")));
+    let space = ["", "-wal", "-shm", "-journal"].iter().find_map(|end| name.strip_prefix("space-")?.strip_suffix(&format!(".db{end}")));
     FILES.contains(&name) || space.is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
 }
 
@@ -110,8 +112,11 @@ pub struct Running {
     pub port: u16,
     pub host: Option<String>,
     pub public: Option<String>,
-    /// It asks for the access key.
+    /// It asks for the access key, or for an account.
     pub locked: bool,
+    /// The provider of `--sign-in`.
+    pub sign_in: Option<String>,
+    pub spare_key: bool,
 }
 pub fn write_running(d: &Path, r: &Running) -> io::Result<()> {
     write_private(&d.join(RUNNING), &serde_json::to_string(r)?)

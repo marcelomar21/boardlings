@@ -2,7 +2,9 @@
 use crate::access::{Access, Row, MAIN, SESSION_DAYS};
 use crate::door;
 use crate::mcp;
+use crate::people::{guest_may, owner_only, sign_in_first, Person};
 use crate::said::Notice;
+use crate::signin::{self, SignIn};
 use crate::spaces::{no_space, Space, Spaces};
 use crate::store::{Actor, Fail, News, Res, Source};
 use crate::t3::T3;
@@ -20,15 +22,19 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast::error::RecvError, mpsc, Semaphore};
+use tokio::sync::{broadcast::error::RecvError, mpsc, Semaphore, SemaphorePermit};
 
 static WEB: Dir = include_dir!("$CARGO_MANIFEST_DIR/web");
 const COOKIE: &str = "boardlings_session";
+/// Behind HTTPS. With `__Host-` a browser only takes it from this very name: a neighbor under the same domain cannot plant a session here.
+const HOST_COOKIE: &str = "__Host-boardlings_session";
 const LINES: usize = 12;
+/// Requests running at the same time, and how many of one caller may be on their way. Together the callers may be more than the board runs:
+/// what they send is read before, so a slow one waits in places of its own.
 const REQUESTS: usize = 16;
+const OF_ONE: usize = 8;
 const BODY: usize = 64 * 1024;
 const BODY_WAIT: Duration = Duration::from_secs(10);
 /// The entry is open to anyone, so it has places of its own, and little patience: slow visitors only hold up other visitors.
@@ -101,10 +107,17 @@ pub struct App {
     pub access: Arc<Access>,
     pub t3: Arc<T3>,
     pub hosts: Hosts,
-    /// `--host`, `--public-url` or `--require-key` was used: everything but `OPEN` needs the access key.
+    /// `--host`, `--public-url` or `--require-key` was used: everything but `OPEN` needs the access key, or an account.
     pub locked: bool,
-    lines: AtomicUsize,
+    /// The door for the people on the list. `None`: there is no such door, and nobody hears of it.
+    pub signin: Option<SignIn>,
+    /// The access key opens the board. It does unless there is a sign-in and nobody asked to keep the key too.
+    key_door: bool,
+    /// The live lines of each person. Whoever has no account, such as an agent, shares one count.
+    lines: Mutex<HashMap<Option<String>, usize>>,
     slots: Semaphore,
+    /// The places of each caller who is here now.
+    places: Mutex<HashMap<Caller, Arc<Semaphore>>>,
     entries: Semaphore,
     pub(crate) doors: Semaphore,
     pub(crate) arriving: door::Arriving,
@@ -112,17 +125,73 @@ pub struct App {
 }
 impl App {
     pub fn new(spaces: Arc<Spaces>, access: Arc<Access>, t3: Arc<T3>, hosts: Hosts, locked: bool) -> Self {
-        Self { spaces, access, t3, hosts, locked, lines: AtomicUsize::new(0), slots: Semaphore::new(REQUESTS), entries: Semaphore::new(ENTRIES), doors: Semaphore::new(door::PLACES), arriving: Default::default(), wrong: Default::default() }
+        Self {
+            spaces,
+            access,
+            t3,
+            hosts,
+            locked,
+            signin: None,
+            key_door: true,
+            lines: Default::default(),
+            slots: Semaphore::new(REQUESTS),
+            places: Default::default(),
+            entries: Semaphore::new(ENTRIES),
+            doors: Semaphore::new(door::PLACES),
+            arriving: Default::default(),
+            wrong: Default::default(),
+        }
+    }
+    /// People enter with an account. `spare_key`: and the access key still opens the board, as an owner.
+    /// Whoever was in with the key has to show it again: before the accounts that session was as good as any other, and now it is an owner's.
+    pub fn with_sign_in(self, signin: SignIn, spare_key: bool) -> Res<Self> {
+        self.access.end_every_session(None)?;
+        Ok(Self { signin: Some(signin), key_door: spare_key, locked: true, ..self })
     }
     pub fn board(&self, s: &Space, sees: &Sees) -> Res<Value> {
         let mut b = s.store.view(sees.t3)?;
         b["demo"] = json!(s.demo.on());
         b["locked"] = json!(self.locked);
         b["t3"] = if sees.t3 { json!(self.t3.status(Some(&s.id))) } else { Value::Null };
+        b["rules"] = self.rules(s, sees, b["rules"].take());
         sees.trim(&mut b);
+        self.tell_who(&mut b, sees);
         Ok(b)
     }
-    /// Every space in one answer, each card and agent with the space it is in. Only for the person.
+    /// The rules of a space. A guest also hears whether they are the person that the space belongs to.
+    fn rules(&self, s: &Space, sees: &Sees, mut rules: Value) -> Value {
+        if sees.guest() {
+            rules["yours"] = json!(self.settles(s, sees).unwrap_or(false));
+        }
+        rules
+    }
+    /// May this person settle what only the person settles? An owner always, and a guest when the space has their name.
+    fn settles(&self, s: &Space, sees: &Sees) -> Res<bool> {
+        let Some(guest) = sees.person.as_ref().filter(|p| !p.owner) else { return Ok(true) };
+        let Some(name) = s.store.rules()?.owner else { return Ok(false) };
+        Ok(self.access.called(&name)?.as_ref() == Some(&guest.email))
+    }
+    /// The spaces where each guest settles what only the person settles, by their address. An owner of the board should know it when they
+    /// invite somebody: the name of the space may have been written long before.
+    pub(crate) fn settlers(&self) -> Res<HashMap<String, Vec<String>>> {
+        let mut all: HashMap<String, Vec<String>> = HashMap::new();
+        for s in self.spaces.all()?.0 {
+            // One that broke does not hide the list. Nobody settles anything there either.
+            let Some(name) = s.store.rules().ok().and_then(|r| r.owner) else { continue };
+            if let Some(email) = self.access.called(&name)? {
+                all.entry(email).or_default().push(s.id.clone());
+            }
+        }
+        Ok(all)
+    }
+    /// Who is looking, when there is more than one possible answer. An agent does not need it.
+    fn tell_who(&self, b: &mut Value, sees: &Sees) {
+        if self.signin.is_some() && sees.space.is_none() {
+            b["signIn"] = json!(true);
+            b["me"] = sees.person.as_ref().map_or(Value::Null, Person::me);
+        }
+    }
+    /// Every space in one answer, each card and agent with the space it is in. Only for people, and to a guest only the spaces they open.
     fn boards(&self, scope: &Scope, sees: &Sees) -> Res<Value> {
         let (mut seq, mut rules, mut left, mut cards, mut agents, mut demos, mut bad) = (serde_json::Map::new(), serde_json::Map::new(), serde_json::Map::new(), vec![], vec![], vec![], scope.bad.clone());
         for s in &scope.spaces {
@@ -132,7 +201,7 @@ impl App {
                 continue;
             };
             seq.insert(s.id.clone(), b["seq"].take());
-            rules.insert(s.id.clone(), b["rules"].take());
+            rules.insert(s.id.clone(), self.rules(s, sees, b["rules"].take()));
             left.insert(s.id.clone(), b["leftOut"].take());
             for (from, to) in [("cards", &mut cards), ("agents", &mut agents)] {
                 for mut x in b[from].as_array_mut().map(std::mem::take).unwrap_or_default() {
@@ -144,18 +213,44 @@ impl App {
                 demos.push(s.id.clone());
             }
         }
-        let rows = self.spaces.list()?;
+        let rows = sees.only(self.spaces.list()?);
         let mark = mark(&rows);
         let list: Vec<Value> = rows.into_iter().map(|r| json!({ "demo": demos.contains(&r.id), "broken": bad.contains(&r.id), "id": r.id, "name": r.name })).collect();
-        Ok(json!({ "seq": seq, "now": crate::util::now(), "locked": self.locked, "spaces": list, "list": mark, "rules": rules, "leftOut": left, "cards": cards, "agents": agents, "t3": self.t3.status(None) }))
+        let mut t3 = if sees.t3 { json!(self.t3.status(None)) } else { Value::Null };
+        if sees.guest() && sees.t3 {
+            // The total would tell of conversations in spaces that this person does not open.
+            t3["threads"] = json!(scope.spaces.iter().map(|s| self.t3.status(Some(&s.id)).threads).sum::<usize>());
+        }
+        let mut b = json!({ "seq": seq, "now": crate::util::now(), "locked": self.locked, "spaces": list, "list": mark, "rules": rules, "leftOut": left, "cards": cards, "agents": agents, "t3": t3 });
+        sees.trim(&mut b);
+        self.tell_who(&mut b, sees);
+        Ok(b)
     }
     /// Settles, before any route runs, which spaces a request may touch. The word `all` is for the person, to read.
-    /// A key learns nothing here: every space but its own gets the answer of one that does not exist.
+    /// A key learns nothing here: every space but its own gets the answer of one that does not exist. A guest neither: `all` is all of theirs.
     fn scope(&self, sees: &Sees, asked: Option<&str>) -> Res<Scope> {
         // Read before the list, so a change in between is noticed.
         let version = *self.spaces.changes.borrow();
         let one = |s| Scope { spaces: vec![s], bad: vec![], all: false, version };
-        match (&sees.space, asked.filter(|a| !a.is_empty())) {
+        let asked = asked.filter(|a| !a.is_empty());
+        if let Some(own) = sees.person.as_ref().filter(|p| !p.owner).map(|p| &p.spaces) {
+            return match asked {
+                Some("all") => {
+                    let (mut spaces, mut bad) = (vec![], vec![]);
+                    for id in own {
+                        match self.spaces.get(id) {
+                            Ok(s) => spaces.push(s),
+                            Err(e) if e.0 == 404 => {}
+                            Err(_) => bad.push(id.clone()),
+                        }
+                    }
+                    Ok(Scope { spaces, bad, all: true, version })
+                }
+                Some(a) => own.iter().find(|id| *id == a).ok_or_else(no_space).and_then(|id| self.spaces.get(id)).map(one),
+                None => own.first().ok_or_else(no_space).and_then(|id| self.spaces.get(id)).map(one),
+            };
+        }
+        match (&sees.space, asked) {
             (Some(own), None) => self.spaces.get(own).map(one),
             (Some(own), Some(a)) if own == a => self.spaces.get(own).map(one),
             (Some(_), Some(_)) => Err(no_space()),
@@ -166,10 +261,29 @@ impl App {
             (None, a) => self.spaces.get(a.unwrap_or(MAIN)).map(one),
         }
     }
+    fn places(&self, who: Caller) -> Arc<Semaphore> {
+        let mut all = lock(&self.places);
+        all.retain(|_, p| Arc::strong_count(p) > 1);
+        // Those without a name may be several, such as every program of this computer.
+        let most = if who == Caller::Nameless { REQUESTS } else { OF_ONE };
+        all.entry(who).or_insert_with(|| Arc::new(Semaphore::new(most))).clone()
+    }
+    fn cookie(&self) -> &'static str {
+        if self.hosts.public.is_some() {
+            HOST_COOKIE
+        } else {
+            COOKIE
+        }
+    }
+    /// Every session the browser sent.
+    fn cookies<'a>(&self, h: &'a HeaderMap) -> impl Iterator<Item = &'a str> {
+        let name = self.cookie();
+        h.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).filter_map(move |p| p.trim().split_once('=').filter(|x| x.0 == name).map(|x| x.1))
+    }
     /// Behind HTTPS the cookie never travels in the open.
-    fn set_cookie(&self, r: &mut Response, value: &str, seconds: i64) {
+    pub(crate) fn set_cookie(&self, r: &mut Response, value: &str, seconds: i64) {
         let secure = if self.hosts.public.is_some() { "; Secure" } else { "" };
-        if let Ok(v) = HeaderValue::from_str(&format!("{COOKIE}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={seconds}{secure}")) {
+        if let Ok(v) = HeaderValue::from_str(&format!("{}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={seconds}{secure}", self.cookie())) {
             r.headers_mut().insert(header::SET_COOKIE, v);
         }
     }
@@ -178,35 +292,75 @@ impl App {
         if let Some(a) = h.get(header::AUTHORIZATION) {
             let key = a.to_str().ok().and_then(|a| a.strip_prefix("Bearer "));
             return match key.map(|k| self.access.agent(k.trim())).transpose()?.flatten() {
-                Some(k) => Ok((Actor::Agent(k.name), Sees { t3: k.t3, space: Some(k.space) })),
+                Some(k) => Ok((Actor::Agent(k.name), Sees { t3: k.t3, space: Some(k.space), person: None })),
                 None => Err(Fail(401, "bad_key", "This key is not valid.".into())),
             };
         }
         if self.locked {
             // Another service at this address can put a cookie of the same name in front of ours, so each one is tried.
             let mut inside = false;
-            for s in cookies(h) {
-                inside = inside || self.access.session(s)?;
+            let mut person = None;
+            for s in self.cookies(h) {
+                inside = inside || (self.key_door && self.access.session(s)?);
+                if person.is_none() && self.signin.is_some() {
+                    person = self.access.session_person(s)?;
+                }
+            }
+            if let Some(p) = person.filter(|_| !inside) {
+                return Ok((if p.owner { Actor::You } else { Actor::Guest }, Sees { t3: p.t3, space: None, person: Some(p) }));
             }
             if !inside {
-                return Err(Fail(401, "enter", "Enter with the access key first.".into()));
+                return Err(Fail(401, "enter", if self.signin.is_some() { "Sign in first." } else { "Enter with the access key first." }.into()));
             }
         }
-        Ok((Actor::You, Sees { t3: true, space: None }))
+        Ok((Actor::You, Sees { t3: true, space: None, person: None }))
+    }
+    /// Is this still the same caller, with the same rights? `None`: they may not be here any more.
+    fn still(&self, h: &HeaderMap, sees: &Sees) -> Option<bool> {
+        self.caller(h).ok().map(|(_, now)| now.person == sees.person)
     }
 }
-/// What the caller may look at. The person sees everything.
+/// Whose places a request takes.
+#[derive(PartialEq, Eq, Hash)]
+enum Caller {
+    Person(String),
+    Agent(String),
+    /// At this computer, or with the access key.
+    Nameless,
+}
+/// What the caller may look at. The person sees everything, unless they entered with the account of a guest.
 #[derive(Clone)]
 pub struct Sees {
     pub t3: bool,
     /// The only space of a key. `None`: every one.
     pub space: Option<String>,
+    /// Whoever entered with an account. `None`: an agent, or the person at this computer or with the access key.
+    pub person: Option<Person>,
 }
 impl Sees {
+    pub fn guest(&self) -> bool {
+        self.person.as_ref().is_some_and(|p| !p.owner)
+    }
+    /// The part of the list that this caller may know about.
+    fn only(&self, mut rows: Vec<Row>) -> Vec<Row> {
+        if let Some(p) = self.person.as_ref().filter(|p| !p.owner) {
+            rows.retain(|r| p.spaces.contains(&r.id));
+        }
+        rows
+    }
+    /// May this event reach whoever is looking? What a door left out is for the owners, and `trim` says why.
+    fn hears(&self, m: &News) -> bool {
+        (self.t3 || !m.t3) && !(self.guest() && m.body["type"] == "left_out")
+    }
     /// The address of T3 Code may carry the name of a machine, or of a person. On this computer it says nothing, so a key still gets that one.
+    /// The same goes for a guest.
     fn trim(&self, v: &mut Value) {
-        if self.space.is_some() && v["t3"]["origin"].as_str().is_some_and(|o| o.starts_with("https:")) {
+        if (self.space.is_some() || self.guest()) && v["t3"]["origin"].as_str().is_some_and(|o| o.starts_with("https:")) {
             v["t3"]["origin"] = Value::Null;
+        }
+        // What a door left out is for whoever has the doors. A guest does not hear that there are any, past the name on a card.
+        if let Some(o) = v.as_object_mut().filter(|_| self.guest()) {
+            o.remove("leftOut");
         }
     }
 }
@@ -236,15 +390,29 @@ pub fn reach(s: &Space, sees: &Sees, id: &str) -> Res<()> {
     }
     Ok(())
 }
-struct Line(Arc<App>);
-impl Drop for Line {
-    fn drop(&mut self) {
-        self.0.lines.fetch_sub(1, Ordering::Relaxed);
+struct Line(Arc<App>, Option<String>);
+impl Line {
+    /// `None`: this person has too many already. Those of somebody else do not count.
+    fn open(a: &Arc<App>, sees: &Sees) -> Option<Self> {
+        let who = sees.person.as_ref().map(|p| p.email.clone());
+        let mut all = lock(&a.lines);
+        let n = all.entry(who.clone()).or_default();
+        (*n < LINES).then(|| {
+            *n += 1;
+            Self(a.clone(), who)
+        })
     }
 }
-/// Every session the browser sent.
-fn cookies(h: &HeaderMap) -> impl Iterator<Item = &str> {
-    h.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).filter_map(|p| p.trim().split_once('=').filter(|x| x.0 == COOKIE).map(|x| x.1))
+impl Drop for Line {
+    fn drop(&mut self) {
+        let mut all = lock(&self.0.lines);
+        if let Some(n) = all.get_mut(&self.1) {
+            *n -= 1;
+            if *n == 0 {
+                all.remove(&self.1);
+            }
+        }
+    }
 }
 impl IntoResponse for Fail {
     fn into_response(self) -> Response {
@@ -257,7 +425,7 @@ type In = Extension<Scope>;
 type Q = Query<HashMap<String, String>>;
 
 /// The request's JSON. An empty body counts as an empty object.
-struct Input(Value);
+pub(crate) struct Input(pub(crate) Value);
 impl<T: Send + Sync> axum::extract::FromRequest<T> for Input {
     type Rejection = Fail;
     async fn from_request(r: Request<Body>, _: &T) -> Res<Self> {
@@ -307,8 +475,10 @@ async fn comment(Extension(scope): In, Extension(who): Extension<Actor>, Extensi
     reach(s, &sees, &id)?;
     Ok((StatusCode::CREATED, Json(s.store.comment(&who, &id, &b)?)).into_response())
 }
-async fn delete_comment(Extension(scope): In, Path((id, n)): Path<(String, i64)>) -> Res<Json<Value>> {
-    scope.one()?.store.delete_comment(&id, n)?;
+async fn delete_comment(Extension(scope): In, Extension(sees): E, Path((id, n)): Path<(String, i64)>) -> Res<Json<Value>> {
+    let s = scope.one()?;
+    reach(s, &sees, &id)?;
+    s.store.delete_comment(&id, n)?;
     Ok(Json(json!({ "ok": true })))
 }
 async fn history(Extension(scope): In, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
@@ -323,11 +493,15 @@ async fn archived(Extension(scope): In, Query(q): Q) -> Res<Json<Value>> {
 async fn archive_done(Extension(scope): In, Extension(who): Extension<Actor>) -> Res<Json<Value>> {
     Ok(Json(json!({ "archived": scope.one()?.store.archive_done(&who)? })))
 }
-async fn archive(Extension(scope): In, Extension(who): Extension<Actor>, Path(id): Path<String>) -> Res<Json<Value>> {
-    Ok(Json(json!(scope.one()?.store.archive(&who, &id)?)))
+async fn archive(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
+    let s = scope.one()?;
+    reach(s, &sees, &id)?;
+    Ok(Json(json!(s.store.archive(&who, &id)?)))
 }
-async fn unarchive(Extension(scope): In, Extension(who): Extension<Actor>, Path(id): Path<String>) -> Res<Json<Value>> {
-    Ok(Json(json!(scope.one()?.store.unarchive(&who, &id)?)))
+async fn unarchive(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
+    let s = scope.one()?;
+    reach(s, &sees, &id)?;
+    Ok(Json(json!(s.store.unarchive(&who, &id)?)))
 }
 async fn queue(Extension(scope): In) -> Res<Json<Value>> {
     Ok(Json(json!({ "now": crate::util::now(), "cards": scope.one()?.store.queue()? })))
@@ -343,8 +517,9 @@ async fn take(Extension(scope): In, Extension(who): Extension<Actor>, Extension(
     }
     Ok(Json(json!({ "card": s.store.take(&who, id, &b["step"])? })))
 }
-async fn rules(Extension(scope): In) -> Res<Json<Value>> {
-    Ok(Json(scope.one()?.store.rules()?.json()))
+async fn rules(State(a): S, Extension(scope): In, Extension(sees): E) -> Res<Json<Value>> {
+    let s = scope.one()?;
+    Ok(Json(a.rules(s, &sees, s.store.rules()?.json())))
 }
 async fn change_rules(Extension(scope): In, Input(b): Input) -> Res<Json<Value>> {
     Ok(Json(scope.one()?.store.change_rules(&b)?.json()))
@@ -410,7 +585,7 @@ fn no_key() -> Fail {
     Fail(401, "no_key", "MCP needs a key, in the header Authorization: Bearer <key>. Create one with: boardlings key new <name>".into())
 }
 async fn mcp_door(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Input(m): Input) -> Res<Response> {
-    if who == Actor::You {
+    if !matches!(who, Actor::Agent(_)) {
         return Err(no_key());
     }
     Ok(match mcp::answer(&a, scope.one()?, &who, &sees, &m) {
@@ -435,16 +610,21 @@ fn cursor(scope: &Scope, text: &str) -> Option<Vec<i64>> {
     (sent.len() == at.len() && at.len() == scope.spaces.len()).then_some(at)
 }
 async fn live(State(a): S, Extension(scope): In, Extension(sees): E, h: HeaderMap, Query(q): Q) -> Res<Response> {
-    if a.lines.fetch_add(1, Ordering::Relaxed) >= LINES {
-        a.lines.fetch_sub(1, Ordering::Relaxed);
-        return Err(Fail(429, "too_many_tabs", "Too many boards are open. Close one of them.".into()));
-    }
-    let line = Line(a.clone());
+    let line = Line::open(&a, &sees).ok_or(Fail(429, "too_many_tabs", "Too many boards are open. Close one of them.".into()))?;
+    let mut people = a.access.people.subscribe();
     let mut changes = a.spaces.changes.subscribe();
-    let mut changed = *changes.borrow_and_update() != scope.version;
+    let guest = sees.guest();
+    // A guest does not hear that something changed in a space of others. What they open is looked at again below.
+    let mut changed = *changes.borrow_and_update() != scope.version && !guest;
+    let spaces = a.spaces.clone();
+    let known = sees.clone();
+    let list = move || spaces.list().map(|l| mark(&known.only(l)));
+    let listed = list()?;
     if let Some(read) = q.get("list").filter(|_| scope.all) {
-        changed |= *read != mark(&a.spaces.list()?);
+        changed |= *read != listed;
     }
+    // Now that the line listens: what changed since the guard looked would not be news to it.
+    changed |= !a.still(&h, &sees).ok_or_else(sign_in_first)?;
     // Listens before reading what was missed, so nothing falls in between. Each space has a channel of its own.
     let (send, mut news) = mpsc::channel::<(usize, Result<News, RecvError>)>(64);
     for (n, s) in scope.spaces.iter().enumerate() {
@@ -488,10 +668,11 @@ async fn live(State(a): S, Extension(scope): In, Extension(sees): E, h: HeaderMa
         let reload = || Ok::<_, Infallible>(Event::default().event("reload").data("{}"));
         yield Ok(Event::default().retry(Duration::from_secs(1)).comment("hello"));
         let Some(missed) = missed else { yield reload(); return };
+        let signed = sees.person.is_some();
         for (n, l) in missed.into_iter().enumerate() {
             for m in l {
                 at[n] = m.body["seq"].as_i64().unwrap_or(at[n]);
-                if sees.t3 || !m.t3 {
+                if sees.hears(&m) {
                     yield Ok(change(&at, n, m.body));
                 }
             }
@@ -499,16 +680,24 @@ async fn live(State(a): S, Extension(scope): In, Extension(sees): E, h: HeaderMa
         let mut check = tokio::time::interval(Duration::from_secs(20));
         loop {
             tokio::select! {
-                // Whoever lost access with the board open stops receiving.
+                biased;
+                // Whoever lost access with the board open stops receiving, and whoever got other rights reads the board again.
+                _ = people.changed() => match a.still(&h, &sees) { Some(true) => {}, Some(false) => { yield reload(); return } None => return },
                 _ = check.tick() => if a.caller(&h).is_err() { return },
                 // The page of the person shows the spaces themselves.
-                r = changes.changed(), if all => { if r.is_ok() { yield reload() } return },
+                r = changes.changed(), if all => {
+                    if r.is_ok() && guest && list().is_ok_and(|l| l == listed) { continue }
+                    if r.is_ok() { yield reload() }
+                    return
+                },
                 m = news.recv() => match m {
                     Some((n, Ok(m))) => {
+                        // Asked of the list each time: a `boardlings people remove` counts from the very next event.
+                        match if signed { a.still(&h, &sees) } else { Some(true) } { Some(true) => {}, Some(false) => { yield reload(); return } None => return }
                         let s = m.body["seq"].as_i64().unwrap_or(0);
                         if s > at[n] {
                             at[n] = s;
-                            if sees.t3 || !m.t3 {
+                            if sees.hears(&m) {
                                 yield Ok(change(&at, n, m.body));
                             }
                         }
@@ -524,8 +713,13 @@ async fn live(State(a): S, Extension(scope): In, Extension(sees): E, h: HeaderMa
 }
 
 // ---- the access key ----
-async fn enter_page() -> Response {
-    let page = asset("enter.html").unwrap_or_else(|| ENTER.as_bytes().to_vec());
+async fn enter_page(State(a): S) -> Response {
+    let mut page = asset("enter.html").unwrap_or_else(|| ENTER.as_bytes().to_vec());
+    if a.signin.is_some() {
+        // The page shows the account first. Without this mark it is the one with the key alone.
+        let doors = if a.key_door { "<body data-doors=\"account key\">" } else { "<body data-doors=\"account\">" };
+        page = String::from_utf8_lossy(&page).replacen("<body>", doors, 1).into_bytes();
+    }
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")], page).into_response()
 }
 fn from_form(b: &[u8]) -> Option<String> {
@@ -534,6 +728,9 @@ fn from_form(b: &[u8]) -> Option<String> {
     Some(v.to_string())
 }
 async fn enter(State(a): S, h: HeaderMap, body: axum::body::Bytes) -> Response {
+    if !a.key_door {
+        return Fail(403, "no_access_key", "This board opens with an account, not with an access key.".into()).into_response();
+    }
     let form = is_form(&h);
     let key = if form { from_form(&body) } else { serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["key"].as_str().map(String::from)) };
     let session = match a.access.enter(&key.unwrap_or_default()) {
@@ -554,10 +751,14 @@ async fn enter(State(a): S, h: HeaderMap, body: axum::body::Bytes) -> Response {
     a.set_cookie(&mut r, &s, SESSION_DAYS * 86400);
     r
 }
-/// Signs out: every session that was sent ends here, so a copy of the cookie is worth nothing.
-async fn leave(State(a): S, h: HeaderMap) -> Res<Response> {
-    for s in cookies(&h) {
+/// Signs out: every session that was sent ends here, so a copy of the cookie is worth nothing. `everywhere`: and so do those on other devices.
+async fn leave(State(a): S, Extension(sees): E, h: HeaderMap, Input(b): Input) -> Res<Response> {
+    if b["everywhere"] == true {
+        a.access.end_every_session(sees.person.as_ref())?;
+    }
+    for s in a.cookies(&h) {
         a.access.leave(s)?;
+        a.access.end_session(s)?;
     }
     let mut r = StatusCode::NO_CONTENT.into_response();
     a.set_cookie(&mut r, "", 0);
@@ -629,7 +830,7 @@ fn trusted(a: &App, m: &Method, path: &str, h: &HeaderMap) -> Res<()> {
     }
     // Ports of one machine count as the same site, so `same-site` is another program: only our own origin passes.
     let own = matches!(head(h, "sec-fetch-site"), None | Some("same-origin" | "none"));
-    let arriving = m == Method::GET && ["/", "/enter", "/t3/callback"].contains(&path) && head(h, "sec-fetch-mode") == Some("navigate") && head(h, "sec-fetch-dest") == Some("document");
+    let arriving = m == Method::GET && ["/", "/enter", "/t3/callback", signin::BACK].contains(&path) && head(h, "sec-fetch-mode") == Some("navigate") && head(h, "sec-fetch-dest") == Some("document");
     if !own && !arriving {
         return no("cross_site", "Another site cannot use Boardlings.");
     }
@@ -651,11 +852,49 @@ fn trusted(a: &App, m: &Method, path: &str, h: &HeaderMap) -> Res<()> {
     }
     Ok(())
 }
-/// What only the person changes: the rules, the archive, and what others wrote.
+/// What no agent changes: the rules, the archive, and what others wrote. What a guest may do is in `guest_may`.
 fn persons(path: &str) -> bool {
     ["/api/rules", "/api/archive"].contains(&path) || path.starts_with("/api/cards/") && (path.ends_with("/archive") || path.contains("/comments/"))
 }
-async fn guard(State(a): S, mut req: Request<Body>, next: Next) -> Response {
+/// What a request gets, once it is known who asks: `None` for the name of the board alone, which has no space.
+type Rights = (Actor, Sees, Option<Scope>);
+/// Who is asking, and may they? As the list, the keys and the spaces are at this moment.
+fn admit(a: &App, m: &Method, uri: &Uri, h: &HeaderMap) -> Res<Rights> {
+    let path = uri.path();
+    let (mut who, sees) = a.caller(h)?;
+    let people = path == "/api/people" || path.starts_with("/api/people/");
+    // Without a sign-in there is no such list: whoever got on it now would be an owner the day there is one.
+    if people && a.signin.is_none() {
+        return Err(signin::no_door());
+    }
+    // Before anything else a route could say: what a key hears about a space of others is always the same.
+    let scope = if path.starts_with("/api/") || path == "/mcp" {
+        let asked = Query::<HashMap<String, String>>::try_from_uri(uri).map_err(|_| no_space())?.0.remove("space");
+        Some(a.scope(&sees, asked.as_deref())?)
+    } else {
+        None
+    };
+    let writes = ![Method::GET, Method::HEAD].contains(m);
+    if matches!(who, Actor::Agent(_)) && (people || path.starts_with("/api/t3") || path.starts_with("/api/doors") || ["/api/demo", "/api/leave"].contains(&path) || (writes && persons(path))) {
+        return Err(Fail(403, "person_only", "Only the person can do this, on the board.".into()));
+    }
+    if sees.guest() && (path.starts_with("/api/") && !guest_may(m, path) || path == "/t3/callback") {
+        return Err(owner_only());
+    }
+    if who == Actor::Guest && writes {
+        if let Some(Ok(s)) = scope.as_ref().map(Scope::one) {
+            if a.settles(s, &sees)? {
+                who = Actor::You;
+            }
+        }
+    }
+    Ok((who, sees, scope))
+}
+/// `None`: the wait was too long.
+async fn place(places: &Semaphore) -> Option<SemaphorePermit<'_>> {
+    tokio::time::timeout(Duration::from_secs(5), places.acquire()).await.ok()?.ok()
+}
+async fn guard(State(a): S, req: Request<Body>, next: Next) -> Response {
     let (m, path, h) = (req.method().clone(), req.uri().path().to_string(), req.headers());
     // `http://name/path` on the request line would sidestep the Host check.
     if req.uri().authority().is_some() {
@@ -671,35 +910,42 @@ async fn guard(State(a): S, mut req: Request<Body>, next: Next) -> Response {
     let writes = ![Method::GET, Method::HEAD].contains(&m);
     // The return of a sign-in comes from T3 Code without our cookie. Its one-time state is what lets it in.
     let returning = !writes && path == "/t3/callback" && Query::<HashMap<String, String>>::try_from_uri(req.uri()).is_ok_and(|q| q.get("state").is_some_and(|s| a.t3.expects(s)));
-    let open = OPEN.contains(&path.as_str());
+    // The two doors of the sign-in are open too, where there is one.
+    let door = a.signin.as_ref().filter(|_| [signin::START, signin::BACK].contains(&path.as_str()));
+    let open = OPEN.contains(&path.as_str()) || door.is_some();
     // Nobody writes there, and waiting for what a visitor without the key sends would hold a place of the board.
-    if open && writes && path != "/enter" {
+    if open && writes && !["/enter", signin::START].contains(&path.as_str()) {
         return no_method().await.into_response();
     }
-    if !open && !returning {
-        let board = path.starts_with("/api/") || path == "/mcp";
-        let asked = Query::<HashMap<String, String>>::try_from_uri(req.uri()).map(|q| q.0.get("space").cloned());
-        // Before anything else a route could say: what a key hears about a space of others is always the same.
-        let scope = |sees: &Sees| if board { a.scope(sees, asked.map_err(|_| no_space())?.as_deref()).map(Some) } else { Ok(None) };
-        match a.caller(h).and_then(|(who, sees)| scope(&sees).map(|s| (who, sees, s))) {
-            Ok((Actor::Agent(_), ..)) if path.starts_with("/api/t3") || path.starts_with("/api/doors") || ["/api/demo", "/api/leave"].contains(&path.as_str()) || (writes && persons(&path)) => {
-                return Fail(403, "person_only", "Only the person can do this, on the board.".into()).into_response()
-            }
-            Ok((who, sees, scope)) => {
-                req.extensions_mut().insert(who);
-                req.extensions_mut().insert(sees);
-                if let Some(s) = scope {
-                    req.extensions_mut().insert(s);
-                }
-            }
-            Err(_) if a.locked && path == "/" && m == Method::GET => return (StatusCode::SEE_OTHER, [(header::LOCATION, "/enter")]).into_response(),
-            Err(e) => return e.into_response(),
+    let refuse = |e: Fail| {
+        if a.locked && path == "/" && m == Method::GET {
+            return (StatusCode::SEE_OTHER, [(header::LOCATION, "/enter")]).into_response();
+        }
+        e.into_response()
+    };
+    let asks = !open && !returning;
+    let mut own = None;
+    if asks {
+        match admit(&a, &m, req.uri(), h) {
+            Ok((Actor::Agent(name), ..)) => own = Some(a.places(Caller::Agent(name))),
+            Ok((_, sees, _)) => own = Some(a.places(sees.person.map_or(Caller::Nameless, |p| Caller::Person(p.email)))),
+            Err(e) => return refuse(e),
         }
     }
     let busy = || Fail(503, "busy", "Too many requests at once. Try again.".into()).into_response();
-    let (places, most, patience) = if writes && path == "/enter" { (&a.entries, ENTRY, ENTRY_WAIT) } else { (&a.slots, BODY, BODY_WAIT) };
-    let Ok(Ok(_slot)) = tokio::time::timeout(Duration::from_secs(5), places.acquire()).await else { return busy() };
-    let (parts, body) = req.into_parts();
+    let (first, most, patience) = match door {
+        Some(s) => (Some(&s.places), ENTRY, ENTRY_WAIT),
+        None if writes && path == "/enter" => (Some(&a.entries), ENTRY, ENTRY_WAIT),
+        None => (own.as_deref(), BODY, BODY_WAIT),
+    };
+    let (mut parts, body) = req.into_parts();
+    let _first = match first {
+        Some(places) => match place(places).await {
+            Some(p) => Some(p),
+            None => return busy(),
+        },
+        None => None,
+    };
     let body = if writes {
         match tokio::time::timeout(patience, axum::body::to_bytes(body, most)).await {
             Ok(Ok(b)) => {
@@ -714,6 +960,28 @@ async fn guard(State(a): S, mut req: Request<Body>, next: Next) -> Response {
     } else {
         Body::empty()
     };
+    // The doors of whoever is not in yet run in the places they already have.
+    let _slot = if open && writes || door.is_some() {
+        None
+    } else {
+        match place(&a.slots).await {
+            Some(p) => Some(p),
+            None => return busy(),
+        }
+    };
+    if asks {
+        // All of that took its time, and the list may be another one by now: what counts is who they are when it happens.
+        match admit(&a, &m, &parts.uri, &parts.headers) {
+            Ok((who, sees, scope)) => {
+                parts.extensions.insert(who);
+                parts.extensions.insert(sees);
+                if let Some(s) = scope {
+                    parts.extensions.insert(s);
+                }
+            }
+            Err(e) => return refuse(e),
+        }
+    }
     next.run(Request::from_parts(parts, body)).await
 }
 /// Protective headers, outside everything else so that refusals carry them too.
@@ -762,6 +1030,11 @@ pub fn routes(a: Arc<App>) -> Router {
         .route("/api/doors/{name}/left-out", delete(saw_left_out))
         .route("/api/demo", post(demo))
         .route("/api/leave", post(leave))
+        .route("/api/people", get(signin::people).post(signin::set_person))
+        .route("/api/people/{email}", delete(signin::remove_person))
+        .route("/api/people/{email}/account", delete(signin::release_person))
+        .route(signin::START, post(signin::start))
+        .route(signin::BACK, get(signin::back))
         .route("/api/t3/projects", get(t3_projects).post(t3_send_project))
         .route("/api/t3/find", post(t3_find))
         .route("/api/t3/connect", post(t3_connect))
@@ -802,6 +1075,9 @@ pub fn background(a: &Arc<App>) {
             tokio::time::sleep(Duration::from_secs(1)).await;
             if let Err(e) = app.spaces.sync() {
                 crate::err!("could not read the list of spaces: {}", e.1);
+            }
+            if let Err(e) = app.access.follow_people() {
+                crate::err!("could not read the list of people: {}", e.1);
             }
         }
     });

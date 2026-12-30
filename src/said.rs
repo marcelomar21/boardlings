@@ -1,5 +1,5 @@
-//! What the board itself tells the person about the T3 Code connection. The page translates by the code (`t3_<code>` in
-//! `web/strings.js`); the sentence is for whoever reads the API.
+//! What the board itself tells the person about the T3 Code connection, and about signing in. The page translates by the code (`t3_<code>` and
+//! `in_<code>` in `web/strings.js`); the sentence is for whoever reads the API.
 use serde::{Serialize, Serializer};
 
 /// `…Left`: Boardlings could not give the access back, so the person has to revoke it in T3 Code.
@@ -64,5 +64,51 @@ impl Notice {
 impl Serialize for Notice {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(self.code())
+    }
+}
+
+/// How a sign-in with an account ended. See `signin.rs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry {
+    Welcome,
+    OldLink,
+    Denied,
+    Silent,
+    Refused,
+    Unverified,
+    NotListed,
+    OtherAccount,
+    Crowded,
+    Failed,
+}
+impl Entry {
+    const fn told(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Welcome => ("welcome", "You are in. The board opens by itself."),
+            Self::OldLink => ("old_link", "This sign-in was started in another browser, or more than ten minutes ago. Start again."),
+            Self::Denied => ("denied", "The sign-in was not completed at your account."),
+            Self::Silent => ("silent", "The service that checks accounts is not answering. Try again in a moment."),
+            Self::Refused => ("refused", "The answer about your account could not be confirmed, so nobody was let in. Try again. If it goes on, tell an owner of this board."),
+            Self::Unverified => ("unverified", "Your account did not say that this email address is verified. Verify it there, then try again."),
+            Self::NotListed => ("not_listed", "This account is not on the list of this board. Ask an owner to add your email address, or use another account."),
+            Self::OtherAccount => ("other_account", "This email address already came in with another account of your provider, so nobody was let in. If you changed accounts, ask an owner of this board to unlink the old one."),
+            Self::Crowded => ("crowded", "Too many people are signing in at once. Wait a moment and try again."),
+            Self::Failed => ("failed", "Something went wrong. Try again."),
+        }
+    }
+    pub const fn code(self) -> &'static str {
+        self.told().0
+    }
+    pub const fn sentence(self) -> &'static str {
+        self.told().1
+    }
+    pub const fn status(self) -> u16 {
+        match self {
+            Self::Welcome => 200,
+            Self::OldLink | Self::Denied => 400,
+            Self::Refused | Self::Unverified | Self::NotListed | Self::OtherAccount => 403,
+            Self::Crowded => 429,
+            Self::Silent | Self::Failed => 503,
+        }
     }
 }

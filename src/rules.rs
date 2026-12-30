@@ -1,6 +1,6 @@
 //! What a space asks of its cards: what a card for an agent has to say, and which cards only the person can settle.
 //! Where a card shows is worked out here each time it is read, never stored, so a new rule holds at once for every card.
-use crate::store::{fail, squeeze, text, Audience, Card, Column, Fail, Res, Source, Why};
+use crate::store::{fail, squeeze, text, Actor, Audience, Card, Column, Fail, Res, Source, Why};
 use crate::util::clip;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -51,7 +51,7 @@ impl Ask {
 #[serde(default)]
 pub struct Rules {
     /// The person the board belongs to, as written on the cards.
-    owner: Option<String>,
+    pub owner: Option<String>,
     /// The tag that says that a card needs a person.
     person_tag: Option<String>,
     /// `None`: nobody chose yet.
@@ -139,22 +139,46 @@ impl Rules {
         c
     }
 
-    // ---- what an agent may do ----
+    // ---- what an agent and a guest may do ----
     // These take the card as it is stored, and hold in every column: also for one that waits, one that an earlier version
     // moved, and one that became the person's while an agent was on it.
-    /// Refuses a card that an agent can neither start nor finish.
-    pub fn open_to_agents(&self, c: &Card) -> Res<()> {
+    /// Refuses a card that somebody else has to settle, or that an agent cannot take yet.
+    pub fn open_to(&self, who: &Actor, c: &Card) -> Res<()> {
+        match who {
+            Actor::You => Ok(()),
+            Actor::Guest => self.open_to_guests(c),
+            Actor::Agent(_) | Actor::Door(_) => self.open_to_agents(c),
+        }
+    }
+    fn open_to_guests(&self, c: &Card) -> Res<()> {
         if self.held(c) {
             return fail(409, "only_you", "Only the person can settle this card. You can comment on it, but not start it, finish it or change what makes it theirs.");
         }
+        Ok(())
+    }
+    /// Refuses a card that an agent can neither start nor finish.
+    pub fn open_to_agents(&self, c: &Card) -> Res<()> {
+        self.open_to_guests(c)?;
         let missing: Vec<String> = self.missing(c).iter().map(|a| format!("brief.{} ({})", a.id, a.name())).collect();
         if !missing.is_empty() {
             return Err(Fail(409, "draft", format!("This card is a draft. Before an agent starts or finishes it, it has to say: {}.", missing.join(", "))));
         }
         Ok(())
     }
+    /// After this change, what the person has to settle is still there for them to settle. What shows that it is done is theirs to say too.
+    fn stays_theirs(&self, old: &Card, new: &Card, sent: Option<Column>) -> bool {
+        let from = self.shown(old).column;
+        new.more.proof == old.more.proof && self.held(new) && back(from, self.shown(new).column) && sent.is_none_or(|c| back(from, c))
+    }
+    /// Refuses a change by a guest that would settle a card for the person, or take it away from them.
+    pub fn guest_may(&self, old: &Card, new: &Card, sent: Option<Column>) -> Res<()> {
+        if self.stays_theirs(old, new, sent) {
+            return Ok(());
+        }
+        self.open_to_guests(old)
+    }
     /// Refuses a change by an agent that would take a card away from the person, or out of being a draft by any way but
-    /// answering. `sent`: the column it asked for. What shows that such a card is done is not an agent's to say either.
+    /// answering. `sent`: the column it asked for.
     pub fn agent_may(&self, old: &Card, new: &Card, sent: Option<Column>) -> Res<()> {
         let (was, is) = (old.more.audience, new.more.audience);
         if was.is_some() && is.is_none() {
@@ -163,21 +187,21 @@ impl Rules {
         if was != is && is == Some(Audience::Agent) && (was.is_some() || old.source != Source::Agent) {
             return fail(409, "for_person", "Only the person can say that this card is for an agent.");
         }
-        let (from, to) = (self.shown(old).column, self.shown(new).column);
-        let as_proven = new.more.proof == old.more.proof;
-        // To the person it can always go, except from `done`: that would undo what the person finished, with its proof.
-        let back = |c: Column| c == from || c == Column::You && from != Column::Done;
-        let still_theirs = as_proven && self.held(new) && back(to) && sent.is_none_or(back);
-        if self.held(old) && !still_theirs {
+        if self.held(old) && !self.stays_theirs(old, new, sent) {
             return self.open_to_agents(old);
         }
         // Once it says everything it goes to `next` by itself.
-        let only_answered = as_proven && is == was && (back(to) || to == Column::Next && from != Column::Done);
+        let (from, to) = (self.shown(old).column, self.shown(new).column);
+        let only_answered = new.more.proof == old.more.proof && is == was && (back(from, to) || to == Column::Next && from != Column::Done);
         if !self.missing(old).is_empty() && !only_answered {
             return self.open_to_agents(old);
         }
         Ok(())
     }
+}
+/// To the person it can always go, except from `done`: that would undo what the person finished, with its proof.
+fn back(from: Column, to: Column) -> bool {
+    to == from || to == Column::You && from != Column::Done
 }
 /// Can an agent take this card, as `shown` left it? What a person wrote down for themselves never can.
 pub fn ready(c: &Card) -> bool {

@@ -273,7 +273,10 @@ impl Agent {
 /// Who is making a change.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Actor {
+    /// The person the board, or this space, belongs to.
     You,
+    /// Somebody else, who entered with an account: they do not settle what only the person settles.
+    Guest,
     Agent(String),
     /// A program that can only report an error.
     Door(String),
@@ -282,7 +285,7 @@ impl Actor {
     /// As it is written next to a comment and in the history.
     fn json(&self) -> Value {
         match self {
-            Actor::You => json!({ "kind": "you" }),
+            Actor::You | Actor::Guest => json!({ "kind": "you" }),
             Actor::Agent(name) => json!({ "kind": "agent", "name": name }),
             Actor::Door(name) => json!({ "kind": "door", "name": name }),
         }
@@ -707,13 +710,12 @@ fn settle_column(c: &mut Card, who: &Actor, old: Option<&Card>, body: &Value, ru
     }
     // When the tag or the person in charge changes, the rule holds again.
     c.more.said &= rules.only_you(c) && !matches!(c.column, Column::You | Column::Done);
-    if let Actor::Agent(_) = who {
-        match old {
-            Some(old) => rules.agent_may(old, c, sent)?,
-            // A new one is never turned away. It is kept for the person, and not as something started or finished.
-            None if matches!(c.column, Column::Working | Column::Done) && rules.open_to_agents(c).is_err() => (c.column, c.more.proof) = (Column::Next, None),
-            None => {}
-        }
+    match (who, old) {
+        (Actor::Agent(_), Some(old)) => rules.agent_may(old, c, sent)?,
+        (Actor::Guest, Some(old)) => rules.guest_may(old, c, sent)?,
+        // A new one is never turned away. It is kept for the person, and not as something started or finished.
+        (_, None) if matches!(c.column, Column::Working | Column::Done) && rules.open_to(who, c).is_err() => (c.column, c.more.proof) = (Column::Next, None),
+        _ => {}
     }
     // After the above, so an agent is not asked for the proof of a card it cannot finish.
     if c.column != Column::Done {
@@ -894,7 +896,7 @@ impl Store {
     // ---- your cards and the agents' ----
     pub fn create(&self, who: &Actor, body: &Value) -> Res<Card> {
         self.change(|t, evs| {
-            let source = if matches!(who, Actor::You) { Source::You } else { Source::Agent };
+            let source = if matches!(who, Actor::Agent(_)) { Source::Agent } else { Source::You };
             let mut c = Card::new(util::new_id(), source, String::new(), Column::Next);
             if body.get("title").is_none() {
                 return fail(422, "no_title", "Give the card a title.");
@@ -956,17 +958,17 @@ impl Store {
         self.change(|t, evs| {
             let mut c = card(t, id)?;
             talked = c.more.comments > 0 || c.more.door.is_some();
-            if c.archived.is_none() || *who != Actor::You {
-                writable(&c)?; // the person may delete from the archive too
+            if c.archived.is_none() || !matches!(who, Actor::You | Actor::Guest) {
+                writable(&c)?; // a person may delete from the archive too
             }
             if let Actor::Agent(name) = who {
                 let maker: Option<String> = t.query_row("SELECT maker FROM cards WHERE id=?1", [id], |r| r.get(0))?;
                 if maker.as_ref() != Some(name) {
                     return fail(403, "not_yours", "An agent can only delete the cards it made.");
                 }
-                // Deleting it to make it again without the tag would be a way around the person.
-                rules_of(t)?.open_to_agents(&c)?;
             }
+            // Deleting it to make it again without the tag would be a way around the person.
+            rules_of(t)?.open_to(who, &c)?;
             detach(t, evs, &mut c, State::Idle, None)?;
             touch(t, &c)?;
             t.execute("DELETE FROM cards WHERE id=?1", [id])?;

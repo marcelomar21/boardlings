@@ -111,7 +111,7 @@ With two or more, the top of the board shows them, with how many cards need you 
 - From T3 Code it reads the title, status, dates, project, model and pull request links of each conversation. **It never reads your messages.** See [docs/t3-code.md](docs/t3-code.md).
 - It uses three tools of T3 Code, to list conversations, projects and linked machines. It asks for read access only, and refuses anything more.
 - The access key stays in a file only you can read.
-- **Boardlings sends nothing out**: no telemetry and no update check. An agent you give a key to can read the board, and what it reads goes wherever that agent sends it.
+- **Boardlings sends nothing out**: no telemetry and no update check. Only with `--sign-in`, on a server, does it also ask the account provider you chose who is entering. An agent you give a key to can read the board, and what it reads goes wherever that agent sends it.
 
 ## On your own server
 
@@ -124,6 +124,17 @@ boardlings --public-url https://board.example.com
 ```
 
 It keeps listening only on `127.0.0.1`, asks for the access key and accepts only that address. The proxy has to pass on the `Host` it received, and must not hold back `/api/live`, which stays open. **Never make the proxy rewrite `Host` or remove `Origin` to get past a 403**: that hides which site is asking, and it is what keeps other sites out.
+
+With `--sign-in`, people enter with their own account, from any OpenID Connect provider, and each guest opens only the spaces you chose. [docs/server.md](docs/server.md) has the whole way: the proxy, the accounts, the people and the copies.
+
+## Copies
+
+```sh
+boardlings backup /backup      # copies every space to a new folder there, even with the board open
+boardlings restore /backup/boardlings-20270115-031500
+```
+
+The copy is checked before the command says that it is done. It has no session, no T3 Code token and no secret. `restore` only works where there is no board yet.
 
 ## "Unidentified developer"
 

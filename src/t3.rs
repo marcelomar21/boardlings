@@ -260,7 +260,7 @@ fn doors(o: &Origin, r: &Value, s: &Value) -> Option<Doors> {
 async fn ask_cli(program: &Path) -> Option<Origin> {
     let run = async |args: &[&str]| {
         let mut c = tokio::process::Command::new(program);
-        c.args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+        c.args(args).env_remove(crate::signin::SECRET).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
         let o = tokio::time::timeout(Duration::from_secs(5), c.output()).await.ok()?.ok()?;
         o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
     };

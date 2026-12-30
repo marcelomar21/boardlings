@@ -8,6 +8,7 @@ use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Mutex;
+use tokio::sync::watch;
 
 pub const SESSION_DAYS: i64 = 7;
 /// The space every board has. It lives in `board.db`, next to the keys, and cannot be deleted.
@@ -62,7 +63,7 @@ fn kept(key: &str, space: &str) -> String {
         format!("space:{}", util::sha(key))
     }
 }
-fn has_space(c: &Connection, id: &str) -> Res<bool> {
+pub(crate) fn has_space(c: &Connection, id: &str) -> Res<bool> {
     Ok(c.query_row("SELECT 1 FROM spaces WHERE id=?1 AND gone=0", [id], |_| Ok(())).optional()?.is_some())
 }
 fn spaces(c: &Connection) -> Res<Vec<Row>> {
@@ -88,6 +89,9 @@ fn rename(t: &Connection, from: &str, to: &str) -> Res<()> {
 }
 pub struct Access {
     pub(crate) con: Mutex<Connection>,
+    /// Goes up when the list of people changes, or a session of theirs ends. See `people.rs`.
+    pub people: watch::Sender<u64>,
+    pub(crate) people_seen: Mutex<String>,
 }
 impl Access {
     pub fn open(path: Option<&Path>) -> rusqlite::Result<Self> {
@@ -105,12 +109,13 @@ impl Access {
              CREATE TABLE IF NOT EXISTS t3_machines(k TEXT PRIMARY KEY, v TEXT NOT NULL);
              INSERT OR IGNORE INTO spaces(id) VALUES('main');",
         )?;
+        c.execute_batch(crate::people::TABLES)?;
         c.execute_batch(crate::door::TABLE)?;
         // Keys from before this column see no T3 Code either.
         add_column(&c, "keys", "t3", "INTEGER NOT NULL DEFAULT 0")?;
         // Keys from before this column open the main space.
         add_column(&c, "keys", "space", "TEXT NOT NULL DEFAULT 'main'")?;
-        Ok(Self { con: Mutex::new(c) })
+        Ok(Self { con: Mutex::new(c), people: watch::channel(0).0, people_seen: Default::default() })
     }
     // ---- agent keys ----
     /// `t3`: the agent also sees the cards that come from T3 Code. `space`: the only one it opens, for good.
@@ -186,6 +191,7 @@ impl Access {
         t.execute("DELETE FROM keys WHERE space=?1", [id])?;
         t.execute("DELETE FROM doors WHERE space=?1", [id])?;
         t.execute("DELETE FROM t3_projects WHERE space=?1", [id])?;
+        t.execute("DELETE FROM people_spaces WHERE space=?1", [id])?;
         Ok(t.commit()?)
     }
     pub fn gone_spaces(&self) -> Res<Vec<String>> {

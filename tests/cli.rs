@@ -602,6 +602,262 @@ async fn fields_survive(version: &str) {
     assert_eq!(cards(&r, "studio").await, before[1]);
 }
 
+/// What a program answers to one same day of work, without a sign-in: every route of a card, the page, a key and MCP. What is new each time,
+/// such as an id or an hour, becomes the place where it first showed. `since_0_5_0`: also what came with the doors and the tags left out.
+async fn a_day_of_work(exe: &Path, since_0_5_0: bool) -> Vec<String> {
+    let t = Temp::new();
+    let r = start_with(exe, &t.0, &[]);
+    assert!(program(exe, &t.0, &["space", "new", "Studio"]).output().unwrap().status.success());
+    let key = |name: &str, space: &str| format!("Bearer {}", String::from_utf8(program(exe, &t.0, &["key", "new", name, "--space", space]).output().unwrap().stdout).unwrap().trim());
+    let keys = [key("builder", "main"), key("printer", "studio")];
+    let (page, builder, printer) = ("", keys[0].as_str(), keys[1].as_str());
+    let mut told: Vec<String> = vec![];
+    let mut ids: Vec<String> = vec![];
+    let mut since = 0;
+    let call = |name: &str, args: serde_json::Value| json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
+    // `{0}`: the first card that was made, and so on.
+    let mut day = vec![
+        (page, "POST", "/api/demo", json!({ "on": false })),
+        (page, "POST", "/api/demo?space=studio", json!({ "on": false })),
+        (page, "PATCH", "/api/rules", json!({ "owner": "Ana", "personTag": "needs-ana", "asks": ["deliver"], "proof": true })),
+        (page, "GET", "/api/rules", json!(null)),
+        (page, "POST", "/api/cards", json!({ "title": "Sign", "for": "agent", "brief": { "deliver": "A sign" }, "due": "2027-01-02" })),
+        (page, "POST", "/api/cards", json!({ "title": "Lease", "assignee": "Ana", "tags": ["needs-ana"] })),
+        (page, "POST", "/api/cards", json!({ "title": "Draft", "for": "agent" })),
+        (page, "GET", "/api/queue", json!(null)),
+        (builder, "GET", "/api/queue", json!(null)),
+        (page, "POST", "/api/queue/take", json!({ "step": "x" })),
+        (builder, "POST", "/api/queue/take", json!({ "step": "Reading" })),
+        (page, "POST", "/api/cards/{0}/work", json!({ "step": "x" })),
+        (page, "POST", "/api/cards/{0}/comments", json!({ "text": "Which size?" })),
+        (builder, "POST", "/api/cards/{0}/comments", json!({ "text": "A3" })),
+        (page, "GET", "/api/cards/{0}/comments", json!(null)),
+        (builder, "DELETE", "/api/cards/{0}/comments/1", json!({})),
+        (page, "DELETE", "/api/cards/{0}/comments/2", json!({})),
+        (page, "DELETE", "/api/cards/{0}/comments/2", json!({})),
+        (builder, "PATCH", "/api/cards/{1}", json!({ "column": "done", "proof": "x" })),
+        (page, "PATCH", "/api/cards/{1}", json!({ "column": "done" })),
+        (page, "PATCH", "/api/cards/{1}", json!({ "column": "done", "proof": "Signed" })),
+        (page, "PATCH", "/api/cards/{2}", json!({ "note": "Later", "version": 99 })),
+        (builder, "POST", "/mcp", call("card_read", json!({ "id": "{0}" }))),
+        (builder, "POST", "/mcp", call("card_done", json!({ "id": "{0}", "proof": "https://example.com/sign" }))),
+        (builder, "POST", "/mcp", json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })),
+        (page, "GET", "/api/cards/{0}/history", json!(null)),
+        (builder, "GET", "/api/cards/{1}/history", json!(null)),
+        (builder, "POST", "/api/cards/{0}/archive", json!({})),
+        (page, "POST", "/api/cards/{2}/archive", json!({})),
+        (page, "POST", "/api/cards/{0}/archive", json!({})),
+        (page, "GET", "/api/archive?search=sign", json!(null)),
+        (page, "DELETE", "/api/cards/{0}/archive", json!({})),
+        (page, "POST", "/api/archive", json!({})),
+        (builder, "POST", "/api/archive", json!({})),
+        (builder, "GET", "/api/archive", json!(null)),
+        (builder, "PATCH", "/api/rules", json!({ "proof": false })),
+        (printer, "GET", "/api/board", json!(null)),
+        (printer, "GET", "/api/cards/{0}/comments", json!(null)),
+        (printer, "GET", "/api/archive?space=main", json!(null)),
+        (page, "DELETE", "/api/cards/{1}", json!({})),
+        (page, "GET", "/api/board", json!(null)),
+        (page, "GET", "/api/board?space=all", json!(null)),
+        (builder, "GET", "/api/board", json!(null)),
+        (page, "GET", "/api/nothing", json!(null)),
+    ];
+    if since_0_5_0 {
+        let more = [
+            (page, "PATCH", "/api/rules", json!({ "hiddenTags": ["size-*", " Draft "] })),
+            (page, "PATCH", "/api/rules", json!({ "hiddenTags": "x" })),
+            (builder, "PATCH", "/api/rules", json!({ "hiddenTags": [] })),
+            (page, "GET", "/api/doors", json!(null)),
+            (page, "POST", "/api/doors", json!({ "name": "a b" })),
+            (builder, "GET", "/api/doors", json!(null)),
+            (page, "POST", "/door/errors", json!({ "title": "x" })),
+        ];
+        drop(day.splice(4..4, more));
+    }
+    for (who, method, path, body) in day {
+        let fill = |text: String| ids.iter().enumerate().fold(text, |t, (n, id)| t.replace(&format!("{{{n}}}"), id));
+        let (path, body) = (fill(path.into()), fill(body.to_string()));
+        let mut head = vec![];
+        if !who.is_empty() {
+            head.push(("Authorization", who));
+        }
+        if method != "GET" {
+            head.extend([("X-Boardlings", "1"), ("Content-Type", "application/json")]);
+        }
+        let a = raw(r.1, method, &path, &head, (method != "GET").then_some(body.as_str())).await;
+        if (method, path.as_str(), a.status) == ("POST", "/api/cards", 201) {
+            ids.push(a.json()["id"].as_str().unwrap().into());
+        }
+        told.push(format!("{method} {path} {}\n{}", a.status, a.body));
+        // Whatever comes after new rules is news. What was before them is not told again.
+        if (method, path.as_str(), a.status) == ("PATCH", "/api/rules", 200) {
+            since = raw(r.1, "GET", "/api/board", &[], None).await.json()["seq"].as_i64().unwrap();
+        }
+    }
+    // These came after 0.4.0: nothing was left out by any door, and no tag is out of the cards.
+    if !since_0_5_0 {
+        for told in &mut told {
+            *told = told.replace(",\"leftOut\":[]", "").replace("\"leftOut\":[],", "").replace("\"leftOut\":{\"main\":[],\"studio\":[]},", "");
+            *told = told.replace(",\"hiddenTags\":[]", "").replace("\"hiddenTags\":[],", "");
+        }
+    }
+    // And what an open page heard of all that.
+    let mut l = Live::open(r.1, &format!("/api/live?since={since}"), "").await;
+    told.extend(l.until("\"removed\"").await.lines().filter(|l| l.starts_with("data:")).map(String::from));
+    let all = told.join("\n--\n");
+    let hours: std::collections::BTreeSet<String> = all.split('"').filter(|w| boardlings::util::seconds_of(w).is_some() && w.len() > 10).map(String::from).collect();
+    let all = ids.iter().enumerate().fold(all, |t, (n, id)| t.replace(id.as_str(), &format!("<card {n}>")));
+    // One event may come in the same instant as another in one of the runs, so an hour is only an hour.
+    let all = hours.iter().fold(all, |t, h| t.replace(h.as_str(), "<hour>"));
+    // The numbers of a space where nothing has happened yet start at the clock.
+    let clocks: std::collections::BTreeSet<String> = all.split(|c: char| !c.is_ascii_digit()).filter(|n| n.len() == 13).map(String::from).collect();
+    let all = clocks.iter().fold(all, |t, n| t.replace(n.as_str(), "<clock>"));
+    all.lines().map(String::from).collect()
+}
+/// Whoever does not set up a sign-in gets the same answers as from the version before, to the letter.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_sign_in_the_answers_are_those_of_the_published_versions() {
+    for (version, since_0_5_0) in [("0.4.0", false), ("0.5.0", true)] {
+        same_answers(version, since_0_5_0).await;
+    }
+}
+async fn same_answers(version: &str, since_0_5_0: bool) {
+    let Some(old) = published(version) else { return };
+    let (before, now) = (a_day_of_work(&old, since_0_5_0).await, a_day_of_work(exe(), since_0_5_0).await);
+    let other: Vec<_> = before.iter().zip(&now).filter(|(a, b)| a != b).map(|(a, b)| format!("- {a}\n+ {b}")).collect();
+    assert!(other.is_empty() && before.len() == now.len(), "{}", other.join("\n"));
+    assert!(before.len() > 80 && before.iter().any(|l| l.contains("Which size?")) && before.iter().any(|l| l.contains("size-*")) == since_0_5_0, "{before:#?}");
+    eprintln!("the answers are those of {version}");
+}
+
+/// A folder of a published version comes here, people work on it with accounts, it goes back there, and comes here again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_of_the_published_versions_with_people_goes_there_and_back() {
+    for version in ["0.4.0", "0.5.0"] {
+        people_go_and_come_back(version).await;
+    }
+}
+async fn people_go_and_come_back(version: &str) {
+    let Some(old) = published(version) else { return };
+    // Version 0.4.0 does not know the list of the tags left out, so there it is as if it were empty.
+    let knows_tags = version != "0.4.0";
+    let t = Temp::new();
+    let page = [("X-Boardlings", "1"), ("Content-Type", "application/json")];
+    let ask = async |r: &Running, method: &str, path: &str, body: serde_json::Value| {
+        let a = raw(r.1, method, path, &page, Some(&body.to_string())).await;
+        assert!((200..300).contains(&a.status), "{method} {path}: {}", a.body);
+        a.json()
+    };
+    let read = async |r: &Running, path: &str| raw(r.1, "GET", path, &[], None).await.json();
+    // Everything that there is about the cards of both spaces.
+    let everything = async |r: &Running| {
+        let mut all = vec![];
+        for space in ["main", "studio"] {
+            let (b, a) = (read(r, &format!("/api/board?space={space}")).await, read(r, &format!("/api/archive?space={space}")).await);
+            for c in b["cards"].as_array().unwrap().iter().chain(a["cards"].as_array().unwrap()) {
+                let id = c["id"].as_str().unwrap();
+                all.push(json!([space, c, read(r, &format!("/api/cards/{id}/comments?space={space}")).await, read(r, &format!("/api/cards/{id}/history?space={space}")).await]));
+            }
+            let mut rules = b["rules"].clone();
+            if rules.get("hiddenTags").is_none() {
+                rules["hiddenTags"] = json!([]);
+            }
+            all.push(json!([space, rules, a["total"]]));
+        }
+        all
+    };
+    let r = start_with(&old, &t.0, &[]);
+    assert_eq!(raw(r.1, "GET", "/health", &[], None).await.json()["version"], version);
+    assert!(run_with(&old, &t.0, &["space", "new", "Studio"]).0);
+    if knows_tags {
+        ask(&r, "PATCH", "/api/rules", json!({ "hiddenTags": ["paper"] })).await;
+    }
+    for space in ["main", "studio"] {
+        ask(&r, "POST", &format!("/api/demo?space={space}"), json!({ "on": false })).await;
+        ask(&r, "PATCH", &format!("/api/rules?space={space}"), json!({ "owner": "Bo", "personTag": "needs-bo", "proof": true })).await;
+        for (title, column) in [("Kept", "next"), ("Put away", "done")] {
+            let c = ask(
+                &r,
+                "POST",
+                &format!("/api/cards?space={space}"),
+                json!({ "title": format!("{title} in {space}"), "column": column, "proof": if column == "done" { json!("Seen") } else { json!(null) }, "assignee": "Bo", "tags": ["needs-bo"] }),
+            )
+            .await;
+            let path = format!("/api/cards/{}", c["id"].as_str().unwrap());
+            ask(&r, "POST", &format!("{path}/comments?space={space}"), json!({ "text": format!("About {space}") })).await;
+            if column == "done" {
+                ask(&r, "POST", &format!("{path}/archive?space={space}"), json!({})).await;
+            }
+        }
+    }
+    let before = everything(&r).await;
+    assert_eq!(before.len(), 6);
+    // The lists of tags of the two spaces.
+    let left_out = |all: &[serde_json::Value]| all.iter().filter(|x| x[1]["hiddenTags"].is_array()).map(|x| x[1]["hiddenTags"].clone()).collect::<Vec<_>>();
+    let mains = if knows_tags { json!(["paper"]) } else { json!([]) };
+    assert_eq!(left_out(&before), [mains.clone(), json!([])]);
+    drop(r);
+
+    // Here without a sign-in, and there again: the same, to the letter.
+    let r = start(&t.0, &[]);
+    assert_eq!(everything(&r).await, before);
+    drop(r);
+    // Now two people work on it, each with an account.
+    assert!(run(&t.0, &["people", "owner", "ana@example.com"]).0 && run(&t.0, &["people", "add", "bo@example.com", "--space", "studio"]).0);
+    let access = boardlings::access::Access::open(Some(&t.0.join(paths::DATABASE))).unwrap();
+    let (ana, bo) = (open_session(&access, "ana@example.com"), open_session(&access, "bo@example.com"));
+    let with_accounts = || launch(program(exe(), &t.0, &["--public-url", "https://board.example", "--sign-in", "http://127.0.0.1:9/accounts", "--client-id", "board", "--no-open"]).env("BOARDLINGS_CLIENT_SECRET", "made-up"));
+    let sent = async |r: &Running, who: &str, method: &str, path: &str, body: serde_json::Value| {
+        let cookie = format!("__Host-boardlings_session={who}");
+        raw(r.1, method, path, &[&[("Host", "board.example"), ("Cookie", cookie.as_str())], &page[..]].concat(), Some(&body.to_string())).await
+    };
+    let r = with_accounts();
+    let made = sent(&r, &bo, "POST", "/api/cards?space=studio", json!({ "title": "By Bo", "column": "done", "proof": "Seen by Bo" })).await.json();
+    let path = format!("/api/cards/{}", made["id"].as_str().unwrap());
+    for (who, method, path, body) in [
+        (&bo, "POST", format!("{path}/comments?space=studio"), json!({ "text": "Bo was here" })),
+        (&ana, "POST", format!("{path}/comments?space=studio"), json!({ "text": "Ana was here" })),
+        (&bo, "POST", format!("{path}/archive?space=studio"), json!({})),
+    ] {
+        assert!((200..300).contains(&sent(&r, who, method, &path, body).await.status), "{method} {path}");
+    }
+    for (who, tag, status) in [(&ana, "size-*", 200), (&bo, "x", 403)] {
+        assert_eq!(sent(&r, who, "PATCH", "/api/rules?space=studio", json!({ "hiddenTags": [tag] })).await.status, status);
+    }
+    let seen = [sent(&r, &ana, "GET", &format!("{path}/comments?space=studio"), json!({})).await.json(), sent(&r, &bo, "GET", &format!("{path}/history?space=studio"), json!({})).await.json()];
+    drop(r);
+
+    // There, everything opens, works, and nothing is mixed. Everybody is the person: it knows no other.
+    let r = start_with(&old, &t.0, &[]);
+    let there = everything(&r).await;
+    assert_eq!(there.len(), before.len() + 1);
+    assert_eq!(left_out(&there), [mains.clone(), if knows_tags { json!(["size-*"]) } else { json!([]) }]);
+    for one in before.iter().filter(|x| x[1]["id"].is_string()) {
+        assert!(there.contains(one), "{one}");
+    }
+    let said = read(&r, &format!("{path}/comments?space=studio")).await;
+    assert_eq!(said["comments"].as_array().unwrap().iter().map(|c| json!([c["text"], c["who"]["kind"]])).collect::<Vec<_>>(), [json!(["Bo was here", "you"]), json!(["Ana was here", "you"])]);
+    drop(r);
+    let locked = start_with(&old, &t.0, &["--public-url", "https://board.example"]);
+    assert_eq!(sent(&locked, &bo, "GET", "/api/board", json!({})).await.status, 401, "there, nobody enters with a session of here");
+    drop(locked);
+
+    // And here again.
+    let r = with_accounts();
+    assert_eq!([sent(&r, &ana, "GET", &format!("{path}/comments?space=studio"), json!({})).await.json(), sent(&r, &bo, "GET", &format!("{path}/history?space=studio"), json!({})).await.json()], seen);
+    drop(r);
+    let r = start(&t.0, &[]);
+    let mut last = everything(&r).await;
+    assert_eq!(left_out(&last), [mains, json!(["size-*"])], "what an owner left out came back");
+    // Past that list, what version 0.4.0 showed is what there is.
+    for (one, other) in last.iter_mut().zip(&there).filter(|(one, _)| one[1]["hiddenTags"].is_array()) {
+        one[1]["hiddenTags"] = other[1]["hiddenTags"].clone();
+    }
+    assert_eq!(last, there);
+    // CI looks for this line: a test that was skipped passes too.
+    eprintln!("the people went to {version} and came back");
+}
+
 /// The published program puts every conversation in the main space. Back in the new version, nobody there sees those of the others.
 #[tokio::test(flavor = "multi_thread")]
 async fn conversations_that_the_first_version_mixed_are_apart_again() {
@@ -1014,6 +1270,356 @@ fn uninstall_takes_its_lines_out_of_the_shell_files() {
     }
 }
 
+// ---- people, and entering with an account ----
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_is_set_up_from_the_terminal() {
+    let t = Temp::new();
+    let secret = t.0.with_extension("secret");
+    std::fs::write(&secret, "made-up-client-secret\n").unwrap();
+    let file = secret.to_str().unwrap();
+    let all = ["--public-url", "https://board.example", "--sign-in", "http://127.0.0.1:9/accounts", "--client-id", "board", "--client-secret-file", file];
+    for (args, says) in [
+        (&["--sign-in", "https://accounts.example.com", "--client-id", "board", "--client-secret-file", file][..], "--public-url"),
+        (&["--public-url", "https://board.example", "--sign-in", "https://accounts.example.com", "--client-secret-file", file], "--client-id"),
+        (&["--public-url", "https://board.example", "--sign-in", "https://accounts.example.com", "--client-id", "board"], "BOARDLINGS_CLIENT_SECRET"),
+        (&["--public-url", "https://board.example", "--sign-in", "http://accounts.example.com", "--client-id", "board", "--client-secret-file", file], "--sign-in"),
+        (&["--spare-key"], "--sign-in"),
+        (&["--client-id", "board"], "--sign-in"),
+        (&["status", "--sign-in", "https://accounts.example.com"], "does not go"),
+        (&["demo", "--public-url", "https://board.example", "--sign-in", "https://accounts.example.com", "--client-id", "board", "--client-secret-file", file], "example"),
+    ] {
+        let (ok, said) = run(&t.0, args);
+        assert!(!ok && said.contains(says) && !said.contains("made-up-client-secret"), "{args:?}\n{said}");
+    }
+    let r = start(&t.0, &all);
+    let said = r.2.join("\n");
+    assert!(said.contains("https://board.example/signin/back") && said.contains("people owner") && !said.contains("Access key") && !said.contains("made-up-client-secret"), "{said}");
+    // A secret that others can read is said, and nothing of it is.
+    #[cfg(unix)]
+    for (mode, warns) in [(0o600, false), (0o640, false), (0o644, true), (0o660, true)] {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(mode)).unwrap();
+        // It stops at the next problem, the port, which this other board has.
+        let (_, said) = run(&t.0.join("other"), &[&all[..], &["--port", &r.1.to_string(), "--no-open"]].concat());
+        assert_eq!((said.contains("chmod 600"), said.contains("made-up-client-secret"), said.contains("Could not listen")), (warns, false, true), "{mode:o}\n{said}");
+    }
+    // The people change under a running board.
+    assert!(run(&t.0, &["space", "new", "Studio"]).0);
+    let (ok, said) = run(&t.0, &["people", "add", "Bo@Example.com", "--space", "studio"]);
+    assert!(ok && said.contains("bo@example.com") && said.contains("No owner"), "{said}");
+    assert!(!run(&t.0, &["people", "add", "cy@example.com"]).0 && !run(&t.0, &["people", "add", "cy@example.com", "--space", "nowhere"]).0 && !run(&t.0, &["people", "owner", "cy"]).0);
+    assert!(run(&t.0, &["people", "owner", "ana@example.com"]).0 && run(&t.0, &["people", "add", "cy@example.com", "--space", "main,studio", "--with-t3"]).0);
+    let (_, said) = run(&t.0, &["people", "list"]);
+    assert_eq!(said.lines().collect::<Vec<_>>(), ["ana@example.com  owner", "bo@example.com  guest  studio", "cy@example.com  guest  main,studio  sees T3 Code"]);
+    assert!(run(&t.0, &["status"]).1.contains("People: ana@example.com (owner), bo@example.com (guest)"));
+    let access = boardlings::access::Access::open(Some(&t.0.join(paths::DATABASE))).unwrap();
+    let cookie = format!("__Host-boardlings_session={}", open_session(&access, "bo@example.com"));
+    let ask = async || raw(r.1, "GET", "/api/board", &[("Host", "board.example"), ("Cookie", &cookie)], None).await.status;
+    assert_eq!(ask().await, 200);
+    // Somebody who changed accounts at the provider: the terminal lets go of the old one, and whoever was in with it is out.
+    let (ok, said) = run(&t.0, &["people", "release", "bo@example.com"]);
+    assert!(ok && said.contains("signed out of every device") && !run(&t.0, &["people", "release", "nobody@example.com"]).0, "{said}");
+    assert_eq!(ask().await, 401);
+    assert!(matches!(access.open_session("bo@example.com", "https://made-up.example", "a new account").unwrap(), boardlings::people::Opened::In(_)));
+    assert!(run(&t.0, &["people", "remove", "bo@example.com"]).0 && !run(&t.0, &["people", "remove", "bo@example.com"]).0);
+    assert_eq!(ask().await, 401);
+    // Another start with the same options finds the board. One that asks for something else is told so.
+    assert!(run(&t.0, &[&all[..], &["--no-open"]].concat()).0);
+    let (ok, said) = run(&t.0, &[&all[..], &["--no-open", "--spare-key"]].concat());
+    assert!(!ok && said.contains("--spare-key"), "{said}");
+    drop(r);
+    // The secret from the environment, and the key as a spare.
+    let r = launch(program(exe(), &t.0, &[&all[..6], &["--spare-key", "--no-open"]].concat()).env("BOARDLINGS_CLIENT_SECRET", "made-up-client-secret"));
+    let said = r.2.join("\n");
+    assert!(said.contains("Access key") && !said.contains("people owner"), "{said}");
+    for f in std::fs::read_dir(&t.0).unwrap() {
+        let b = std::fs::read(f.unwrap().path()).unwrap_or_default();
+        assert!(!b.windows(21).any(|w| w == b"made-up-client-secret"));
+    }
+    std::fs::remove_file(&secret).unwrap();
+    // A session of the key from before the accounts: it was as good as any other, and with the spare it would be an owner's.
+    let key = said.split("(shown only now): ").nth(1).unwrap().lines().next().unwrap().to_string();
+    drop(r);
+    let of_the_key = |s: &str| format!("__Host-boardlings_session={s}");
+    let r = start(&t.0, &["--public-url", "https://board.example"]);
+    let old = of_the_key(&access.enter(&key).unwrap().unwrap());
+    let in_with = async |port: u16, cookie: &str| raw(port, "GET", "/api/people", &[("Host", "board.example"), ("Cookie", cookie)], None).await.status;
+    let board = async |port: u16, cookie: &str| raw(port, "GET", "/api/board", &[("Host", "board.example"), ("Cookie", cookie)], None).await.status;
+    assert_eq!(board(r.1, &old).await, 200);
+    drop(r);
+    let account = of_the_key(&open_session(&access, "ana@example.com"));
+    let r = launch(program(exe(), &t.0, &[&all[..6], &["--spare-key", "--no-open"]].concat()).env("BOARDLINGS_CLIENT_SECRET", "made-up-client-secret"));
+    assert!(r.2.join("\n").contains("That key enters as an owner"), "{:?}", r.2);
+    assert_eq!((board(r.1, &old).await, in_with(r.1, &old).await), (401, 401), "it has to be entered again");
+    assert_eq!(in_with(r.1, &account).await, 200, "nobody with an account goes out");
+    let again = of_the_key(&access.enter(&key).unwrap().unwrap());
+    assert_eq!(in_with(r.1, &again).await, 200, "and the key is the second door");
+}
+
+// ---- the copy, and the way back ----
+fn copy_in(folder: &Path) -> std::path::PathBuf {
+    let all: Vec<_> = std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()).collect();
+    assert!(all.len() == 1 && all[0].file_name().unwrap().to_str().unwrap().starts_with("boardlings-") && all[0].extension().is_none(), "{all:?}");
+    all[0].clone()
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn copies_every_space_of_a_running_board_and_brings_it_back() {
+    let (t, safe, new) = (Temp::new(), Temp::new(), Temp::new());
+    let page = [("X-Boardlings", "1"), ("Content-Type", "application/json")];
+    let add = async |r: &Running, path: &str, title: &str| assert_eq!(raw(r.1, "POST", path, &page, Some(&json!({ "title": title }).to_string())).await.status, 201);
+    let r = start(&t.0, &[]);
+    assert_eq!(raw(r.1, "POST", "/api/demo", &page, Some("{\"on\":false}")).await.status, 200);
+    assert!(run(&t.0, &["space", "new", "Studio"]).0 && run(&t.0, &["space", "new", "Garden"]).0 && run(&t.0, &["people", "owner", "ana@example.com"]).0);
+    let printer = String::from_utf8(program(exe(), &t.0, &["key", "new", "printer", "--space", "studio"]).output().unwrap().stdout).unwrap();
+    add(&r, "/api/cards", "In the main one").await;
+    add(&r, "/api/cards?space=studio", "Only in the studio").await;
+    let access = boardlings::access::Access::open(Some(&t.0.join(paths::DATABASE))).unwrap();
+    let session = open_session(&access, "ana@example.com");
+    access.set_connected("a-made-up-token", "near").unwrap();
+    std::fs::write(t.0.join(paths::TOKEN), "{\"token\":\"a-made-up-token\"}").unwrap();
+
+    // While somebody writes, all the time.
+    let port = r.1;
+    let writes = tokio::spawn(async move {
+        for n in 0..60 {
+            raw(port, "POST", "/api/cards?space=garden", &page, Some(&json!({ "title": format!("Seed {n}") }).to_string())).await;
+        }
+    });
+    let (data, to) = (t.0.clone(), safe.0.clone());
+    let (ok, said) = tokio::task::spawn_blocking(move || run(&data, &["backup", to.to_str().unwrap()])).await.unwrap();
+    writes.await.unwrap();
+    assert!(ok && said.contains("Main: 1 card\n") && said.contains("Studio: 1 card\n") && said.contains("Garden: "), "{said}");
+    let copy = copy_in(&safe.0);
+    let mut files: Vec<_> = std::fs::read_dir(&copy).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    files.sort();
+    assert_eq!(files, ["board.db", "space-garden.db", "space-studio.db"], "no token, and nothing left over");
+    for f in &files {
+        let b = std::fs::read(copy.join(f)).unwrap();
+        for secret in [session.as_str(), &boardlings::util::sha(&session), "a-made-up-token", &boardlings::util::sha("a-made-up-token"), printer.trim()] {
+            assert!(!b.windows(secret.len()).any(|w| w == secret.as_bytes()), "{f}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(copy.join(f)).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+    assert_eq!(access.session_person(&session).unwrap().unwrap().email, "ana@example.com", "the board itself was left alone");
+    add(&r, "/api/cards", "After the copy").await;
+
+    // Back, in an empty folder. The first board is still running, and is not touched.
+    let c = copy.to_str().unwrap();
+    let (ok, said) = run(&t.0, &["restore", c]);
+    assert!(!ok && said.contains("running"), "{said}");
+    let (ok, said) = run(&new.0, &["restore", c]);
+    assert!(ok && said.contains("Studio: 1 card\n") && said.contains("signs in again"), "{said}");
+    let back = start(&new.0, &[]);
+    let titles_of = async |r: &Running, space: &str| titles(&raw(r.1, "GET", &format!("/api/board?space={space}"), &[], None).await.json());
+    assert_eq!((titles_of(&back, "main").await, titles_of(&back, "studio").await), (vec!["In the main one".to_string()], vec!["Only in the studio".to_string()]));
+    let auth = format!("Bearer {}", printer.trim());
+    assert_eq!(titles(&raw(back.1, "GET", "/api/board", &[("Authorization", &auth)], None).await.json()), ["Only in the studio"], "the keys work, each in its own space");
+    assert_eq!(run(&new.0, &["people", "list"]).1, "ana@example.com  owner\n");
+    let there = boardlings::access::Access::open(Some(&new.0.join(paths::DATABASE))).unwrap();
+    assert!(there.session_person(&session).unwrap().is_none() && there.connected("a-made-up-token").unwrap().is_none());
+    add(&back, "/api/cards?space=garden", "Works as before").await;
+    drop((back, there));
+    // Not over a board that is there.
+    let (ok, said) = run(&new.0, &["restore", c]);
+    assert!(!ok && said.contains("already a board"), "{said}");
+    drop(r);
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_is_whole_or_there_is_none() {
+    let (t, safe, new) = (Temp::new(), Temp::new(), Temp::new());
+    let to = safe.0.to_str().unwrap();
+    let (ok, said) = run(&t.0.join("nothing"), &["backup", to]);
+    assert!(!ok && said.contains("no board") && !t.0.join("nothing").exists(), "{said}");
+    assert!(run(&t.0, &["space", "new", "Studio"]).0);
+    drop(start(&t.0, &[]));
+    let (ok, said) = run(&t.0, &["backup", safe.0.join("not-connected").to_str().unwrap()]);
+    assert!(!ok && said.contains("does not exist") && !safe.0.join("not-connected").exists(), "{said}");
+    // A space that does not open is said, and no half copy is left.
+    let studio = t.0.join(paths::space_file("studio"));
+    let good = std::fs::read(&studio).unwrap();
+    std::fs::write(&studio, "this is not a database, and is long enough to be noticed".repeat(200)).unwrap();
+    let (ok, said) = run(&t.0, &["backup", to]);
+    assert!(!ok && said.contains("space-studio.db") && std::fs::read_dir(&safe.0).unwrap().count() == 0, "{said}");
+    std::fs::write(&studio, good).unwrap();
+    assert!(run(&t.0, &["backup", to]).0);
+
+    // Coming back, the copy is looked at before anything is written.
+    let copy = copy_in(&safe.0);
+    let studio = copy.join(paths::space_file("studio"));
+    let good = std::fs::read(&studio).unwrap();
+    let mut bad = good.clone();
+    let middle = 4096..8192;
+    bad[middle].fill(0xff);
+    let nothing_there = || {
+        let l: Vec<_> = std::fs::read_dir(&new.0).unwrap().map(|e| e.unwrap()).filter(|e| e.metadata().unwrap().len() > 0).map(|e| e.file_name()).collect();
+        assert!(l.is_empty(), "{l:?}");
+    };
+    for broken in [Some(bad), Some(b"short".to_vec()), None] {
+        match broken {
+            Some(b) => std::fs::write(&studio, b).unwrap(),
+            None => std::fs::remove_file(&studio).unwrap(),
+        }
+        let (ok, said) = run(&new.0, &["restore", copy.to_str().unwrap()]);
+        assert!(!ok && said.contains("space-studio.db"), "{said}");
+        nothing_there();
+    }
+    std::fs::write(&studio, &good).unwrap();
+    // The folder of a board that still runs, or that was cut off: what is not in the files yet would be lost.
+    let waiting = copy.join("space-studio.db-wal");
+    std::fs::write(&waiting, "changes").unwrap();
+    let (ok, said) = run(&new.0, &["restore", copy.to_str().unwrap()]);
+    assert!(!ok && said.contains("not in its files yet"), "{said}");
+    nothing_there();
+    std::fs::remove_file(&waiting).unwrap();
+    assert!(!run(&new.0, &["restore", new.0.to_str().unwrap()]).0);
+    let (ok, said) = run(&new.0, &["restore", copy.to_str().unwrap()]);
+    assert!(ok, "{said}");
+}
+#[test]
+fn a_restore_that_was_cut_short_starts_over() {
+    let (t, safe, new) = (Temp::new(), Temp::new(), Temp::new());
+    // Never opened: there is a list by now, and still nothing to copy.
+    for command in [&["people", "owner", "ana@example.com"][..], &["space", "new", "Studio"]] {
+        assert!(run(&t.0, command).0);
+        let (ok, said) = run(&t.0, &["backup", safe.0.to_str().unwrap()]);
+        assert!(!ok && said.contains("never opened") && std::fs::read_dir(&safe.0).unwrap().count() == 0, "{said}");
+    }
+    drop(start(&t.0, &[]));
+    assert!(run(&t.0, &["backup", safe.0.to_str().unwrap()]).0);
+    let copy = copy_in(&safe.0);
+    let c = copy.to_str().unwrap();
+    let names = |d: &Path| {
+        let mut l: Vec<_> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        l.sort();
+        l
+    };
+    // As it is when the computer goes off: at the very beginning, in the middle of a space, and in the middle of the last file.
+    for (pieces, last) in [(&[][..], &b""[..]), (&["space-studio.db"], b""), (&["space-studio.db", "space-garden.db", "space-garden.db-wal"], b"half of it")] {
+        let new = Temp::new();
+        std::fs::create_dir_all(&new.0).unwrap();
+        std::fs::write(new.0.join(paths::DATABASE), "").unwrap();
+        std::fs::write(new.0.join(paths::NEW_DATABASE), last).unwrap();
+        for p in pieces {
+            std::fs::write(new.0.join(p), "half of it").unwrap();
+        }
+        // Nothing else starts a board over it, not even a look. The board itself comes last: if it did start, it would not end.
+        let was = names(&new.0);
+        for command in [&["status"][..], &["people", "list"], &["space", "new", "Garden"], &["backup", safe.0.to_str().unwrap()], &["--no-open"]] {
+            let (ok, said) = run(&new.0, command);
+            assert!(!ok && said.contains("cut short"), "{command:?} {said}");
+        }
+        assert_eq!(names(&new.0), was);
+        let (ok, said) = run(&new.0, &["restore", c]);
+        assert!(ok && said.contains("Studio"), "{pieces:?} {said}");
+        let there = names(&new.0);
+        assert!(there.iter().all(|n| !n.contains("garden") && !n.contains(".new")) && there.contains(&"space-studio.db".into()), "{there:?}");
+        assert_eq!(run(&new.0, &["people", "list"]).1, "ana@example.com  owner\n");
+        drop(start(&new.0, &[]));
+    }
+    // And really cut short, in a copy that is large enough to be caught in the middle.
+    let big = rusqlite::Connection::open(copy.join("space-studio.db")).unwrap();
+    big.execute("INSERT INTO settings VALUES('large',zeroblob(60000000))", []).unwrap();
+    drop(big);
+    let caught = (0..20).any(|_| {
+        let new = Temp::new();
+        let mut restore = program(exe(), &new.0, &["restore", c]).spawn().unwrap();
+        while restore.try_wait().unwrap().is_none() && !new.0.join("space-studio.db").exists() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let _ = restore.kill();
+        if restore.wait().unwrap().success() {
+            return false;
+        }
+        assert!(!run(&new.0, &["people", "list"]).0, "no board is made of the pieces");
+        let (ok, said) = run(&new.0, &["restore", c]);
+        assert!(ok && run(&new.0, &["people", "list"]).0, "{said}");
+        true
+    });
+    assert!(caught, "it was never in the middle");
+    // The file of a space without that mark is somebody's.
+    std::fs::create_dir_all(&new.0).unwrap();
+    std::fs::write(new.0.join("space-studio.db"), "mine").unwrap();
+    let (ok, said) = run(&new.0, &["restore", c]);
+    assert!(!ok && said.contains("already a board") && std::fs::read(new.0.join("space-studio.db")).unwrap() == b"mine", "{said}");
+}
+#[test]
+fn a_folder_copied_by_hand_brings_no_session() {
+    let (t, by_hand, new) = (Temp::new(), Temp::new(), Temp::new());
+    assert!(run(&t.0, &["people", "owner", "ana@example.com"]).0);
+    drop(start(&t.0, &[]));
+    let (ana, key) = {
+        let access = boardlings::access::Access::open(Some(&t.0.join(paths::DATABASE))).unwrap();
+        access.set_connected("a-made-up-token", "near").unwrap();
+        let key = access.new_access_key().unwrap();
+        (open_session(&access, "ana@example.com"), access.enter(&key).unwrap().unwrap())
+    };
+    // Closed, so everything is in the file.
+    std::fs::create_dir_all(&by_hand.0).unwrap();
+    std::fs::copy(t.0.join(paths::DATABASE), by_hand.0.join(paths::DATABASE)).unwrap();
+    let (ok, said) = run(&new.0, &["restore", by_hand.0.to_str().unwrap()]);
+    assert!(ok, "{said}");
+    let file = std::fs::read(new.0.join(paths::DATABASE)).unwrap();
+    for s in [&ana, &key, "a-made-up-token"] {
+        let digest = boardlings::util::sha(s);
+        assert!(!file.windows(digest.len()).any(|w| w == digest.as_bytes()));
+    }
+    let there = boardlings::access::Access::open(Some(&new.0.join(paths::DATABASE))).unwrap();
+    assert!(there.session_person(&ana).unwrap().is_none() && !there.session(&key).unwrap() && there.connected("a-made-up-token").unwrap().is_none());
+    let person = there.person("ana@example.com").unwrap().unwrap();
+    assert!(person.owner && person.linked, "who the account is comes along: another one does not get in with a restore");
+}
+
+/// Needs version 0.2.0 as it was published. It knows nothing about people, so it must let none of them in, and lose nothing of theirs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_with_people_goes_to_the_version_before_and_back() {
+    let Some(old) = std::env::var_os("BOARDLINGS_020").map(std::path::PathBuf::from) else { return eprintln!("skipped: BOARDLINGS_020 is not set") };
+    let (t, safe, other) = (Temp::new(), Temp::new(), Temp::new());
+    let page = [("X-Boardlings", "1"), ("Content-Type", "application/json")];
+    let locked = ["--public-url", "https://board.example"];
+    let r = start_with(&old, &t.0, &[]);
+    assert_eq!(raw(r.1, "GET", "/health", &[], None).await.json()["version"], "0.2.0");
+    assert!(run_with(&old, &t.0, &["space", "new", "Studio"]).0);
+    for (path, title) in [("/api/cards", "In the main one"), ("/api/cards?space=studio", "Only in the studio")] {
+        assert_eq!(raw(r.1, "POST", path, &page, Some(&json!({ "title": title }).to_string())).await.status, 201);
+    }
+    // The example is made again at each start, with new times.
+    assert_eq!(raw(r.1, "POST", "/api/demo", &page, Some("{\"on\":false}")).await.status, 200);
+    let before = raw(r.1, "GET", "/api/board?space=all", &[], None).await.json()["cards"].clone();
+    assert_eq!(before.as_array().unwrap().len(), 2);
+    drop(r);
+
+    assert!(run(&t.0, &["people", "owner", "ana@example.com"]).0 && run(&t.0, &["people", "add", "bo@example.com", "--space", "studio"]).0);
+    let access = boardlings::access::Access::open(Some(&t.0.join(paths::DATABASE))).unwrap();
+    let (ana, bo) = (open_session(&access, "ana@example.com"), open_session(&access, "bo@example.com"));
+    let ask = async |r: &Running, s: &str| raw(r.1, "GET", "/api/board?space=all", &[("Host", "board.example"), ("Cookie", &format!("boardlings_session={s}; __Host-boardlings_session={s}"))], None).await;
+    let r = start_with(&old, &t.0, &locked);
+    assert_eq!((ask(&r, &ana).await.status, ask(&r, &bo).await.status), (401, 401));
+    drop(r);
+    let r = start_with(&old, &t.0, &[]);
+    assert_eq!(raw(r.1, "GET", "/api/board?space=all", &[], None).await.json()["cards"], before, "nothing was lost and nothing was mixed");
+    drop(r);
+    let r = launch(program(exe(), &t.0, &[&locked[..], &["--sign-in", "http://127.0.0.1:9/accounts", "--client-id", "board", "--no-open"]].concat()).env("BOARDLINGS_CLIENT_SECRET", "made-up"));
+    assert_eq!(ask(&r, &ana).await.json()["cards"].as_array().unwrap().len(), before.as_array().unwrap().len());
+    assert!(titles(&ask(&r, &bo).await.json()) == ["Only in the studio"]);
+    drop(r);
+
+    // A folder that only 0.2.0 ever used can be copied too, and 0.2.0 opens what was brought back.
+    let r = start_with(&old, &other.0, &[]);
+    assert_eq!(raw(r.1, "POST", "/api/cards", &page, Some("{\"title\":\"Older\"}")).await.status, 201);
+    let (ok, said) = run(&other.0, &["backup", safe.0.to_str().unwrap()]);
+    assert!(ok, "{said}");
+    drop(r);
+    let back = Temp::new();
+    assert!(run(&back.0, &["restore", copy_in(&safe.0).to_str().unwrap()]).0);
+    let r = start_with(&old, &back.0, &[]);
+    assert!(titles(&raw(r.1, "GET", "/api/board", &[], None).await.json()).contains(&"Older".to_string()));
+}
+
+// ---- the doors ----
 #[tokio::test(flavor = "multi_thread")]
 async fn doors_are_made_changed_and_revoked_under_a_running_board() {
     let t = Temp::new();
@@ -1117,10 +1723,10 @@ async fn a_board_of_version_0_4_0_comes_here_goes_back_and_returns() {
     // CI looks for this line: a test that was skipped passes too.
     eprintln!("the tags came back from 0.4.0");
 }
-/// These versions know no doors: their board opens with their cards, and no door opens there.
+/// The versions before 0.5.0 know no doors: their board opens with their cards, and no door opens there.
 #[tokio::test(flavor = "multi_thread")]
 async fn doors_and_their_cards_survive_the_previous_versions() {
-    for version in ["0.4.0", "0.3.0", "0.2.1", "0.2.0"] {
+    for version in ["0.5.0", "0.4.0", "0.3.0", "0.2.1", "0.2.0"] {
         doors_survive(version).await;
     }
 }
@@ -1142,8 +1748,11 @@ async fn doors_survive(version: &str) {
     for space in ["main", "studio"] {
         assert_eq!(errors(&board(&r, space).await).len(), 1, "{space}");
     }
+    // Version 0.5.0 knows them, and counts what they say.
+    let knows = version == "0.5.0";
     for auth in [&shop, &press] {
-        assert!([401, 404].contains(&knock(&r, auth).await));
+        let got = knock(&r, auth).await;
+        assert!(if knows { got == 202 } else { [401, 404].contains(&got) }, "{got}");
         assert_eq!(raw(r.1, "GET", "/api/board", &[("Authorization", auth)], None).await.status, 401);
     }
     let id = errors(&board(&r, "main").await)[0]["id"].as_str().unwrap().to_string();
@@ -1155,7 +1764,7 @@ async fn doors_survive(version: &str) {
     assert_eq!((knock(&r, &shop).await, knock(&r, &press).await), (202, 202));
     for (space, door, note) in [("main", "shop", "Read there"), ("studio", "press", "")] {
         let c = errors(&board(&r, space).await);
-        assert_eq!((c.len(), &c[0]["door"]["name"], &c[0]["door"]["times"], c[0]["note"].as_str().unwrap_or("")), (1, &json!(door), &json!(2), note), "{space}");
+        assert_eq!((c.len(), &c[0]["door"]["name"], &c[0]["door"]["times"], c[0]["note"].as_str().unwrap_or("")), (1, &json!(door), &json!(if knows { 3 } else { 2 }), note), "{space}");
     }
     // CI looks for this line: a test that was skipped passes too.
     eprintln!("went to {version} and came back");

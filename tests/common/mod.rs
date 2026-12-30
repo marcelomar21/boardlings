@@ -1,5 +1,6 @@
 //! A board on a free port, a raw HTTP client that sends exactly what it is told, and a made-up T3 Code.
 #![allow(dead_code)]
+pub mod provider;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -9,6 +10,7 @@ use boardlings::{
     access::Access,
     client::{Origin, Who},
     http, net, paths,
+    people::Opened,
     spaces::Spaces,
     store::Store,
     t3, util,
@@ -114,6 +116,14 @@ pub struct Board {
     pub app: Arc<http::App>,
     pub dir: Arc<Temp>,
 }
+/// Somebody who is in, without the way through a provider.
+pub fn open_session(a: &Access, email: &str) -> String {
+    match a.open_session(email, "https://made-up.example", email).unwrap() {
+        Opened::In(s) => s,
+        no => panic!("{email}: {no:?}"),
+    }
+}
+
 #[derive(Default)]
 pub struct Setup {
     pub t3: Option<u16>,
@@ -131,6 +141,9 @@ pub struct Setup {
     pub host: Option<&'static str>,
     pub public: Option<&'static str>,
     pub background: bool,
+    /// People enter with an account of this made-up provider.
+    pub provider: Option<provider::Provider>,
+    pub spare_key: bool,
 }
 pub async fn board(s: Setup) -> Board {
     board_in(Arc::new(Temp::new()), s).await
@@ -161,7 +174,11 @@ pub async fn board_in(dir: Arc<Temp>, s: Setup) -> Board {
     };
     let link = Arc::new(t3::T3::new(config, spaces.clone(), access.clone()).unwrap());
     let hosts = http::Hosts { port, extra: s.host.map(String::from), public: s.public.map(|p| http::public_host(p).unwrap()) };
-    let app = Arc::new(http::App::new(spaces, access, link, hosts, s.host.is_some() || s.public.is_some()));
+    let app = http::App::new(spaces, access, link, hosts, s.host.is_some() || s.public.is_some());
+    let app = Arc::new(match &s.provider {
+        Some(p) => app.with_sign_in(provider::door(p), s.spare_key).unwrap(),
+        None => app,
+    });
     tokio::spawn(net::serve(l, http::routes(app.clone()), Duration::from_secs(5)));
     if s.background {
         http::background(&app);
@@ -205,11 +222,23 @@ pub fn find<'a>(b: &'a Value, id: &str) -> &'a Value {
 pub struct Live(TcpStream, String);
 impl Live {
     pub async fn open(port: u16, path: &str, headers: &str) -> Self {
+        Self::open_as(port, path, &format!("Host: 127.0.0.1:{port}\r\n{headers}")).await
+    }
+    /// With the `Host` among the headers.
+    pub async fn open_as(port: u16, path: &str, headers: &str) -> Self {
         let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        s.write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{headers}\r\n").as_bytes()).await.unwrap();
+        s.write_all(format!("GET {path} HTTP/1.1\r\n{headers}\r\n").as_bytes()).await.unwrap();
         let mut l = Self(s, String::new());
         l.until("hello").await;
         l
+    }
+    /// Panics if the server ends the line right away.
+    pub async fn stays(&mut self) {
+        let mut b = [0; 4096];
+        if let Ok(n) = tokio::time::timeout(Duration::from_millis(50), self.0.read(&mut b)).await {
+            self.1 += &String::from_utf8_lossy(&b[..n.unwrap()]);
+        }
+        assert!(!self.1.contains("event: reload") && !self.1.ends_with("0\r\n\r\n"), "the line did not stay open\n{}", self.1);
     }
     /// Reads until the server ends the line, with an empty chunk, and returns all of it.
     pub async fn rest(mut self) -> String {

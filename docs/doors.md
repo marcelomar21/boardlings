@@ -13,7 +13,7 @@ boardlings door list
 boardlings door revoke shop                                 # stops at once, also a report on its way; its cards stay
 ```
 
-Give each program a door of its own, so you can revoke one without touching the others. A door is of one space: `--space <id>` says which one, and nothing the program sends can change it. The board keeps only a digest of the password. If it is lost, revoke the door and make another.
+Give each program a door of its own, so you can revoke one without touching the others. On a board where people enter with an account, only the owners have the doors: a guest sees the cards, and nothing else about them. A door is of one space: `--space <id>` says which one, and nothing the program sends can change it. The board keeps only a digest of the password. If it is lost, revoke the door and make another.
 
 ## Send an error
 

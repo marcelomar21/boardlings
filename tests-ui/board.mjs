@@ -21,20 +21,21 @@ export async function board({ demo = true, host = null, t3 = null, port = null }
   if (!existsSync(PROGRAM)) throw new Error("Build the program first: cargo build");
   const data = mkdtempSync(join(tmpdir(), "boardlings-data-")), nowhere = "http://127.0.0.1:" + (await freePort());
   port ??= await freePort();
-  const it = { port, url: "http://127.0.0.1:" + port, data, output: "" };
+  const it = { port, url: "http://127.0.0.1:" + port, data, output: "", more: [], env: {} }; // `more` and `env` are for the next start
   it.start = async () => {
-    it.child = spawn(PROGRAM, ["--no-open", "--port", String(port), ...(host ? ["--host", host] : [])], {
+    it.child = spawn(PROGRAM, ["--no-open", "--port", String(port), ...(host ? ["--host", host] : []), ...it.more], {
       stdio: ["ignore", "pipe", "pipe"],
-      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, BOARDLINGS_DATA: data, BOARDLINGS_WEB: join(ROOT, "web"), BOARDLINGS_T3_ORIGIN: t3 || nowhere },
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, BOARDLINGS_DATA: data, BOARDLINGS_WEB: join(ROOT, "web"), BOARDLINGS_T3_ORIGIN: t3 || nowhere, ...it.env },
     });
     for (const s of [it.child.stdout, it.child.stderr]) s.on("data", (d) => { it.output += d; });
     for (let i = 0; ; i++) {
-      try { if ((await fetch(it.url + "/health")).ok) return; } catch { /* not yet */ }
+      try { if ((await fetch("http://127.0.0.1:" + port + "/health")).ok) return; } catch { /* not yet */ }
       if (i > 150 || it.child.exitCode != null) throw new Error("The program did not start.\n" + it.output);
       await sleep(100);
     }
   };
-  it.stop = async () => { if (it.child.exitCode != null) return; const gone = new Promise((ok) => it.child.once("exit", ok)); it.child.kill(); await Promise.race([gone, sleep(3000).then(() => it.child.kill("SIGKILL"))]); };
+  // This one, even if another was started before the time is up.
+  it.stop = async () => { const child = it.child; if (child.exitCode != null) return; const gone = new Promise((ok) => child.once("exit", ok)); child.kill(); await Promise.race([gone, sleep(3000).then(() => child.kill("SIGKILL"))]); };
   it.close = async () => { await it.stop(); rmSync(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); };
   /** The access key, which the program shows once. */
   it.key = async () => {

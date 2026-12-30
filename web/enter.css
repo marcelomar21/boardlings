@@ -1,4 +1,4 @@
-/* The access key page, and the small page T3 Code comes back to. */
+/* The entry page, and the small pages that T3 Code and an account come back to. */
 body { min-height: 100dvh; display: grid; place-items: center; padding: 24px 20px; }
 main { width: min(100%, 380px); }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; margin-bottom: 28px; }
@@ -8,3 +8,7 @@ form { margin-top: 24px; }
 form .hint { margin-top: 6px; }
 form .problem { margin-top: 10px; }
 form .button { width: 100%; min-height: 44px; margin-top: 18px; }
+#account .button, .after .button { width: 100%; min-height: 44px; margin-top: 20px; }
+#account .problem { margin-top: 14px; }
+#account .plain { display: block; min-height: 44px; margin: 10px auto 0; padding: 6px 10px; border: 0; background: none; color: var(--muted); font-size: 13.5px; text-decoration: underline; text-underline-offset: 3px; }
+#account .plain:hover { color: var(--ink); }

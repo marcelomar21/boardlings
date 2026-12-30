@@ -30,10 +30,13 @@ regex-lite = "0.1"
 # For a T3 Code at an https address. It trusts what the system trusts, so there is no list of certificates to keep up to date here.
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 rustls-native-certs = "0.8.5"
+# Checks who signed the answer of an account provider. The same library is already under tokio-rustls.
+aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys"] }
 
 [dev-dependencies]
 axum = { version = "0.8", default-features = false, features = ["form"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"] }
+aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys", "ring-io"] }
 
 [profile.release]
 opt-level = "s"

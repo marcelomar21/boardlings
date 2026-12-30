@@ -5,13 +5,48 @@ Everything runs on `http://127.0.0.1:4747` (next free port if taken). JSON in an
 ## Rules for every request
 
 - `Host` must be a loopback name with our port, the host given with `--host`, or exactly the one of `--public-url`, which takes the place of `--host` here. Anything else: 403.
-- If `Origin` is present it must be our own: `http://` and the `Host`, or exactly the address given with `--public-url`. No CORS headers are ever sent. `Sec-Fetch-Site: cross-site` is refused, except a top-level `GET /` and the OAuth callback.
+- If `Origin` is present it must be our own: `http://` and the `Host`, or exactly the address given with `--public-url`. No CORS headers are ever sent. `Sec-Fetch-Site: cross-site` is refused, except a top-level `GET /` and the returns of a sign-in.
 - `POST /door/errors` is apart from all of this: only the password of a door opens it, and that password opens nothing else. See [Doors for errors](#doors-for-errors).
 - Writes from the page need `X-Boardlings: 1` and `Content-Type: application/json`. Agents use `Authorization: Bearer <key>`.
-- With `--host`, `--public-url` or `--require-key`, every route except `/enter` and its assets needs the access key (session cookie, HttpOnly, SameSite=Strict, and Secure with `--public-url`).
+- With `--host`, `--public-url` or `--require-key`, every route except `/enter` and its assets needs the access key, or an account with `--sign-in` (session cookie `boardlings_session`, HttpOnly and SameSite=Strict). With `--public-url` it is `__Host-boardlings_session`, and Secure.
 - `POST /enter` `{ key }`: 200 sets the session cookie for seven days, 401 wrong key, 429 too many tries. Open without the key: `/enter`, `/enter.js`, `/enter.css`, `/back.js`, `/base.css`, `/strings.js`, `/theme.js`, `/favicon.svg`, `/health`.
 - Errors: `{ "error": "short_code", "message": "plain sentence" }` with 400, 401, 403, 404, 409, 413, 422, 429 or 503.
 - Sentences are always in English here. The page never shows them: it has its own, in the language of the browser, chosen by the code that comes along.
+
+## People
+
+Only with `--sign-in`. Without it none of this exists: `/api/people` is a 404 for everybody, and no answer has the fields `me` and `signIn`.
+
+- `POST /signin` `{ choose? }` → `{ url }`, the page of the account provider, and a cookie that ties the sign-in to this browser for ten minutes. `choose`: ask which account. 503 `silent` when the provider does not answer. At another name than the one of `--public-url`, `url` is the entry page there.
+- `GET /signin/back` is where the provider returns to. It answers with a small page: 200 sets the session cookie for seven days, and 400, 403, 429 or 503 say why not, such as 403 for an address that is not on the list, or that already came in with another account of this provider. It takes nothing else from the address, so it cannot send anybody elsewhere.
+- `POST /enter` answers 403 `no_access_key`, unless the board has `--spare-key`. Whoever enters with the key has the rights of an owner. Its sessions end at every start with `--sign-in`.
+- `GET /api/board` also has `signIn: true` and `me: { email, role: "owner" | "guest", t3 }`, or `null` for the access key. A key of an agent does not get these.
+
+An owner opens everything. A guest opens only the spaces they were given. For a guest, `?space=all` is all of theirs, no `space` is the first of theirs, any other space is a 404 `no_space`, and `spaces`, `list` and `threads` count only theirs. A guest who may not see T3 Code gets `t3: null` and none of its cards, neither at rest nor in the counts, and each of those cards answers 404 by its id.
+
+| | Owner | Guest | Key of an agent |
+|---|---|---|---|
+| Board, live line, comments, history, archive, queue and rules: reading | yes | in their spaces | in its space |
+| Cards: adding, changing, deleting | yes | yes, but see below | see [what an agent cannot do](#what-an-agent-cannot-do) |
+| Comments: writing | yes | yes | yes |
+| Comments: deleting | yes | 403 `owner_only` | 403 `person_only` |
+| One card into the archive, and back | yes | yes | 403 `person_only` |
+| Everything done into the archive, at once | yes | 403 `owner_only` | 403 `person_only` |
+| `POST /api/queue/take`, `POST /api/cards/:id/work` | 403 `agents_only` | 403 `agents_only` | yes |
+| Changing the rules, the example | yes | 403 `owner_only` | 403 `person_only` |
+| People, T3 Code | yes | 403 `owner_only` | 403 `person_only` |
+| `POST /api/leave` | yes | yes | 403 `person_only` |
+
+**What only the person settles.** The person is whoever the `owner` in the rules of the space names: one of the people on the list, by the whole address or by what comes before the `@`, where `Ana Souza` is `ana.souza@…` too. The owners of the board can always settle such a card. Another guest gets 409 `only_you` where an agent would, except that they may not delete it either way, and may write in the note and comment. When the name is of nobody on the list, or of two people, only the owners settle it. The name that an account provider sends does not count, since people choose it themselves. For a guest, the rules have one more field, `yours`: whether they are that person.
+
+For owners:
+
+- `GET /api/people` → `{ people: [{ email, role, spaces, t3, created, linked, settles? }], me, signIn }`. `linked`: they have come in, so their address opens the board only with that account. `settles`: only of a guest, the spaces they open where they settle what only the person settles, because the rules there have their name.
+- `POST /api/people` `{ email, role, spaces?, t3? }` adds or changes somebody → the new list. 422 `bad_email`, `no_spaces` or `too_many_people`, 409 `last_owner`.
+- `DELETE /api/people/:email` → the new list. Their sessions end in the same step, and their live lines close.
+- `DELETE /api/people/:email/account` unlinks the account → the new list. The next one that comes in with this address is the one that stays. Their sessions end too.
+
+When the rights of somebody change, their live lines get `reload`. A request that was already on its way gets the rights of the moment it is carried out, not of the moment it began.
 
 ## Spaces
 
@@ -30,6 +65,8 @@ Each space has its own cards, agents, events and example. The first one is `main
 - `GET /health` → `{ "ok": true, "version": "0.5.0" }`
 - `GET /api/board` → `{ seq, now, demo, locked, cards[], agents[], t3, rules, leftOut: LeftOut[] }`. `locked`: this board asks for the access key, so the page offers to sign out
 - `GET /api/live?since=<seq>` → server-sent events. `event: change`, `id: <seq>`, `data`: Event. Missed too much: `event: reload`. The page closes its line five seconds after its tab is hidden, and asks for what it missed when it is seen again. Comment every 20 s. Honors `Last-Event-ID`.
+
+`seq` is the number of the last thing that happened in the space. It is one count for everybody, so it also goes up with what the caller does not see, such as a card of T3 Code: a gap in the numbers says that something happened, and never what, nor on which card. It says nothing of the other spaces.
 
 ### Card
 ```
@@ -85,7 +122,7 @@ On any card, an agent cannot take `for` away (409 `for_stays`), nor turn into `f
 - With an `owner` and a `personTag`, a card that nobody started, with that tag and with the owner as `assignee`, goes to `you`. The comparison ignores upper and lower case. A column the person chose by hand, and a `waitingFor`, count more. Without both, nothing is worked out.
 - Once the person has chosen the questions of a space, a card that an agent adds without `for` is for an agent. Until then it goes to `next`, as always.
 - With `proof`, a card only goes to `done` with a `proof` in the same request, and the proof can be changed but not taken away: otherwise 422 `needs_proof`, for `null`, an empty text and only spaces alike. It is off in a new space, and does not reach the cards that were already done, nor the example.
-- `hiddenTags`: the tags that the page leaves out of a closed card. Each one is a whole tag, or the start of one followed by `*`: `size-*` takes `size-a4` and `Size-A3`. Upper and lower case are the same, and `*` alone takes all. Nothing else changes: a card always comes with all its `tags`. The list is empty in a new space.
+- `hiddenTags`: the tags that the page leaves out of a closed card. Each one is a whole tag, or the start of one followed by `*`: `size-*` takes `size-a4` and `Size-A3`. Upper and lower case are the same, and `*` alone takes all. Nothing else changes: a card always comes with all its `tags`. The list is empty in a new space. With `--sign-in`, only an owner changes it, like the other rules, and a guest gets the lists of their spaces.
 
 ### Agent
 `{ id, name, kind, model, state: "working" | "waiting" | "idle" | "away", step, card: id | null, seenAt, said? }`.
@@ -113,11 +150,11 @@ Line of the history: `{ id, at, who, what: "created" | "changed" | "archived" | 
 - `GET /api/cards/:id/history` → `{ history[] }`, the first line first
 - `POST /api/cards/:id/archive` (the person) puts a card that is done in the archive: 409 `not_done` for any other. `DELETE` the same brings it back to `done`. `POST /api/archive` (the person) → `{ archived: n }`, all that is done, except the mirrors and the example
 - `GET /api/archive?search=&after=` → `{ total, cards[] }`, the last to enter first, 50 at a time. `after` is how many to skip. `search` wants all its words, whatever the accents. A card in the archive is read by its id as any other, and changing it answers 409 `archived`. Only the person may delete it. Nothing goes in or out by itself, and it holds 20,000
-- `GET /api/doors` → `{ doors: [Door] }` · `POST` the same `{ name, perHour?, whenDone? }` → `{ door, password }`, the only answer with the password · `PATCH /api/doors/:name` `{ perHour?, whenDone? }` → Door · `DELETE` the same revokes it · `DELETE /api/doors/:name/left-out` takes the notice away. All of them are for the person
+- `GET /api/doors` → `{ doors: [Door] }` · `POST` the same `{ name, perHour?, whenDone? }` → `{ door, password }`, the only answer with the password · `PATCH /api/doors/:name` `{ perHour?, whenDone? }` → Door · `DELETE` the same revokes it · `DELETE /api/doors/:name/left-out` takes the notice away. All of them are for the person, and with `--sign-in` for the owners: a guest gets the 403 of any address that is not for them, and neither `leftOut` nor the event `left_out`
 - `POST /api/demo` `{ on: bool }`
-- `POST /api/leave` → 204. Signs out: every session sent with the request ends on the server and the cookie is deleted. A live line of that session closes within 20 seconds.
+- `POST /api/leave` `{ everywhere? }` → 204. Signs out: every session sent with the request ends on the server and the cookie is deleted. `everywhere`: and so do the other sessions of this person, or of the access key. A live line of that session closes within 20 seconds, or at once with `--sign-in`.
 
-Limits: title 200 characters, note 4,000, each answer in `brief` 2,000, request 64 kB, 12 live lines, 16 requests at once, 256 connections, 5 seconds for a connection to send its first request, or the next one after an answer. `POST /enter` has a limit of its own: 1 kB, 32 at once, 4 seconds to send it.
+Limits: title 200 characters, note 4,000, each answer in `brief` 2,000, request 64 kB, 12 live lines (for each person, with `--sign-in`), 16 requests at once, of which 8 on their way for each person and for each agent key (16 for whoever has neither), 256 connections, 5 seconds for a connection to send its first request, or the next one after an answer. `POST /enter` has a limit of its own: 1 kB, 32 at once, 4 seconds to send it. The sign-in has the same limits, apart, and asks the provider about 4 people at a time.
 
 ## Doors for errors
 
