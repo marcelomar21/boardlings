@@ -26,7 +26,7 @@ Each space has its own cards, agents, events and example. The first one is `main
 
 ## Reading
 
-- `GET /health` → `{ "ok": true, "version": "0.3.0" }`
+- `GET /health` → `{ "ok": true, "version": "0.4.0" }`
 - `GET /api/board` → `{ seq, now, demo, locked, cards[], agents[], t3, rules }`. `locked`: this board asks for the access key, so the page offers to sign out
 - `GET /api/live?since=<seq>` → server-sent events. `event: change`, `id: <seq>`, `data`: Event. Missed too much: `event: reload`. The page closes its line five seconds after its tab is hidden, and asks for what it missed when it is seen again. Comment every 20 s. Honors `Last-Event-ID`.
 
