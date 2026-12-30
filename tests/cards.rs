@@ -796,7 +796,11 @@ async fn an_empty_proof_is_no_proof_however_it_is_sent() {
                 }
                 let r = d.mcp(if card.is_some() { "card_update" } else { "card_add" }, args).await;
                 let said = r["content"][0]["text"].as_str().unwrap();
-                if r["isError"] == true { said.rsplit_once('(').unwrap().1.trim_end_matches(')').into() } else { String::new() }
+                if r["isError"] == true {
+                    said.rsplit_once('(').unwrap().1.trim_end_matches(')').into()
+                } else {
+                    String::new()
+                }
             }
         }
     };
@@ -813,7 +817,7 @@ async fn an_empty_proof_is_no_proof_however_it_is_sent() {
             if way == Way::Mcp {
                 let r = d.mcp("card_done", with(json!({ "id": c["id"] }), proof)).await;
                 let said = r["content"][0]["text"].as_str().unwrap();
-                assert!(r["isError"] == true && (said.contains("needs_proof") || proof.is_none() && said.contains("Missing argument: proof")), "card_done: {at}: {said}");
+                assert!(r["isError"] == true && said.contains("needs_proof"), "card_done: {at}: {said}");
             }
             assert_eq!(place(find(&d.b.state().await, id(&c))), ("next", ""), "{at}");
             // Done, with something to show. It can be changed, and not taken away.

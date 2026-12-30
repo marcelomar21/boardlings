@@ -44,7 +44,11 @@ fn tools(rules: &Rules) -> Value {
         tool("card_update", "Change a card. Send only what changes. Cards that mirror T3 Code cannot be changed. A card with why: only_you stays with the person: you can comment on it.", change, &["id"], false),
         tool(
             "card_done",
-            if rules.proof { "Mark a card as done. This space asks for proof. Refused for a draft, and for a card that only the person settles." } else { "Mark a card as done. Refused for a draft, and for a card that only the person settles." },
+            if rules.proof {
+                "Mark a card as done. This space asks for proof. Refused for a draft, and for a card that only the person settles."
+            } else {
+                "Mark a card as done. Refused for a draft, and for a card that only the person settles."
+            },
             json!({ "id": id, "note": s("Replaces the note: say how it was checked"), "proof": s("What shows that it is done: a link or a sentence of up to 500 characters") }),
             if rules.proof { &["id", "proof"] } else { &["id"] },
             false
@@ -86,7 +90,8 @@ fn run(a: &App, space: &Space, who: &Actor, sees: &Sees, name: &str, args: &Valu
     if let Some(k) = sent.keys().find(|k| tool["inputSchema"]["properties"].get(k.as_str()).is_none()) {
         return bad(format!("Unknown argument: {}.", crate::util::clip(k, 40)));
     }
-    if let Some(k) = tool["inputSchema"]["required"].as_array().into_iter().flatten().filter_map(Value::as_str).find(|k| !sent.contains_key(*k)) {
+    // The proof is asked for further on, and only for a card that this agent can finish.
+    if let Some(k) = tool["inputSchema"]["required"].as_array().into_iter().flatten().filter_map(Value::as_str).find(|k| *k != "proof" && !sent.contains_key(*k)) {
         return bad(format!("Missing argument: {k}."));
     }
     if name == "queue_take" && sent.get("id").is_some_and(|v| !v.is_string()) {
