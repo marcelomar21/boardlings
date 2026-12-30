@@ -131,6 +131,8 @@ test("an agent of another machine: its conversation, readable names, its machine
   // The list of agents is narrow, and the name of a machine may be long.
   const wide = () => [...document.querySelectorAll(".agent")].filter((a) => a.scrollWidth > a.clientWidth || [...a.querySelectorAll(".agent-text *")].some((e) => e.getBoundingClientRect().right > a.getBoundingClientRect().right + 1)).map((a) => a.textContent);
   assert.deepEqual(await p.run(wide), []);
+  await p.type("#search", "");
+  assert.ok(await p.run(() => [...document.querySelectorAll(".agent-state")].every((s) => s.lastChild.getBoundingClientRect().left > s.firstChild.getBoundingClientRect().left)), "the sign stays next to its words");
   assert.deepEqual(p.problems, []);
 });
 

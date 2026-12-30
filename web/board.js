@@ -209,17 +209,19 @@ function renderAgents() {
     if (!r) {
       const character = create(kindFor(agent.own), { size: 28 });
       quiet(character);
-      const name = h("span", { class: "agent-name" }), state = h("span", { class: "agent-state" }), step = h("span", { class: "agent-step" });
+      const name = h("span", { class: "agent-name" }), state = h("span", { class: "agent-state" }), place = h("span", { class: "agent-machine" }), step = h("span", { class: "agent-step" });
       const button = h("button", { type: "button", class: "agent", data: { agent: agent.id }, on: { click: () => { S.agent = S.agent === agent.id ? null : agent.id; render(); } } }, character, h("span", { class: "agent-text" }, name, state, step));
-      nodes.agents.set(agent.id, (r = { el: h("li", {}, button), button, character, name, state, step, drawn: null }));
+      nodes.agents.set(agent.id, (r = { el: h("li", {}, button), button, character, name, state, place, step, drawn: null }));
     }
-    const state = agentState(agent.state), now = standing(agent), on = S.cards.get(agent.card), machine = on && machineOf(on), key = [now.sign, now.text, machine].join();
+    const state = agentState(agent.state), now = standing(agent), on = S.cards.get(agent.card), machine = on && machineOf(on), key = now.sign + now.text;
     r.character.dataset.state = state;
     r.button.classList.toggle("alert", now.alert);
     const title = conversationOf(agent), name = title ?? agent.name;
     r.button.classList.toggle("conversation", title !== null);
     r.name.textContent = r.name.title = name;
-    if (r.drawn !== key) { r.drawn = key; redraw(r.state, icon(now.sign), h("span", { text: now.text }), ...(machine ? [h("span", { class: "agent-machine", title: machine, text: machine })] : [])); }
+    r.place.textContent = r.place.title = machine || "";
+    if (!machine) r.place.remove(); else if (!r.place.parentNode) r.state.after(r.place);
+    if (r.drawn !== key) { r.drawn = key; redraw(r.state, icon(now.sign), h("span", { text: now.text })); }
     const step = title === null ? agent.step || "" : [agent.name, agent.modelName].filter(Boolean).join(" · ");
     r.step.textContent = step;
     r.button.setAttribute("aria-pressed", String(S.agent === agent.id));
