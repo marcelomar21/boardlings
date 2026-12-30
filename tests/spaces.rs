@@ -214,13 +214,63 @@ async fn a_deleted_space_closes_under_an_open_page() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert!(!left(), "the board deletes the files");
-    // The same id again: a page left open on the old one does not mistake the new one for it.
-    assert_eq!(add_space(&t.b, "Studio"), "studio");
+    // The same name again: a page left open on the old one does not reach the new one.
+    assert_eq!(add_space(&t.b, "Studio"), "studio-2");
     assert_eq!(t.b.with_key(&t.studio, "GET", "/api/board", json!({})).await.status, 401, "old keys stay dead");
-    t.b.send("POST", "/api/cards?space=studio", json!({ "title": "Fresh" })).await;
-    assert_eq!(titles(&t.b.get("/api/board?space=studio").await.json()), ["Fresh"]);
-    let again = Live::open(t.b.port, &format!("/api/live?space=studio&since={old}"), "").await.rest().await;
-    assert!(again.contains("event: reload") && !again.contains("Fresh"), "{again}");
+    t.b.send("POST", "/api/cards?space=studio-2", json!({ "title": "Fresh" })).await;
+    assert_eq!(titles(&t.b.get("/api/board?space=studio-2").await.json()), ["Fresh"]);
+    assert_eq!((t.b.get("/api/board?space=studio").await.status, t.b.get(&format!("/api/live?space=studio&since={old}")).await.status), (404, 404));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_space_gets_nothing_of_the_one_just_deleted() {
+    let t = two(Setup::default()).await;
+    assert_eq!(add_space(&t.b, "Studio 1"), "studio-1");
+    t.b.send("POST", "/api/cards?space=studio-1", json!({ "title": SECRET })).await;
+    // The commands, from another program and one right after the other: the board is asked nothing in between.
+    let dir = &t.b.dir.0;
+    let access = boardlings::access::Access::open(Some(&dir.join(boardlings::paths::DATABASE))).unwrap();
+    for (old, name) in [("studio", "Studio"), ("studio-1", "Studio 1!")] {
+        access.delete_space(old).unwrap();
+        spaces::clean(dir, &access).unwrap();
+        let id = spaces::create(dir, &access, name).unwrap();
+        let key = access.new_key(&format!("new-{old}"), true, &id).unwrap();
+        let b = t.b.with_key(&key, "GET", "/api/board", json!({})).await;
+        assert!(b.status == 200 && titles(&b.json()).is_empty() && !b.body.contains(SECRET), "{}", b.body);
+        assert_eq!(t.b.with_key(&key, "POST", "/api/cards", json!({ "title": "Kept" })).await.status, 201);
+        let file = boardlings::store::Store::open_existing(&dir.join(boardlings::paths::space_file(&id))).unwrap();
+        assert_eq!(titles(&file.board().unwrap()), ["Kept"], "the card is in the file, for the next start");
+        assert_ne!(id, old);
+    }
+}
+
+#[test]
+fn a_name_goes_to_only_one_of_many_commands() {
+    let d = Temp::new();
+    let file = d.0.join(boardlings::paths::DATABASE);
+    let access = || boardlings::access::Access::open(Some(&file)).unwrap();
+    let first = access();
+    for round in 0..8 {
+        let name = format!("Studio {round}");
+        let together = std::sync::Barrier::new(5);
+        let made = std::thread::scope(|s| {
+            let all: Vec<_> = (0..5)
+                .map(|_| {
+                    s.spawn(|| {
+                        let a = access();
+                        together.wait();
+                        spaces::create(&d.0, &a, &name)
+                    })
+                })
+                .collect();
+            all.into_iter().map(|t| t.join().unwrap()).collect::<Vec<_>>()
+        });
+        assert_eq!(made.iter().filter(|r| r.is_ok()).count(), 1, "{made:?}");
+        assert!(made.iter().flat_map(|r| r.as_ref().err()).all(|e| e.1 == "name_taken"), "{made:?}");
+        assert_eq!(first.spaces().unwrap().len(), round + 2);
+        let files = std::fs::read_dir(&d.0).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_str().unwrap().starts_with("space-")).count();
+        assert_eq!(files, round + 1, "the others leave no file");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -312,6 +362,48 @@ async fn conversations_follow_their_project_and_leave_no_trace() {
     // With the studio gone, its projects are in the main space again.
     b.app.access.delete_space("studio").unwrap();
     b.until("back", |b| !find(b, "t3-poster").is_null()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_earlier_version_left_in_the_main_space_waits_for_the_first_answer() {
+    let f = t3_code().await;
+    let moves = |project: &str, title: &str| thread("moves", "running", json!({ "projectId": project, "title": title }));
+    conversations(&f, vec![moves("p1", "Sort the seeds")]);
+    let b = board(Setup { t3: Some(f.port), ..Default::default() }).await;
+    // It ends the way a program does.
+    let life = tokio::runtime::Runtime::new().unwrap();
+    {
+        let _inside = life.enter();
+        boardlings::http::background(&b.app);
+    }
+    let r = b.send("POST", "/api/t3/connect", json!({})).await;
+    b.get(&f.approve(r.json()["url"].as_str().unwrap())).await;
+    b.until("connected", |b| b["cards"].as_array().unwrap().len() == 3).await;
+    let t = furnish(b).await;
+    assert_eq!(t.b.send("POST", "/api/t3/projects", json!({ "id": "p2", "space": "studio" })).await.status, 200);
+    let (dir, main) = (t.b.dir.clone(), t.main);
+    drop(t.b);
+    tokio::task::spawn_blocking(move || drop(life)).await.unwrap();
+    // Version 0.1.0 writes whole records, without the project: a new one, and one that went to the project of the studio.
+    let c = rusqlite::Connection::open(dir.0.join("board.db")).unwrap();
+    c.execute("INSERT INTO cards(id,source,data) SELECT 't3-poster','t3',json_remove(json_set(data,'$.id','t3-poster','$.title',?1,'$.agent.id','t3-poster'),'$.t3Project') FROM cards WHERE id='t3-plants'", [SECRET]).unwrap();
+    c.execute("INSERT INTO agents(id,source,data) SELECT 't3-poster','t3',json_set(data,'$.id','t3-poster','$.step',?1) FROM agents WHERE id='t3-plants'", [SECRET]).unwrap();
+    c.execute("UPDATE cards SET data=json_remove(json_set(data,'$.title',?1),'$.t3Project') WHERE id='t3-moves'", [SECRET]).unwrap();
+    c.execute("INSERT INTO events(source,body) SELECT 't3',json_object('type','created','card',json(data)) FROM cards WHERE id='t3-poster'", []).unwrap();
+    drop(c);
+    conversations(&f, vec![moves("p2", SECRET)]);
+    f.set(|f| f.down = true);
+    let b = board_in(dir, Setup { t3: Some(f.port), background: true, ..Default::default() }).await;
+    let s = b.until("lost", |b| b["t3"]["state"] == "lost").await;
+    assert!(!find(&s, "t3-plants").is_null(), "what is known to belong here stays");
+    let seen = b.with_key(&main, "GET", "/api/board", json!({})).await.body + &line(&b, &main, "since=1", "").await.rest().await + &on_disk(&b, "board.db");
+    assert!(!seen.contains(SECRET) && !seen.contains("t3-poster") && !seen.contains("t3-moves"));
+    f.set(|f| f.down = false);
+    b.send("POST", "/api/t3/find", json!({})).await;
+    b.until("back", |b| b["t3"]["state"] == "connected").await;
+    let studio = b.get("/api/board?space=studio").await.json();
+    assert!(!find(&studio, "t3-poster").is_null() && !find(&studio, "t3-moves").is_null());
+    assert!(!b.state().await.to_string().contains(SECRET));
 }
 
 #[tokio::test(flavor = "multi_thread")]

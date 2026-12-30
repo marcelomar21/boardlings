@@ -45,7 +45,10 @@ fn start(data: &Path, args: &[&str]) -> Running {
     start_with(exe(), data, args)
 }
 fn start_with(exe: &Path, data: &Path, args: &[&str]) -> Running {
-    let mut c = program(exe, data, &[args, &["--no-open"]].concat()).spawn().unwrap();
+    launch(&mut program(exe, data, &[args, &["--no-open"]].concat()))
+}
+fn launch(c: &mut Command) -> Running {
+    let mut c = c.spawn().unwrap();
     let mut lines = vec![];
     for l in BufReader::new(c.stdout.take().unwrap()).lines() {
         lines.push(l.unwrap());
@@ -192,6 +195,38 @@ async fn spaces_are_made_renamed_and_deleted_under_a_running_board() {
     assert!(d.join("space-estudio.db").exists() && output_of_copy(&mut program(&copy, &d, &["uninstall", "--purge"])).status.success() && !d.exists());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn disconnecting_leaves_the_example_as_the_person_left_it() {
+    let t = Temp::new();
+    let r = start(&t.0, &[]);
+    assert!(run(&t.0, &["space", "new", "Studio"]).0);
+    let page = [("X-Boardlings", "1"), ("Content-Type", "application/json")];
+    assert_eq!(raw(r.1, "POST", "/api/demo?space=studio", &page, Some("{\"on\":true}")).await.status, 200);
+    for space in ["main", "studio"] {
+        assert_eq!(raw(r.1, "PATCH", &format!("/api/cards/demo-2?space={space}"), &page, Some("{\"title\":\"Changed by hand\"}")).await.status, 200);
+    }
+    assert!(run(&t.0, &["disconnect"]).0);
+    for space in ["main", "studio"] {
+        let b = raw(r.1, "GET", &format!("/api/board?space={space}"), &[], None).await.json();
+        assert!(titles(&b).contains(&"Changed by hand".into()) && b["cards"].as_array().unwrap().len() == 10, "{space}: {b}");
+    }
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn a_space_without_its_file_is_logged_once() {
+    let t = Temp::new();
+    assert!(run(&t.0, &["space", "new", "Studio"]).0);
+    std::fs::remove_file(t.0.join("space-studio.db")).unwrap();
+    let mut r = start(&t.0, &[]);
+    for _ in 0..3 {
+        assert_eq!(raw(r.1, "GET", "/api/board?space=studio", &[], None).await.status, 503);
+        assert_eq!(raw(r.1, "GET", "/api/board?space=all", &[], None).await.json()["spaces"][1]["broken"], true);
+    }
+    r.0.kill().unwrap();
+    let mut log = String::new();
+    r.0.stderr.take().unwrap().read_to_string(&mut log).unwrap();
+    assert_eq!(log.matches("could not open the space studio").count(), 1, "{log}");
+}
+
 const OLD_KEY: &str = "made-up-key";
 fn titles(b: &serde_json::Value) -> Vec<String> {
     b["cards"].as_array().unwrap().iter().map(|c| c["title"].as_str().unwrap().into()).collect()
@@ -248,6 +283,44 @@ async fn a_folder_goes_to_the_new_version_and_back() {
     let r = start(&t.0, &[]);
     assert_eq!(titles(&board(&r, &builder).await.json()), ["From the old one", "Added meanwhile"]);
     assert_eq!(titles(&board(&r, &printer).await.json()), ["Only in the studio"]);
+}
+
+/// The published program puts every conversation in the main space. Back in the new version, nobody there sees those of the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn conversations_that_the_first_version_mixed_are_apart_again() {
+    let Some(old) = std::env::var_os("BOARDLINGS_OLD").map(std::path::PathBuf::from) else { return eprintln!("skipped: BOARDLINGS_OLD is not set") };
+    let t = Temp::new();
+    let f = t3_code().await;
+    f.set(|f| f.threads = vec![thread("plants", "running", json!({})), thread("poster", "running", json!({ "projectId": "p2", "title": "Autumn poster" }))]);
+    let start = |exe: &Path| launch(program(exe, &t.0, &["--no-open"]).env("BOARDLINGS_T3_ORIGIN", format!("http://127.0.0.1:{}", f.port)));
+    let page = [("X-Boardlings", "1"), ("Content-Type", "application/json")];
+    let until = async |r: &Running, what: &str, ok: &dyn Fn(&serde_json::Value) -> bool| {
+        for _ in 0..200 {
+            let b = raw(r.1, "GET", "/api/board", &[], None).await.json();
+            if ok(&b) {
+                return b;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("never happened: {what}");
+    };
+    let r = start(exe());
+    let url = raw(r.1, "POST", "/api/t3/connect", &page, Some("{}")).await.json()["url"].as_str().unwrap().to_string();
+    assert_eq!(raw(r.1, "GET", &f.approve(&url), &[], None).await.status, 200);
+    until(&r, "both", &|b| !find(b, "t3-poster").is_null() && !find(b, "t3-plants").is_null()).await;
+    assert!(run(&t.0, &["space", "new", "Studio"]).0);
+    assert_eq!(raw(r.1, "POST", "/api/t3/projects", &page, Some("{\"id\":\"p2\",\"space\":\"studio\"}")).await.status, 200);
+    let key = String::from_utf8(program(exe(), &t.0, &["key", "new", "watcher", "--with-t3"]).output().unwrap().stdout).unwrap();
+    let auth = format!("Bearer {}", key.trim());
+    assert!(!raw(r.1, "GET", "/api/board", &[("Authorization", &auth)], None).await.body.contains("Autumn poster"));
+    drop(r);
+    let r = start(&old);
+    until(&r, "mixed", &|b| !find(b, "t3-poster").is_null()).await;
+    drop(r);
+    f.set(|f| f.down = true);
+    let r = start(exe());
+    let b = raw(r.1, "GET", "/api/board", &[("Authorization", &auth)], None).await;
+    assert!(b.status == 200 && !b.body.contains("Autumn poster") && !b.body.contains("t3-poster"), "{}", b.body);
 }
 
 #[tokio::test(flavor = "multi_thread")]
