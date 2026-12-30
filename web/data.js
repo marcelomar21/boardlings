@@ -21,7 +21,7 @@ function tagEvent(event) {
 export const inTheSpace = (path, space) => path + "?space=" + encodeURIComponent(space);
 
 export class Source {
-  constructor() { this.stream = null; this.seq = {}; /* the last number of each space */ this.drops = 0; this.timer = null; this.turn = Promise.resolve(); this.reading = 0; this.held = []; this.open = null; this.reopen = null; this.leaving = null; this.resting = false; }
+  constructor() { this.stream = null; this.seq = {}; /* the last number of each space */ this.list = ""; /* which spaces there were */ this.drops = 0; this.timer = null; this.turn = Promise.resolve(); this.reading = 0; this.held = []; this.open = null; this.reopen = null; this.leaving = null; this.resting = false; }
 
   async ask(method, path, body) {
     const read = method === "GET";
@@ -42,7 +42,7 @@ export class Source {
   /** One read at a time. Events that arrive meanwhile wait, and go in only if they are newer than the snapshot. */
   load() {
     this.reading++;
-    const read = this.turn.then(async () => { const board = await this.ask("GET", "/api/board?space=all"); this.seq = { ...board.seq }; return { ...board, cards: (board.cards || []).map((x) => tagCard(x, x.space)), agents: (board.agents || []).map((x) => tagAgent(x, x.space)) }; });
+    const read = this.turn.then(async () => { const board = await this.ask("GET", "/api/board?space=all"); this.seq = { ...board.seq }; this.list = board.list; return { ...board, cards: (board.cards || []).map((x) => tagCard(x, x.space)), agents: (board.agents || []).map((x) => tagAgent(x, x.space)) }; });
     this.turn = read.catch(() => {}).then(() => { setTimeout(() => { if (!--this.reading) this.release(); }, 0); }); // after the page applies the snapshot
     return read;
   }
@@ -54,7 +54,7 @@ export class Source {
     this.on = on;
     const open = this.open = () => {
       this.timer = null;
-      const stream = (this.stream = new EventSource("/api/live?space=all&since=" + encodeURIComponent(Object.entries(this.seq).map((x) => x.join(":")).join(","))));
+      const stream = (this.stream = new EventSource("/api/live?space=all&since=" + encodeURIComponent(Object.entries(this.seq).map((x) => x.join(":")).join(",")) + (this.list ? "&list=" + this.list : "")));
       let steady = null;
       const drop = () => { clearTimeout(steady); stream.close(); return this.stream === stream; };
       stream.onopen = () => { on.status("live"); steady = setTimeout(() => { this.drops = 0; }, 20000); };

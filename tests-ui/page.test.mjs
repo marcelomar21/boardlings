@@ -131,7 +131,9 @@ test("text from outside is only ever text, and only http links are links", async
   // The server refuses these; the page must not trust it. So they are put into the answer on its way.
   await p.cdp("Fetch.enable", { patterns: [{ urlPattern: "*/api/board*", requestStage: "Response" }] });
   const intercept = p.on("Fetch.requestPaused", async (m) => {
-    const { body, base64Encoded } = await p.cdp("Fetch.getResponseBody", { requestId: m.requestId });
+    const answer = await p.cdp("Fetch.getResponseBody", { requestId: m.requestId }).catch(() => null);
+    if (!answer) return; // the page that asked is gone
+    const { body, base64Encoded } = answer;
     const data = JSON.parse(base64Encoded ? Buffer.from(body, "base64").toString() : body), base = data.cards[0], now = new Date().toISOString();
     const agent = { id: "x", name: bad, kind: "codex", model: bad, state: "waiting", step: bad };
     data.cards.push({ ...base, id: "bad-1", title: "Bad link", link: "javascript:window.pwned=1", pulls: [{ url: "javascript:window.pwned=1", state: "open" }, { url: "data:text/html,x", state: null }], agent, reason: "input", updatedAt: now });

@@ -19,9 +19,9 @@ Each space has its own cards, agents, events and example. The first one is `main
 - `?space=all` is for the person, and only on `GET /api/board` and `GET /api/live`. Everywhere else, and for a key, it is a 404 too.
 - Spaces are made, renamed and deleted on the command line: `boardlings space new | list | rename | delete`.
 
-`GET /api/board?space=all` → `{ seq: { <space>: n }, now, locked, spaces: [{ id, name, demo, broken }], cards[], agents[], t3 }`. Each card and agent has one more field, `space`: ids are unique only inside a space. `name` is `null` until the main space gets one. `broken`: it did not open, so its cards are missing.
+`GET /api/board?space=all` → `{ seq: { <space>: n }, now, locked, spaces: [{ id, name, demo, broken }], list, cards[], agents[], t3 }`. Each card and agent has one more field, `space`: ids are unique only inside a space. `name` is `null` until the main space gets one. `broken`: it did not open, so its cards are missing.
 
-`GET /api/live?space=all&since=main:12,studio:7` has the events of all, each with `space`, and the `id` in that same form. When the spaces themselves change it sends `reload`.
+`GET /api/live?space=all&since=main:12,studio:7` has the events of all, each with `space`, and the `id` in that same form. When the spaces themselves change it sends `reload`. Add `&list=` with the `list` of the board you read, and a change made in between brings `reload` too.
 
 ## Reading
 

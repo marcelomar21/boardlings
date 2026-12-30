@@ -119,6 +119,13 @@ test("a new card goes where the person is; with everything on the screen, the fo
   assert.deepEqual((await b.ask("GET", "/api/board?space=studio")).cards.map((c) => c.title + " " + c.column), ["Approve the big poster done", "Cut the paper next"]);
 });
 
+test("a space renamed while the page was not listening", async (t) => {
+  const { b, p } = await two(t, { noisy: true });
+  await b.stop();
+  b.command(["space", "rename", "studio", "Print shop"]);
+  await b.start();
+  await p.has("#spaces", "Print shop");
+});
 test("a space deleted while it is on the screen", async (t) => {
   const { b, p } = await two(t, { noisy: true });
   await p.click(".space-pick", "Studio");

@@ -185,6 +185,16 @@ async fn the_person_sees_everything_together() {
     add_space(&t.b, "Garden");
     assert!(l.rest().await.contains("event: reload"));
     assert!(Live::open(t.b.port, &format!("/api/live?space=all&since=main:{main},studio:{studio}"), "").await.rest().await.contains("event: reload"));
+    // A new name while the page was between two lines: the numbers are the same, but not the list.
+    let b = t.b.get("/api/board?space=all").await.json();
+    let path = format!("/api/live?space=all&since=main:{},studio:{},garden:{}&list={}", b["seq"]["main"], b["seq"]["studio"], b["seq"]["garden"], b["list"].as_str().unwrap());
+    let mut same = Live::open(t.b.port, &path, "").await;
+    t.b.send("POST", "/api/cards", json!({ "title": "Three" })).await;
+    assert!(!same.until("Three").await.contains("reload"));
+    t.b.app.access.rename_space("garden", "Balcony").unwrap();
+    t.b.app.spaces.sync().unwrap();
+    let missed = Live::open(t.b.port, &path, "").await.rest().await;
+    assert!(missed.contains("event: reload") && !missed.contains("Three"), "{missed}");
     // The example of one space leaves the others alone.
     assert_eq!(t.b.send("POST", "/api/demo?space=garden", json!({ "on": true })).await.status, 200);
     let b = t.b.get("/api/board?space=all").await.json();

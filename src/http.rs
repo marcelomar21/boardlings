@@ -1,5 +1,5 @@
 //! The doors: page, API, live events, T3 Code sign-in and MCP. Every request passes `guard` first.
-use crate::access::{Access, MAIN, SESSION_DAYS};
+use crate::access::{Access, Row, MAIN, SESSION_DAYS};
 use crate::mcp;
 use crate::spaces::{no_space, Space, Spaces};
 use crate::store::{Actor, Fail, News, Res, Source};
@@ -137,8 +137,10 @@ impl App {
                 demos.push(s.id.clone());
             }
         }
-        let list: Vec<Value> = self.spaces.list()?.into_iter().map(|r| json!({ "demo": demos.contains(&r.id), "broken": bad.contains(&r.id), "id": r.id, "name": r.name })).collect();
-        Ok(json!({ "seq": seq, "now": crate::util::now(), "locked": self.locked, "spaces": list, "cards": cards, "agents": agents, "t3": self.t3.status(None) }))
+        let rows = self.spaces.list()?;
+        let mark = mark(&rows);
+        let list: Vec<Value> = rows.into_iter().map(|r| json!({ "demo": demos.contains(&r.id), "broken": bad.contains(&r.id), "id": r.id, "name": r.name })).collect();
+        Ok(json!({ "seq": seq, "now": crate::util::now(), "locked": self.locked, "spaces": list, "list": mark, "cards": cards, "agents": agents, "t3": self.t3.status(None) }))
     }
     /// Settles, before any route runs, which spaces a request may touch. The word `all` is for the person, to read.
     /// A key learns nothing here: every space but its own gets the answer of one that does not exist.
@@ -330,6 +332,11 @@ async fn mcp_door(State(a): S, Extension(scope): In, Extension(who): Extension<A
     })
 }
 
+/// Changes with the list of spaces. The page sends back the one it read, so a new name that came while it was not listening is not lost.
+fn mark(rows: &[Row]) -> String {
+    let all: Vec<_> = rows.iter().map(|r| (&r.id, &r.name)).collect();
+    crate::util::sha(&json!(all).to_string())[..12].into()
+}
 /// Where each space was when the page last read it: `12`, or `main:12,studio:7` for all of them.
 /// `None`: the spaces are not the same any more, or the number makes no sense.
 fn cursor(scope: &Scope, text: &str) -> Option<Vec<i64>> {
@@ -347,7 +354,10 @@ async fn live(State(a): S, Extension(scope): In, Extension(sees): E, h: HeaderMa
     }
     let line = Line(a.clone());
     let mut changes = a.spaces.changes.subscribe();
-    let changed = *changes.borrow_and_update() != scope.version;
+    let mut changed = *changes.borrow_and_update() != scope.version;
+    if let Some(read) = q.get("list").filter(|_| scope.all) {
+        changed |= *read != mark(&a.spaces.list()?);
+    }
     // Listens before reading what was missed, so nothing falls in between. Each space has a channel of its own.
     let (send, mut news) = mpsc::channel::<(usize, Result<News, RecvError>)>(64);
     for (n, s) in scope.spaces.iter().enumerate() {
