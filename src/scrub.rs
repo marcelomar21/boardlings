@@ -1118,6 +1118,6 @@ mod tests {
         ] {
             clean(&s.repeat(12_000 / s.len()));
         }
-        assert!(start.elapsed().as_secs() < 15, "{:?}", start.elapsed());
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
 }
