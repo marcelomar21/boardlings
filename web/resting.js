@@ -1,5 +1,5 @@
 // The drawer of the conversations at rest: they stopped, and nobody closed them. Here they are looked for, read and opened.
-import { h, icon, reconcile, externalLink } from "/util.js";
+import { h, icon, reconcile, redraw, externalLink } from "/util.js";
 import { t, when } from "/strings.js";
 import { S, many, here, spaceName, atRest, says } from "/board.js";
 
@@ -25,10 +25,10 @@ export function resting(words, facts) {
     r.sig = sig;
     const linked = r.body.contains(document.activeElement);
     const link = externalLink(card.link, { class: "button" }, icon("out"), h("span", { text: t("openConversation") }), h("span", { class: "sr", text: ", " + t("newTab") }));
-    r.summary.replaceChildren(h("span", { class: "stored-title", text: card.title }),
+    redraw(r.summary, h("span", { class: "stored-title", text: card.title }),
       h("span", { class: "hint", text: [many() && S.space === null && spaceName(card.space), card.project, t("stoppedOn", { when: when(card.doneAt || card.updatedAt) })].filter(Boolean).join(" · ") }));
-    r.body.replaceChildren(...[facts(card), link && h("div", { class: "actions" }, link)].filter(Boolean));
-    if (linked) (r.body.querySelector("a") || r.summary).focus();
+    redraw(r.body, ...[facts(card), link && h("div", { class: "actions" }, link)].filter(Boolean));
+    if (linked && !r.body.contains(document.activeElement)) (r.body.querySelector("a") || r.summary).focus();
     return r.el;
   }
   function draw() {

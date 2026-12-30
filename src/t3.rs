@@ -22,7 +22,7 @@ const PENDING: usize = 8;
 const ANSWER: Duration = Duration::from_secs(10);
 const SLOWEST: Duration = Duration::from_secs(60);
 const PAGES: usize = 20;
-/// How long a conversation that was settled stays on the board.
+/// How long a conversation that was settled stays on the board. One that nobody settled has no such limit.
 const RECENT_S: i64 = 24 * 3600;
 /// What the person is told when the other side was not trusted.
 fn distrust(s: Silence) -> Option<Notice> {
@@ -891,7 +891,7 @@ pub fn to_cards(rows: &[Value], projects: &HashMap<String, String>, now: i64) ->
             "running" => (Column::Working, None, Some((Doing::Working, "Working".into()))),
             "queued" | "preparing" | "starting" => (Column::Working, None, Some((Doing::Working, "Starting".into()))),
             "waiting" => (Column::Waiting, Some(Reason::Background), Some((Doing::Waiting, on_wait()))),
-            _ if help > 0 && !settled => (Column::Waiting, Some(Reason::Background), Some((Doing::Waiting, on_wait()))),
+            _ if (help > 0 || tasks > 0) && !settled => (Column::Waiting, Some(Reason::Background), Some((Doing::Waiting, on_wait()))),
             _ if settled && recent => (Column::Done, None, None),
             // It stays for as long as nobody settles it.
             s if is_over(s) && !settled => {

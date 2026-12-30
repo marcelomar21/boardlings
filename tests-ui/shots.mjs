@@ -14,7 +14,8 @@ const threads = [
   thread("t-2", "Rename the settings page?", "running", { waitingForInput: true, providerInstanceId: "atelier", model: "model-y" }),
   thread("t-3", "Speed up the product list", "running", { providerInstanceId: "atelier", model: "model-y" }),
   thread("t-4", "Nightly backup check", "failed"),
-  thread("t-5", "Tidy the test folder", "completed", { pullRequests: [{ url: "https://example.com/corner-shop/pull/39", state: "merged" }] }),
+  thread("t-5", "Tidy the test folder", "completed", { settled: true, settledAt: new Date().toISOString(), pullRequests: [{ url: "https://example.com/corner-shop/pull/39", state: "merged" }] }),
+  thread("t-6", "Compare two ways to cache the product list", "completed"),
 ];
 const browser = await launch(), t3 = await fakeT3(threads);
 const demo = await board(), empty = await board({ demo: false }), linked = await board({ t3: t3.origin, demo: false }), found = await board({ t3: t3.origin }), locked = await board({ host: "0.0.0.0" });
@@ -39,7 +40,7 @@ async function shoot(name, b, how, steps = []) {
   await sleep(700);
   // A picture of a panel without the panel is worse than none.
   const panelOpen = await p.run(() => !!document.getElementById("drawer")?.open);
-  if (panelOpen !== /panel|not-found|expired|-card-|portuguese/.test(name)) throw new Error(`${name}: the panel is ${panelOpen ? "open" : "closed"}`);
+  if (panelOpen !== /panel|not-found|expired|-card-|portuguese|resting/.test(name)) throw new Error(`${name}: the panel is ${panelOpen ? "open" : "closed"}`);
   await p.shot(join(out, name + ".png"));
   wrong.push(...p.problems.map((x) => name + ": " + x));
   await p.close();
@@ -52,6 +53,7 @@ try {
     await shoot(`t3-panel-${look}`, found, page, [panel]);
     await shoot(`t3-connected-${look}`, linked, page, [cards, tab("you")]);
     await shoot(`t3-connected-panel-${look}`, linked, page, [panel]);
+    await shoot(`resting-${look}`, linked, page, [cards, (p) => p.click("#resting"), (p) => p.click(".stored summary")]);
     await shoot(`spaces-everything-${look}`, shared, page, [cards]);
     if (dark) return;
     await shoot(`t3-not-found-${look}`, demo, page, [panel]);

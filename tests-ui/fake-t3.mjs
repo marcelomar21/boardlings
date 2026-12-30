@@ -21,7 +21,7 @@ export function busy(count = 100) {
     "Make the importer resume after a crash", "Rename the settings page?", "Speed up the product list when there are thousands of products and the network is slow, without changing how the filters look",
     "Fix src/components/checkout/PaymentMethodSelectorWithInstallmentsAndGiftCards.test.tsx", "Nightly backup check", "Averylongtitlewithoutasinglespacethatcannotbreakanywhereunlessthepagebreaksitbyforce".repeat(2), "Tidy", "Écrire les notes de la version 2.4 — résumé, captures d'écran et remerciements",
   ];
-  const state = [["running"], ["running", { waitingForInput: true }], ["waiting", { pendingBackgroundTasks: [{ taskId: "a" }] }], ["completed"], ["running"], ["failed"], ["completed"], ["running"], ["waiting"]];
+  const state = [["running"], ["running", { waitingForInput: true }], ["waiting", { pendingBackgroundTasks: [{ taskId: "a" }] }], ["completed"], ["running"], ["failed"], ["completed", { settled: true, settledAt: new Date().toISOString() }], ["running"], ["waiting"]];
   return Array.from({ length: count }, (_, i) => {
     const [kind, model] = who[i % who.length], [status, more] = state[i % state.length];
     const pulls = i % 4 ? [] : ["open", "merged", "closed"].map((state, n) => ({ url: `https://example.com/corner-shop/pull/${1000 + i * 3 + n}`, state }));
@@ -84,4 +84,17 @@ export async function fakeT3(threads = []) {
   t3.origin = "http://127.0.0.1:" + server.address().port;
   t3.close = () => { server.closeAllConnections(); return new Promise((ok) => server.close(ok)); };
   return t3;
+}
+/** A hundred conversations as they pile up: most of them stopped, and nobody closed them. The first to stop is the last in the list. */
+export function piled() {
+  const what = ["Compare two ways to cache the product list", "Why does the nightly backup skip a folder?", "Draft the notes for the next version", "Try the new date picker", "Check the colors of the invoice", "Find out who still uses the old export"];
+  const ago = (minutes) => new Date(Date.now() - minutes * 6e4).toISOString();
+  const of = (name, count, status, more = () => ({})) => Array.from({ length: count }, (_, i) => thread(`${name}-${i}`, `${what[i % what.length]} (${name} ${i + 1})`, status, { projectId: PROJECTS[i % 2].id, providerInstanceId: i % 2 ? "codex" : "claudeAgent", ...more(i) }));
+  return [
+    ...of("rest", 60, "completed", (i) => ({ updatedAt: ago(5 + i * i * 20) })), // from minutes to weeks ago
+    ...of("snoozed", 3, "failed", () => ({ snoozed: true, snoozedUntil: ago(-600), updatedAt: ago(90_000) })),
+    ...of("settled", 15, "completed", (i) => ({ settled: true, settledAt: ago(10 + i * 30) })),
+    ...of("run", 8, "running"), ...of("ask", 5, "running", () => ({ waitingForInput: true })), ...of("fail", 4, "failed"),
+    ...of("back", 5, "waiting", () => ({ pendingBackgroundTasks: [{ taskId: "a" }] })),
+  ].sort((a, b) => (a.threadId + a.title).length - (b.threadId + b.title).length); // in no order that helps
 }

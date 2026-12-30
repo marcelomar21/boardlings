@@ -40,8 +40,11 @@ A T3 Code that runs as another user, even the administrator, is refused as well.
 | Waits for your answer | **Needs you**, reason `input` |
 | Last run failed, not settled | **Needs you**, reason `failed` |
 | Waits on background work or on its subagents | **Waiting**, reason `background` |
-| Completed or settled in the last 24 hours | **Done** |
-| Anything else, or archived | Not on the board |
+| Settled in the last 24 hours | **Done** |
+| Stopped and not settled, or snoozed | In the **Resting** drawer, for as long as nobody settles or archives it |
+| Settled before that, or archived | Not on the board |
+
+A snoozed conversation rests even if it had a question or a failure: it was put off with that in sight. It only comes out when it runs again or when the snooze ends.
 
 A subagent does not get a card: it counts on the card of the conversation that started it. A link that is not `http` or `https` is dropped.
 

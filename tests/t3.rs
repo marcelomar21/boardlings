@@ -119,6 +119,7 @@ fn where_each_conversation_goes() {
         ("running", asked.clone(), "you"),
         ("failed", json!({}), "you"),
         ("waiting", json!({}), "waiting"),
+        ("completed", json!({ "pendingBackgroundTasks": [{ "taskId": "b" }] }), "waiting"),
         // Put off until later, with whatever it had to say.
         ("completed", off.clone(), "resting"),
         ("failed", off.clone(), "resting"),
