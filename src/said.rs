@@ -40,9 +40,7 @@ impl Notice {
             Self::TooSlow => ("too_slow", "The approval took more than ten minutes. Try again."),
             Self::RevokeThere => ("revoke_there", "T3 Code could not be reached. Revoke Boardlings there, under Settings, Sharing & access."),
             Self::Ended => ("ended", "T3 Code ended this connection. Connect again to keep watching."),
-            Self::EndedLeft => {
-                ("ended_left", "T3 Code ended this connection. Connect again to keep watching. If Boardlings is still listed in T3 Code, revoke it there, under Settings, Sharing & access.")
-            }
+            Self::EndedLeft => ("ended_left", "T3 Code ended this connection. Connect again to keep watching. If Boardlings is still listed in T3 Code, revoke it there, under Settings, Sharing & access."),
             Self::Silent => ("silent", "T3 Code is not answering. Boardlings keeps trying."),
             Self::Strange => ("strange", "T3 Code answered in a way Boardlings does not understand. One of them may need an update."),
             Self::Done => ("done", "T3 Code is connected. You can close this tab and go back to the board."),
