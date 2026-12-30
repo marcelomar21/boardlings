@@ -14,12 +14,13 @@ const threads = [
   thread("t-2", "Rename the settings page?", "running", { waitingForInput: true, providerInstanceId: "atelier", model: "model-y" }),
   thread("t-3", "Speed up the product list", "running", { providerInstanceId: "atelier", model: "model-y" }),
   thread("t-4", "Nightly backup check", "failed"),
-  thread("t-5", "Tidy the test folder", "completed", { pullRequests: [{ url: "https://example.com/corner-shop/pull/39", state: "merged" }] }),
+  thread("t-5", "Tidy the test folder", "completed", { settled: true, settledAt: new Date().toISOString(), pullRequests: [{ url: "https://example.com/corner-shop/pull/39", state: "merged" }] }),
+  thread("t-6", "Compare two ways to cache the product list", "completed"),
 ];
 const browser = await launch(), t3 = await fakeT3(threads);
 const several = await fakeT3([threads[0], threads[2], threads[4]]);
 several.machines = [
-  { id: "made-up-attic", label: "Attic workstation", projects: { p1: "garden-planner", p2: "seed-catalog" }, threads: [thread("t-1", "Draw the beds by season", "running"), thread("t-2", "Which units for the spacing?", "running", { waitingForInput: true, providerInstanceId: "atelier", model: "model-y" }), thread("t-3", "Import the seed list", "completed", { projectId: "p2" })] },
+  { id: "made-up-attic", label: "Attic workstation", projects: { p1: "garden-planner", p2: "seed-catalog" }, threads: [thread("t-1", "Draw the beds by season", "running"), thread("t-2", "Which units for the spacing?", "running", { waitingForInput: true, providerInstanceId: "atelier", model: "model-y" }), thread("t-3", "Import the seed list", "completed", { settled: true, settledAt: new Date().toISOString(), projectId: "p2" })] },
   { id: "made-up-barn", label: "Barn", projects: { p1: "print-queue" }, threads: [thread("t-1", "Retry the jobs that jam", "running", { providerInstanceId: "atelier", model: "model-y" }), thread("t-2", "Pick the paper size", "running", { waitingForInput: true })] },
 ];
 const demo = await board(), empty = await board({ demo: false }), linked = await board({ t3: t3.origin, demo: false }), found = await board({ t3: t3.origin }), locked = await board({ host: "0.0.0.0" }), group = await board({ t3: several.origin, demo: false });
@@ -45,7 +46,7 @@ async function shoot(name, b, how, steps = []) {
   await sleep(700);
   // A picture of a panel without the panel is worse than none.
   const panelOpen = await p.run(() => !!document.getElementById("drawer")?.open);
-  if (panelOpen !== /panel|address|not-found|expired|-card-|portuguese/.test(name)) throw new Error(`${name}: the panel is ${panelOpen ? "open" : "closed"}`);
+  if (panelOpen !== /panel|address|not-found|expired|-card-|portuguese|resting/.test(name)) throw new Error(`${name}: the panel is ${panelOpen ? "open" : "closed"}`);
   await p.shot(join(out, name + ".png"));
   wrong.push(...p.problems.map((x) => name + ": " + x));
   await p.close();
@@ -66,6 +67,7 @@ try {
     await shoot(`t3-panel-${look}`, found, page, [panel]);
     await shoot(`t3-connected-${look}`, linked, page, [cards, tab("you")]);
     await shoot(`t3-connected-panel-${look}`, linked, page, [panel]);
+    await shoot(`resting-${look}`, linked, page, [cards, (p) => p.click("#resting"), (p) => p.click(".stored summary")]);
     await shoot(`spaces-everything-${look}`, shared, page, [cards]);
     await shoot(`machines-you-${look}`, group, page, [cards, tab("you")]);
     await shoot(`machines-panel-${look}`, group, page, [panel, (p) => p.until("the machines", () => document.querySelector(".machine-group .place")), (p) => p.run(() => document.getElementById("t3-places").scrollIntoView())]);

@@ -6,13 +6,17 @@ const en = {
   colYou: "Needs you", colNext: "Up next", colWorking: "Working", colWaiting: "Waiting", colDone: "Done",
   emptyYou: "Nothing needs you.", emptyNext: "Nothing lined up.", emptyWorking: "No one is working right now.",
   emptyWaiting: "Nothing is waiting.", emptyDone: "Nothing finished yet.", emptySearch: "No match here.",
-  showMore: "Show {n} more",
+  showMore: "Show {n} more", seeAll: "See all ({n})",
   count: { one: "{n} card", other: "{n} cards" },
 
   agents: "Agents", agentsNone: "No live agents.", agentFilter: "{name}, {state}. Show only this agent's cards.",
   agentFiltered: "Only cards by {name}", showAll: "Show all",
   conversationFilter: "{name}, {state}. Show only this conversation.", conversationFiltered: "Only this conversation: {name}",
   stateWorking: "Working", stateWaiting: "Waiting", stateIdle: "Idle", stateAway: "Away",
+
+  resting: "Resting", restingOpen: { one: "Resting, {n} conversation", other: "Resting, {n} conversations" }, restingFound: { one: "{n} conversation found in Resting", other: "{n} conversations found in Resting" }, restingSee: "See it there",
+  restingSearch: "Search what is resting", restingHint: "Conversations that stopped and that nobody closed. One leaves when it goes back to work, or when you settle or archive it in T3 Code.",
+  restingAll: { one: "{n} conversation in here", other: "{n} conversations in here" }, restingSome: "{n} of {total} in here", stopped: "Stopped", stoppedOn: "stopped {when}",
 
   spaces: "Spaces", everything: "Everything", spaceMain: "Main", fieldSpace: "Space",
   spaceNeeds: { one: "{name}, {n} card needs you", other: "{name}, {n} cards need you" },
@@ -151,13 +155,17 @@ const pt = {
   colYou: "Com você", colNext: "A seguir", colWorking: "Fazendo", colWaiting: "Esperando", colDone: "Feito",
   emptyYou: "Nada depende de você.", emptyNext: "Nada na fila.", emptyWorking: "Ninguém trabalhando agora.",
   emptyWaiting: "Nada esperando.", emptyDone: "Nada concluído ainda.", emptySearch: "Nada encontrado aqui.",
-  showMore: "Mostrar mais {n}",
+  showMore: "Mostrar mais {n}", seeAll: "Ver todas ({n})",
   count: { one: "{n} cartão", other: "{n} cartões" },
 
   agents: "Agentes", agentsNone: "Nenhum agente ativo.", agentFilter: "{name}, {state}. Mostrar só os cartões deste agente.",
   agentFiltered: "Só os cartões de {name}", showAll: "Mostrar todos",
   conversationFilter: "{name}, {state}. Mostrar só esta conversa.", conversationFiltered: "Só esta conversa: {name}",
   stateWorking: "Trabalhando", stateWaiting: "Esperando", stateIdle: "Livre", stateAway: "Fora",
+
+  resting: "Paradas", restingOpen: { one: "Paradas, {n} conversa", other: "Paradas, {n} conversas" }, restingFound: { one: "{n} conversa encontrada em Paradas", other: "{n} conversas encontradas em Paradas" }, restingSee: "Ver lá",
+  restingSearch: "Buscar nas paradas", restingHint: "Conversas que pararam e que ninguém encerrou. Uma sai daqui quando volta a trabalhar ou quando você a encerra (Settle) ou arquiva no T3 Code.",
+  restingAll: { one: "{n} conversa aqui", other: "{n} conversas aqui" }, restingSome: "{n} de {total} aqui", stopped: "Parou", stoppedOn: "parou em {when}",
 
   spaces: "Espaços", everything: "Tudo", spaceMain: "Principal", fieldSpace: "Espaço",
   spaceNeeds: { one: "{name}, {n} cartão com você", other: "{name}, {n} cartões com você" },

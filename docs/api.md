@@ -35,10 +35,11 @@ Each space has its own cards, agents, events and example. The first one is `main
 { id, source: "you" | "agent" | "t3" | "demo", title, note, column: "you" | "next" | "working" | "waiting" | "done",
   project: string | null, link: url | null, pulls: [{ url, state: "open" | "merged" | "closed" | null }],
   agent: { id, name, kind, model, state, step } | null, reason: "input" | "failed" | "background" | null,
-  machine: string | null, lostSince: iso | null, readOnly: bool, createdAt, updatedAt, doneAt: iso | null, version, example?: ["title", "note"], untitled?: true }
+  machine: string | null, lostSince: iso | null, readOnly: bool, createdAt, updatedAt, doneAt: iso | null, version, example?: ["title", "note"], untitled?: true, resting?: true }
 ```
 Cards with `source: "t3"` are mirrors: `readOnly` is true and any write returns 409. A conversation without a title gets `Untitled` and `untitled: true`.
 `machine` is the name of the linked machine a T3 Code conversation is on, as T3 Code gives it; `null` for the machine T3 Code itself is on, and for every other card. `lostSince`: that machine stopped answering then. The card is as it was, and its agent is `away`.
+`resting: true` is a conversation that stopped and that nobody settled. It comes with `column: "done"`, where versions before this field always had it, but it is not done: the page shows it in a drawer. It is never `false`: the field is left out.
 `example` names the fields that still have the words of the example, which the page translates. Writing a field takes it off the list.
 
 ### Agent

@@ -125,6 +125,8 @@ pub struct Setup {
     pub look_again: Option<u64>,
     /// Time between two readings of each linked machine, in milliseconds.
     pub machines: Option<u64>,
+    /// The longest rest between two readings, in milliseconds.
+    pub slowest: Option<u64>,
     pub demo: bool,
     pub host: Option<&'static str>,
     pub public: Option<&'static str>,
@@ -153,7 +155,7 @@ pub async fn board_in(dir: Arc<Temp>, s: Setup) -> Board {
         look_again: Duration::from_millis(s.look_again.unwrap_or(30_000)),
         machines: Duration::from_millis(s.machines.unwrap_or(40)),
         // On a computer in a hurry one reading may take a second, and the rest after it is ten times that.
-        slowest: Duration::from_secs(1),
+        slowest: Duration::from_millis(s.slowest.unwrap_or(1000)),
         public: s.public.map(|p| http::public_host(p).unwrap()),
         owner,
     };
@@ -258,6 +260,8 @@ pub struct Fake {
     /// What it says about the linked machines. Not every one of them has to answer.
     pub links: Vec<Value>,
     pub links_fail: bool,
+    /// How long it takes to say which machines are linked.
+    pub links_slow: Duration,
     pub far: HashMap<String, Far>,
     /// Sends whoever brings a token, a code or a secret to this place.
     pub redirect: Option<String>,
@@ -396,7 +400,11 @@ async fn tools(State(f): F, h: HeaderMap, Json(m): Json<Value>) -> Response {
         let mut f = f.on.lock().unwrap();
         let slow = machine.as_ref().map_or(f.slow, |m| f.far.get(m).map_or(Duration::ZERO, |m| m.slow));
         f.waiting += usize::from(slow > Duration::ZERO);
-        slow
+        if m["params"]["name"] == "t3_environment_links" {
+            slow + f.links_slow
+        } else {
+            slow
+        }
     };
     tokio::time::sleep(slow).await;
     let mut f = f.on.lock().unwrap();

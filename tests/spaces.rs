@@ -304,7 +304,7 @@ fn conversations(f: &T3Code, more: Vec<Value>) {
 async fn conversations_follow_their_project_and_leave_no_trace() {
     let f = t3_code().await;
     // One that ended a while ago: its card will be gone when the project moves, but not what was said about it.
-    let ended = |ago: i64| thread("gone", "completed", json!({ "projectId": "p2", "title": format!("{SECRET} ended"), "updatedAt": util::iso(util::now_s() - ago) }));
+    let ended = |ago: i64| thread("gone", "completed", json!({ "projectId": "p2", "title": format!("{SECRET} ended"), "settled": true, "settledAt": util::iso(util::now_s() - ago) }));
     conversations(&f, vec![ended(60)]);
     let b = connected(&f).await;
     b.until("all three", |b| b["cards"].as_array().unwrap().len() == 3).await;

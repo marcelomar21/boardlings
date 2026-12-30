@@ -193,6 +193,46 @@ async fn a_machine_in_trouble_holds_up_nobody() {
     until(&b, "linked again", |b| card(b, "attic chat")["lostSince"].is_null()).await;
 }
 
+/// A machine without contact cannot say that a day went by since something was settled. What is at rest has no such limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_at_rest_stays_with_its_machine_in_contact_or_not() {
+    let f = three().await;
+    let ago = |days: i64| json!(util::iso(util::now_s() - days * 86400));
+    f.at("m-attic", |m| {
+        m.threads.push(thread("rest", "completed", json!({ "title": "attic rest", "updatedAt": ago(9) })));
+        m.threads.push(thread("nap", "failed", json!({ "title": "attic nap", "updatedAt": ago(9), "snoozed": true })));
+        m.threads.push(thread("done", "completed", json!({ "title": "attic done", "settled": true, "settledAt": util::iso(util::now_s() - 60) })));
+    });
+    let b = connected(&f).await;
+    let good = |b: &Value, lost: bool| {
+        ["attic rest", "attic nap"].iter().all(|t| {
+            let c = card(b, t);
+            c["resting"] == true && c["machine"] == "Attic" && c["lostSince"].is_string() == lost
+        })
+    };
+    until(&b, "at rest, in contact", |b| good(b, false) && !card(b, "attic done").is_null()).await;
+    f.at("m-attic", |m| m.down = true);
+    until(&b, "at rest, without contact", |b| good(b, true)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(good(&all(&b).await, true), "and they stay");
+    f.at("m-attic", |m| (m.down, m.threads[1]["status"]) = (false, json!("running")));
+    let s = until(&b, "back at work", |b| card(b, "attic rest")["column"] == "working").await;
+    assert!(card(&s, "attic rest").get("resting").is_none() && card(&s, "attic rest")["lostSince"].is_null());
+}
+
+/// The list of machines is asked for once, right after the approval. Its time is not the time of a reading, which the rest is ten times of.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_list_of_machines_does_not_slow_the_readings() {
+    let f = three().await;
+    f.set(|f| f.links_slow = Duration::from_secs(2));
+    let b = connected_with(&f, Setup { slowest: Some(60_000), machines: Some(60_000), ..Default::default() }).await;
+    until(&b, "the first reading", |b| !card(b, "near chat").is_null()).await;
+    let t = Instant::now();
+    f.set(|f| f.threads.push(thread("b", "running", json!({ "title": "near news" }))));
+    until(&b, "the second one", |b| !card(b, "near news").is_null()).await;
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed()); // it was 20 seconds at least
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_an_answer_takes_a_machine_out() {
     let f = three().await;

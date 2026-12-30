@@ -35,6 +35,7 @@ const FAR_ROWS: usize = 500;
 const FAR_BYTES: usize = 8 * 1024 * 1024;
 const FAR_TIME: Duration = Duration::from_secs(30);
 const MACHINE_NAME: usize = 60;
+/// How long a conversation that was settled stays on the board. One that nobody settled has no such limit.
 const RECENT_S: i64 = 24 * 3600;
 /// What the person is told when the other side was not trusted.
 fn distrust(s: Silence) -> Option<Notice> {
@@ -115,8 +116,8 @@ impl Machine {
     }
     /// The cards as they go to the board. Those of a machine without contact stay where they were, with nobody moving.
     fn shown(&self, now: i64) -> impl Iterator<Item = Card> + '_ {
-        // It cannot say any more that a day went by since something ended.
-        let old = move |c: &&Card| self.lost && c.done_at.as_deref().and_then(util::seconds_of).is_some_and(|s| now - s >= RECENT_S);
+        // It cannot say any more that a day went by since something was settled. What is at rest has no such limit.
+        let old = move |c: &&Card| self.lost && !c.resting && c.done_at.as_deref().and_then(util::seconds_of).is_some_and(|s| now - s >= RECENT_S);
         self.cards.iter().filter(move |c| !old(c)).map(|c| {
             // Only a machine that answered has cards, so the date of the card is for when the other one could not be kept.
             let since = || self.seen.clone().unwrap_or_else(|| c.updated_at.clone());
@@ -839,13 +840,15 @@ impl T3 {
             };
             // Whatever is looked for after this connection is not the first look any more.
             first = false;
-            let began = Instant::now();
+            let mut began = Instant::now();
             let reader = reader.get_or_insert_with(|| Reader::new(&o, self.config.owner, None));
             let got = if util::now_s() >= s.expires {
                 Err(Trouble::Expired)
             } else {
                 let read = async {
                     self.who(reader, &s, &o, turn).await?;
+                    // The list of machines is asked for once, and may be slow. It says nothing of how long a reading takes.
+                    (began, reader.line.opening) = (Instant::now(), Duration::ZERO);
                     reader.read(&s).await
                 };
                 match self.during(turn, read).await {
@@ -1358,6 +1361,10 @@ fn message(a: &Answer, id: i64) -> Option<Value> {
 fn is_live(status: &str) -> bool {
     ["queued", "preparing", "starting", "running", "waiting"].contains(&status)
 }
+/// The last run is over, or there was none, and nobody has to do anything about it.
+fn is_over(status: &str) -> bool {
+    ["idle", "completed", "interrupted", "cancelled", "rolled_back"].contains(&status)
+}
 fn plural(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
@@ -1430,6 +1437,10 @@ pub fn to_cards(rows: &[Value], projects: &HashMap<String, String>, now: i64) ->
         let date = |k: &str| r[k].as_str().filter(|d| util::seconds_of(d).is_some()).map(String::from);
         let ended = if settled { date("settledAt").or_else(|| date("updatedAt")) } else { date("updatedAt") };
         let recent = ended.as_deref().and_then(util::seconds_of).is_some_and(|s| now - s < RECENT_S);
+        // T3 Code wakes it up by itself when there is a new question or a new failure, so one that is still snoozed was put off with
+        // that in sight.
+        let snoozed = r["snoozed"] == true || date("snoozedUntil").as_deref().and_then(util::seconds_of).is_some_and(|s| s > now);
+        let at_work = is_live(&st) && st != "waiting" && r["waitingForInput"] != true;
         let on_wait = || {
             if tasks > 0 {
                 format!("Waiting on {}", plural(tasks, "background task"))
@@ -1439,15 +1450,25 @@ pub fn to_cards(rows: &[Value], projects: &HashMap<String, String>, now: i64) ->
                 "Waiting".into()
             }
         };
+        let mut resting = false;
         let (column, reason, doing) = match st.as_str() {
+            _ if snoozed && !settled && !at_work => {
+                resting = true;
+                (Column::Done, None, None)
+            }
             _ if r["waitingForInput"] == true => (Column::You, Some(Reason::Input), Some((Doing::Waiting, "Needs your answer".into()))),
             "failed" if !settled => (Column::You, Some(Reason::Failed), Some((Doing::Waiting, "The last run failed".into()))),
             "running" if help > 0 => (Column::Working, None, Some((Doing::Working, format!("Working with {}", plural(help, "subagent"))))),
             "running" => (Column::Working, None, Some((Doing::Working, "Working".into()))),
             "queued" | "preparing" | "starting" => (Column::Working, None, Some((Doing::Working, "Starting".into()))),
             "waiting" => (Column::Waiting, Some(Reason::Background), Some((Doing::Waiting, on_wait()))),
-            _ if help > 0 && !settled => (Column::Waiting, Some(Reason::Background), Some((Doing::Waiting, on_wait()))),
-            _ if (settled || st == "completed") && recent => (Column::Done, None, None),
+            _ if (help > 0 || tasks > 0) && !settled => (Column::Waiting, Some(Reason::Background), Some((Doing::Waiting, on_wait()))),
+            _ if settled && recent => (Column::Done, None, None),
+            // It stays for as long as nobody settles it.
+            s if is_over(s) && !settled => {
+                resting = true;
+                (Column::Done, None, None)
+            }
             _ => continue,
         };
         // Ids go in addresses: anything unusual is replaced by its digest.
@@ -1456,7 +1477,7 @@ pub fn to_cards(rows: &[Value], projects: &HashMap<String, String>, now: i64) ->
         let title = first(r, &["title"]).map(|t| clip(&t, crate::store::TITLE));
         let untitled = title.is_none();
         let mut c = Card::new(card_id.clone(), Source::T3, title.unwrap_or("Untitled".into()), column);
-        c.untitled = untitled;
+        (c.untitled, c.resting) = (untitled, resting);
         c.t3_project = r["projectId"].as_str().filter(|p| !p.is_empty()).map(String::from);
         c.project = r["projectId"].as_str().and_then(|p| projects.get(p)).map(|n| clip(n, 80));
         c.link = r["link"].as_str().and_then(util::web_link);

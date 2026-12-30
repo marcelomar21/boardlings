@@ -19,7 +19,13 @@ fn tools() -> Value {
     change["id"] = id.clone();
     change["version"] = json!({ "type": "integer", "description": "The version you read. The change is refused if someone changed the card since." });
     json!([
-        tool("board_read", "Read the board. Without a column it leaves out what is done.", json!({ "column": columns, "search": s("Only cards with this text") }), &[], true),
+        tool(
+            "board_read",
+            "Read the board. Without a column it leaves out what is done. A card with resting: true mirrors a conversation that stopped and that nobody closed: it comes with column done, but it is not done.",
+            json!({ "column": columns, "search": s("Only cards with this text") }),
+            &[],
+            true
+        ),
         tool("card_add", "Add a card.", fields, &["title"], false),
         tool("card_update", "Change a card. Send only what changes. Cards that mirror T3 Code cannot be changed.", change, &["id"], false),
         tool("card_done", "Mark a card as done.", json!({ "id": id, "note": s("Replaces the note: say how it was checked") }), &["id"], false),
