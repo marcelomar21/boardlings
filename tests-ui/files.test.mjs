@@ -15,7 +15,7 @@ const heads = ["t3NotFound", "t3Found", "t3Connecting", "t3Connected", "t3Lost",
 const FREE = new Set(["Boardlings", " · Boardlings", "http://localhost:3773", "t3 auth pairing create --scope orchestration:read"]); // a name, an address and a command: a person reads them, the same in every language
 const INSIDE = new Set(["Request failed", "Content-Type", "Head", "Text", "danger push"]); // nobody reads them: a word for the console, a header, the ends of keys and a class
 const NAMES = new Set(["boxSizing", "clipPath", "linearGradient", "userSpaceOnUse", "viewBox", "preserveAspectRatio", "gradientUnits", "gradientTransform", "textLength"]); // they look like keys, but belong to the browser
-const CODE = /\b(class|rel|"aria-describedby"): ([^,]*[?:] )?$|\b(className|cssText|transform|style\.\w+) = ([^,;]|\([^()]*\))*$|(matchMedia|querySelector|querySelectorAll|closest|matches|startsWith|Error|super|console\.\w+)\([^()]*$|\.(key|code) [!=]== $|headers: [^}]*$/; // the code before it says that it is not for the screen
+const CODE = /\b(class|rel|"aria-describedby"): ([^,]*[?:] )?$|\b(className|cssText|transform|style\.\w+) = ([^,;(]|\([^()]*\)|\((?![^()]*\)))*$|(matchMedia|querySelector|querySelectorAll|closest|matches|startsWith|Error|super|console\.\w+)\([^()]*$|\.(key|code) [!=]== $|headers: [^}]*$/; // the code before it says that it is not for the screen
 const COMPARED = /^(, "[^"]*")*\]\.includes\(/; // the code after it: a list to compare with
 
 /** A key by its looks, wherever it is, that has no sentence. */
@@ -82,6 +82,10 @@ test("code that only looks like a text is let through, and a text is not", () =>
     ['toast("Added.");', "Added."], ['el.textContent = "auto auto";', "auto auto"], ['add(["Home", "End"]);', "Home"], ['toast(["Home", "End"].join());', "Home"], ['show("The line dropped");', "The line dropped"], ['t("showEverything");', "showEverything"],
     ['el.style.color = "red", el.append("Card saved");', "Card saved"], ['el.className = "row", el.append("Card saved");', "Card saved"],
   ]) assert.ok(stopped(source).includes(text), source);
+  for (const source of ['el.className = "a" + (on ? "wide open" : "");', 'el.style.margin = String(2 * (1 - e)) + " auto auto";']) assert.deepEqual(stopped(source), [], source);
+  const start = performance.now(); // a long line takes no longer than a short one
+  assert.deepEqual(stopped(`el.style.width = ${"f(1)".repeat(37)}, el.append("Card saved");`), ["Card saved"]);
+  assert.ok(performance.now() - start < 500, "slow");
 });
 test("whatever the server says by itself has a sentence on the page", () => {
   const codes = [...rust("said.rs").matchAll(/\("(\w+)", "[^"]+"\)/g)].map((m) => "t3_" + m[1]);
