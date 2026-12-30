@@ -1,0 +1,33 @@
+name: Review build
+on:
+  push:
+    branches: [review-15-18-throwaway]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - { pr: pr15, sha: 90c509b68aee1c4c5f32ae52e79126bc80ed6f0c }
+          - { pr: pr18, sha: 413d3a89e73a72dc062b21215e854afde962470c }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - run: sh scripts/rust.sh
+      - run: |
+          test "$(git rev-parse HEAD)" = '${{ matrix.sha }}'
+          sh scripts/build.sh macos-arm64 packages
+          git rev-parse HEAD > packages/COMMIT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.pr }}
+          path: packages
+          retention-days: 1
