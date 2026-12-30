@@ -21,6 +21,7 @@ export const S = {
   locked: false, loaded: false, line: "starting", skew: 0,
   search: "", agent: null, view: "you", more: {},
   away: new Set(), // cards that went to the archive while this page was open
+  stored: 0, // goes up when the archive may have changed
   acting: new Set(), // cards in the middle of a gesture: their piece and stamp wait for it to end
 };
 const PAGE = 40, FEW = 10; // FEW: of what is done, until the person asks for all
@@ -371,6 +372,22 @@ function renderResting() {
   line.hidden = !found;
   once("resting-found", found, () => redraw(line, ...(found ? [h("span", { role: "status", text: t("restingFound", { n: found }) }), h("button", { type: "button", class: "button", text: t("restingSee"), on: { click: () => act.resting(S.agent ? S.cards.get(S.agent).title : S.search) } })] : [])));
 }
+/** What a search finds in the archive, which only the server has: it is asked once the typing stops. No card in there has an agent. */
+const sought = { key: "", found: [], wait: null };
+function renderStored() {
+  const words = S.agent ? "" : S.search.trim(), places = S.spaces.filter((x) => here({ space: x.id })).map((x) => x.id), key = words && JSON.stringify([words, places, S.stored]), el = byId("archive-found");
+  if (sought.key !== key) {
+    Object.assign(sought, { key, found: [] });
+    clearTimeout(sought.wait);
+    if (key) sought.wait = setTimeout(async () => {
+      const found = await Promise.all(places.map(async (space) => ({ space, n: await act.read(space, words, 0).then((page) => page.total, () => 0) })));
+      if (sought.key === key) { sought.found = found.filter((x) => x.n); renderStored(); }
+    }, 200);
+  }
+  el.hidden = !sought.found.length;
+  once("archive-found", JSON.stringify([key, sought.found]), () => redraw(el, ...sought.found.map(({ space, n }) => h("div", { class: "filter" },
+    h("span", { role: "status", text: [places.length > 1 && spaceName(space), t("archiveHas", { n })].filter(Boolean).join(" · ") }), h("button", { type: "button", class: "button", text: t("restingSee"), on: { click: () => act.archived(words, space) } })))));
+}
 
 // ---------- all of it ----------
 export function render() {
@@ -378,7 +395,7 @@ export function render() {
   const active = document.activeElement, card = active && active.closest(".card"), id = card && card.dataset.id, part = id && active.dataset.part;
   const before = new Map();
   if (S.glide) for (const [key, r] of nodes.cards) { const rect = seen(r.el); if (rect) before.set(key, [rect, r.el.parentNode]); }
-  renderFilter(); renderTop(); renderBar(); renderAgents(); renderResting(); renderColumns();
+  renderFilter(); renderTop(); renderBar(); renderAgents(); renderResting(); renderStored(); renderColumns();
   // Neighbours make room. Only for cards that stayed in their column; the one that moved is carried by the choreography.
   for (const [key, [rect, parent]] of before) {
     const el = cardEl(key);

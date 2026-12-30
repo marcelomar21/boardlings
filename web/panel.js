@@ -121,10 +121,10 @@ export function openFinish(id) {
   openWith({ kind: "finish", id, dirty: () => !!text.value.trim(), ask, late: () => { if (!go.disabled) late(); } }, t("finishCard"), form);
   text.focus();
 }
-/** Cards that were done and put away. */
-export function openArchive() {
+/** Cards that were done and put away. `words`: what is already being looked for, in `space`. */
+export function openArchive(words = "", space = current() || memory.get("last-space")) {
   if (!S.spaces.length) return;
-  const drawer = archive(current() || memory.get("last-space"), act, { explain });
+  const drawer = archive(space, act, { explain, words });
   openWith({ kind: "archive", drawer }, t("archive"), drawer.el);
   if (!matchMedia("(pointer: coarse)").matches) drawer.search.focus();
 }

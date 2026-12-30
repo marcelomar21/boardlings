@@ -30,6 +30,7 @@ function apply(board) {
   S.agents = new Map((board.agents || []).map((agent) => [agent.id, agent]));
   S.spaces = board.spaces || [];
   S.rules = board.rules || {};
+  S.stored++;
   const wanted = S.loaded ? S.space : memory.get("space"), there = S.spaces.some((x) => x.id === wanted);
   if (S.loaded && wanted !== null && !there) toast(t("spaceGone"));
   S.space = there ? wanted : null;
@@ -117,6 +118,7 @@ function place(card, type, dropped) {
 function receive(event) {
   if (event.type === "reset") return load();
   const gone = event.id ?? (event.card || event.agent || {}).id;
+  if (["archived", "unarchived", "removed"].includes(event.type)) S.stored++;
   if (event.type === "archived") { const card = S.cards.get(gone); if (card) { S.away.add(gone); S.cards.delete(gone); if (here(card)) say(t("sayArchived", { title: card.title })); render(); } }
   else if (event.type === "removed") { const card = S.cards.get(gone); if (S.cards.delete(gone)) { if (here(card)) say(t("sayRemoved")); render(); } }
   else if (event.type === "agent_gone") { S.agents.delete(gone); render(); }
@@ -210,6 +212,7 @@ const actions = {
     const now = cardIn(await source.ask("DELETE", path(card, "/archive")), card.space);
     S.away.delete(card.id);
     place(now, "unarchived");
+    if (!cardEl(card.id)) { S.more.done = Infinity; render(); } // finished before the last ones, and the person wants to see it
     toast(t("broughtBack"));
   },
   async read(space, search, after) {

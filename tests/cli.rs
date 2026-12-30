@@ -736,7 +736,8 @@ async fn the_machines_of_version_0_3_0_stay_on_the_way_here_and_back() {
     let t = Temp::new();
     let f = t3_code().await;
     let one = |id: &str, title: &str, project: &str| thread(id, "running", json!({ "projectId": project, "title": title }));
-    f.set(|f| f.threads = vec![one("a", "Near plants", "p1")]);
+    let ended = thread("z", "completed", json!({ "projectId": "p1", "title": "Near vase" })); // done to that version, at rest here
+    f.set(|f| f.threads = vec![one("a", "Near plants", "p1"), ended]);
     let projects = vec![json!({ "id": "p1", "title": "attic-lamp" }), json!({ "id": "p2", "title": "attic-roof" })];
     f.far("m-attic", "Attic", Far { threads: vec![one("a", "Attic lamp", "p1"), one("b", "Attic roof", "p2")], projects, ..Default::default() });
     let start = |exe: &Path| launch(program(exe, &t.0, &["--no-open"]).env("BOARDLINGS_T3_ORIGIN", format!("http://127.0.0.1:{}", f.port)));
@@ -771,7 +772,7 @@ async fn the_machines_of_version_0_3_0_stay_on_the_way_here_and_back() {
     assert!(run_with(&old, &t.0, &["space", "new", "Studio"]).0);
     let url = ask(&r, "POST", "/api/t3/connect", json!({})).await["url"].as_str().unwrap().to_string();
     assert_eq!(raw(r.1, "GET", &f.approve(&url), &[], None).await.status, 200);
-    until(&r, "the names of the projects", &|b| b["cards"].as_array().unwrap().iter().filter(|c| c["project"].is_string()).count() == 3).await;
+    until(&r, "the names of the projects", &|b| b["cards"].as_array().unwrap().iter().filter(|c| c["project"].is_string()).count() == 4).await;
     let projects = ask(&r, "GET", "/api/t3/projects", json!({})).await;
     let roof = projects["projects"].as_array().unwrap().iter().find(|p| p["name"] == "attic-roof").unwrap()["id"].clone();
     ask(&r, "POST", "/api/t3/projects", json!({ "id": roof, "space": "studio" })).await;
@@ -783,7 +784,8 @@ async fn the_machines_of_version_0_3_0_stay_on_the_way_here_and_back() {
     let r = start(exe());
     assert_eq!(mirrors(&all(&r).await), before, "as they were stored");
     f.set(|f| f.down = false);
-    assert_eq!(mirrors(&until(&r, "connected", &|b| b["t3"]["state"] == "connected" && mirrors(b) == before).await), before);
+    let rests = |b: &serde_json::Value| b["cards"].as_array().unwrap().iter().filter(|c| c["resting"] == true).map(|c| c["title"].as_str().unwrap().to_string()).collect::<Vec<_>>() == ["Near vase"];
+    until(&r, "connected, with one at rest", &|b| b["t3"]["state"] == "connected" && mirrors(b) == before && rests(b)).await;
     ask(&r, "PATCH", "/api/rules?space=studio", json!({ "owner": "Ana", "personTag": "needs-ana", "proof": true })).await;
     let mine = ask(&r, "POST", "/api/cards?space=studio", json!({ "title": "Sign", "for": "agent", "brief": { "deliver": "x" }, "tags": ["needs-ana"], "assignee": "Ana" })).await;
     let done = ask(&r, "POST", "/api/cards?space=studio", json!({ "title": "Painted", "column": "done", "proof": "Seen" })).await;
@@ -799,7 +801,7 @@ async fn the_machines_of_version_0_3_0_stay_on_the_way_here_and_back() {
     ask(&r, "POST", "/api/cards", json!({ "title": "Added there" })).await;
     drop(r);
     let r = start(exe());
-    let now = until(&r, "connected again", &|b| b["t3"]["state"] == "connected" && mirrors(b) == before).await;
+    let now = until(&r, "connected again", &|b| b["t3"]["state"] == "connected" && mirrors(b) == before && rests(b)).await;
     assert_eq!(own(&now), written, "nothing of it was lost");
     assert!(now["cards"].as_array().unwrap().iter().any(|c| c["title"] == "Added there"));
     let kept = ask(&r, "GET", "/api/archive?space=studio", json!({})).await;
