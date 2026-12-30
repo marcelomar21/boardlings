@@ -1,4 +1,4 @@
-name: Review build
+name: Review breaks
 on:
   push:
     branches: [review-15-18-throwaway]
@@ -8,26 +8,27 @@ defaults:
   run:
     shell: bash
 jobs:
-  build:
-    runs-on: macos-15
+  breaks:
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - { pr: pr15, sha: 90c509b68aee1c4c5f32ae52e79126bc80ed6f0c }
-          - { pr: pr18, sha: 413d3a89e73a72dc062b21215e854afde962470c }
+          - { sha: 90c509b68aee1c4c5f32ae52e79126bc80ed6f0c, names: base15 second-look in-transaction restore-strip half }
+          - { sha: 90c509b68aee1c4c5f32ae52e79126bc80ed6f0c, names: places host-cookie invisible people-404 first-account new-route agent-may-people }
+          - { sha: 413d3a89e73a72dc062b21215e854afde962470c, names: base18 id-leaves line-unsigned version-ignored said-without-accounts }
+          - { sha: 413d3a89e73a72dc062b21215e854afde962470c, names: hidden-in-name name-forgotten same-person-back no-limit second-look }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ matrix.sha }}
-          persist-credentials: false
-      - run: sh scripts/rust.sh
-      - run: |
-          test "$(git rev-parse HEAD)" = '${{ matrix.sha }}'
-          sh scripts/build.sh macos-arm64 packages
-          git rev-parse HEAD > packages/COMMIT
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ matrix.pr }}
-          path: packages
-          retention-days: 1
+        with: { persist-credentials: false, path: tool }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ matrix.sha }}", persist-credentials: false, path: code }
+      - working-directory: code
+        run: |
+          sh scripts/rust.sh
+          curl -fsSL --proto '=https' -o "$RUNNER_TEMP/020.tar.gz" https://github.com/marcelomar21/boardlings/releases/download/v0.2.0/boardlings-linux-x64.tar.gz
+          echo "ce120e44225670b5c8706897f347cc02866bd01833ff1e156f954c86b073a345  $RUNNER_TEMP/020.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/020" && tar -xzf "$RUNNER_TEMP/020.tar.gz" -C "$RUNNER_TEMP/020"
+          export BOARDLINGS_020="$RUNNER_TEMP/020/boardlings"
+          python3 ../tool/review/breaks.py ${{ matrix.names }}
