@@ -460,9 +460,9 @@ mod tests {
             is(&format!("{t}\nnext line"), "[removed: token]\nnext line");
             is(&format!("a\\n{t}"), "a\\n[removed: token]");
         }
-        // The address of a bot of Telegram has its token after a word, with nothing between them.
+        // The address of a bot of Telegram has its token after a word, with nothing between them: both go.
         let bot = format!("7123456789:{}", long("", 35));
-        is(&format!("request to https://api.telegram.org/bot{bot}/sendMessage failed"), "request to https://api.telegram.org/[removed: token]/sendMessage failed".replace("org/[", "org/bot[").as_str());
+        is(&format!("request to https://api.telegram.org/bot{bot}/sendMessage failed"), "request to https://api.telegram.org/[removed: token]/sendMessage failed");
         is(&format!("https://x.webhook.office.com/webhookb2/{}@{}/IncomingWebhook/{}", hex(32), hex(32), hex(32)), "https://x.webhook.office.com/[removed: token]");
         is(&format!("https://x.blob.core.windows.net/a?sv=2026&sig={}%3D&se=1", long("", 43)), "https://x.blob.core.windows.net/a?sv=2026&sig=[removed: password]&se=1");
         is(&format!("https://s3.example.com/x?X-Amz-Signature={}", hex(64)), "https://s3.example.com/x?X-Amz-Signature=[removed: password]");
