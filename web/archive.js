@@ -1,12 +1,12 @@
 // The archive: cards that were done and put away. They are looked for here, read, and brought back.
-import { h, icon, memory, safeUrl, externalLink } from "/util.js";
+import { h, icon, memory, reconcile, isLink, linkIn, externalLink } from "/util.js";
 import { t, when, list } from "/strings.js";
 import { S, many, spaceName, askName } from "/board.js";
 import { comments, history } from "/talk.js";
 
 const button = (key, fn, extra = "") => h("button", { type: "button", class: "button " + extra, text: t(key), on: { click: fn } });
-/** What shows that a card is done: a link when it is one, otherwise the sentence. */
-export const proofOf = (card, props) => externalLink(card.proof, props, icon("out"), h("span", { text: t("openProof") }), h("span", { class: "sr", text: ", " + t("newTab") }));
+/** The address in what shows that a card is done. The sentence around it is shown apart. */
+export const proofOf = (card, props) => externalLink(linkIn(card.proof), props, icon("out"), h("span", { text: t("openProof") }), h("span", { class: "sr", text: ", " + t("newTab") }));
 /** The cards that can go to the archive: not those of the example, nor those that mirror a conversation. */
 export const storable = (card) => card.column === "done" && !card.readOnly && card.source !== "demo";
 
@@ -17,19 +17,25 @@ export function archive(first, act, { explain }) {
   const space = () => (pick ? pick.value : S.spaces[0].id);
   const search = h("input", { id: "archive-search", type: "search", maxlength: 80, autocomplete: "off", spellcheck: "false" });
   const found = h("p", { class: "quiet", role: "status" }), problem = h("p", { class: "problem", role: "alert" }), all = h("ul", { class: "stored" });
-  const more = h("button", { type: "button", class: "button", hidden: true, on: { click: () => load(true) } }), foot = h("div", { class: "actions" });
-  let turn = 0, wait = null, total = 0;
+  const more = h("button", { type: "button", class: "button", hidden: true, on: { click: () => load({ next: true }) } }), foot = h("div", { class: "actions" });
+  let turn = 0, wait = null, soon = null, total = 0;
 
-  /** Rows that were already there stay as they are: one of them may be open. */
-  async function load(next = false) {
-    const mine = ++turn, words = search.value.trim();
+  /** Rows that were already there stay as they are: one of them may be open. `keep`: as many as are on the screen, not only the first page. */
+  async function load({ next = false, keep = false } = {}) {
+    const mine = ++turn, words = search.value.trim(), want = keep ? all.children.length : 0;
     try {
-      const page = await act.read(space(), words, next ? all.children.length : 0);
+      let page = await act.read(space(), words, next ? all.children.length : 0);
+      const cards = new Map(page.cards.map((card) => [card.id, card])); // one that enters meanwhile pushes another into the next page
+      for (let read = page.cards.length; mine === turn && read < want && page.cards.length; read += page.cards.length) {
+        page = await act.read(space(), words, read);
+        for (const card of page.cards) cards.set(card.id, card);
+      }
       if (mine !== turn) return;
-      const known = new Map([...all.children].map((row) => [row.dataset.id, row])), rows = page.cards.map((card) => known.get(card.id) || row(card)), focused = document.activeElement;
-      if (next) all.append(...rows); else all.replaceChildren(...rows);
+      const known = new Map([...all.children].map((row) => [row.dataset.id, row])), focused = document.activeElement, within = all.contains(focused);
+      const rows = [...cards.values()].map((card) => known.get(card.id) || row(card));
+      if (next) all.append(...rows); else reconcile(all, rows); // a row that stays is not touched, so it keeps the focus
       if (next && rows.length) rows[0].querySelector("summary").focus();
-      else if (focused.isConnected && all.contains(focused)) focused.focus();
+      else if (within && document.activeElement !== focused) (focused.isConnected ? focused : search).focus();
       total = page.total;
       found.textContent = total || words ? t("archiveFound", { n: total }) : t("archiveEmpty");
       const left = total - all.children.length;
@@ -47,7 +53,7 @@ export function archive(first, act, { explain }) {
       try { await work(); } catch (error) { trouble.textContent = explain(error); return; }
       li.remove();
       (near ? near.querySelector("summary") : search).focus();
-      await load();
+      await load({ keep: true });
     };
     const usual = () => actions.replaceChildren(button("bringBack", () => gone(() => act.back(card))), button("remove", () => {
       const no = button("keep", () => { usual(); actions.lastElementChild.focus(); });
@@ -60,7 +66,7 @@ export function archive(first, act, { explain }) {
       const link = externalLink(card.link, { class: "button" }, icon("out"), h("span", { text: t("openLink") }), h("span", { class: "sr", text: ", " + t("newTab") })), proof = proofOf(card, { class: "button" });
       box.replaceChildren(...[
         card.note && h("p", { class: "note", text: card.note }),
-        h("dl", { class: "facts" }, ...Object.entries(card.brief || {}).flatMap(([id, value]) => fact(askName(id, card.space), value)), ...fact(t("fieldProof"), !safeUrl(card.proof) && card.proof),
+        h("dl", { class: "facts" }, ...Object.entries(card.brief || {}).flatMap(([id, value]) => fact(askName(id, card.space), value)), ...fact(t("fieldProof"), !isLink(card.proof) && card.proof),
           ...fact(t("fieldAssignee"), card.assignee), ...fact(t("fieldTags"), card.tags && list(card.tags)), ...fact(t("finished"), card.doneAt && when(card.doneAt))),
         (link || proof) && h("div", { class: "actions" }, ...[proof, link].filter(Boolean)),
         card.comments && comments(card, { read: () => act.comments(card), explain }).el,
@@ -85,5 +91,8 @@ export function archive(first, act, { explain }) {
   search.addEventListener("input", () => { clearTimeout(wait); wait = setTimeout(load, 200); });
   const el = h("div", { class: "form" }, pick && h("div", {}, h("label", { for: "field-space", text: t("fieldSpace") }), pick), h("div", {}, h("label", { for: "archive-search", text: t("archiveSearch") }), search), foot, problem, found, all, more);
   rest(); load();
-  return { el, search, refresh() { rest(); load(); } };
+  return { el, search,
+    /** Something changed on the board. Many changes in a row are read once. */
+    refresh() { rest(); soon ??= setTimeout(() => { soon = null; if (el.isConnected) load({ keep: true }); }, 200); },
+  };
 }

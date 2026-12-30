@@ -1,5 +1,5 @@
 // What is on the screen: state, columns, cards, agents and notices. It reads the state and draws; app.js changes it.
-import { h, icon, byId, plain, reconcile, safeUrl, externalLink } from "/util.js";
+import { h, icon, byId, plain, reconcile, isLink, linkIn, safeUrl, externalLink } from "/util.js";
 import { t, ago, when, day, list as listed } from "/strings.js";
 import { kindFor, create, wordmark } from "/characters.js";
 import { seat, mark, clearMark } from "/choreography.js";
@@ -121,7 +121,7 @@ function fillCard(node, card) {
     ...(card.tags || []).map((tag) => h("li", { class: "tagged", title: t("tagged", { tag }) }, h("span", { text: tag }))),
     card.comments && h("li", { class: "talked" }, icon("comment"), h("span", { "aria-hidden": "true", text: card.comments }), h("span", { class: "sr", text: t("commentCount", { n: card.comments }) })),
   ].filter(Boolean);
-  if (card.proof && !safeUrl(card.proof)) parts.push(h("p", { class: "step", text: t("proofIs", { proof: card.proof }) }));
+  if (card.proof && !isLink(card.proof)) parts.push(h("p", { class: "step", text: t("proofIs", { proof: card.proof }) }));
   if (small.length) parts.push(h("ul", { class: "card-more" }, ...small));
   const foot = [];
   for (const pull of (card.pulls || []).slice(0, 3)) {
@@ -130,7 +130,7 @@ function fillCard(node, card) {
   }
   const link = externalLink(card.link, { class: "chip", "aria-label": `${linkName(card)}: ${card.title}, ${t("newTab")}` }, icon("out"), h("span", { text: t(card.source === "t3" ? "conversation" : "link") }));
   if (link) foot.push(link);
-  const proof = externalLink(card.proof, { class: "chip", "aria-label": `${t("openProof")}: ${card.title}, ${t("newTab")}` }, icon("done"), h("span", { text: t("fieldProof") }));
+  const proof = externalLink(linkIn(card.proof), { class: "chip", "aria-label": `${t("openProof")}: ${card.title}, ${t("newTab")}` }, icon("done"), h("span", { text: t("fieldProof") }));
   if (proof) foot.push(proof);
   const finish = !card.readOnly && h("button", {
     type: "button", class: card.column === "done" ? "chip act" : "stamp", data: { part: "done" }, "aria-label": `${t(card.column === "done" ? "reopen" : "complete")}: ${card.title}`, title: t(card.column === "done" ? "reopen" : "complete"),

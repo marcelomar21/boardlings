@@ -103,9 +103,11 @@ export function openFinish(id) {
     problem.textContent = proof ? "" : t("needProof");
     if (!proof) return text.focus();
     go.disabled = true;
-    try { await act.finish(id, proof); text.value = ""; shut(); } catch (error) { problem.textContent = explain(error); } finally { go.disabled = false; }
+    try { if (await act.finish(id, proof)) { text.value = ""; shut(); } else late(); } catch (error) { problem.textContent = explain(error); } finally { go.disabled = false; }
   } } }, h("p", { class: "big-title", text: card.title }), box, foot);
-  openWith({ kind: "finish", id, dirty: () => !!text.value.trim(), ask }, t("finishCard"), form);
+  /** Somebody else finished it first. What was typed stays, to be copied. */
+  const late = () => { problem.textContent = t("finishedElsewhere"); };
+  openWith({ kind: "finish", id, dirty: () => !!text.value.trim(), ask, late: () => { if (!go.disabled) late(); } }, t("finishCard"), form);
   text.focus();
 }
 /** Cards that were done and put away. */
@@ -127,7 +129,7 @@ export function refresh() {
   if (view.kind === "t3") { drawPlaces(); return drawT3(); }
   if (view.kind === "new") return view.form.rules();
   if (view.kind === "archive") return view.drawer.refresh();
-  if (view.kind === "finish" && S.cards.get(view.id)?.column === "done" && !view.dirty()) return shut(); // somebody else did it
+  if (view.kind === "finish" && S.cards.get(view.id)?.column === "done") return view.dirty() ? view.late() : shut();
   if (view.kind !== "card") return;
   const card = S.cards.get(view.id);
   if (!card) {

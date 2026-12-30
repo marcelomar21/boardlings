@@ -674,10 +674,14 @@ async fn comments_have_an_author_and_leave_the_version_alone() {
     // Nor does a comment of another card go by its number.
     let other = d.add(Way::Page, json!({ "title": "Other" })).await;
     assert_eq!(d.b.send("DELETE", &format!("/api/cards/{}/comments/{}", id(&other), one.json()["id"]), json!({})).await.status, 404);
-    // Everything goes with the card.
+    // Everything goes with the card, also from the events that quoted a comment. Those of another card stay.
+    d.b.send("POST", &format!("/api/cards/{}/comments", id(&other)), json!({ "text": "Unrelated" })).await;
+    let file = rusqlite::Connection::open(d.b.dir.0.join("board.db")).unwrap();
+    let quoted = |text: &str| file.query_row("SELECT count(*) FROM events WHERE instr(body,?1)>0", [text], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!((quoted("Which"), quoted("Unrelated")), (1, 1));
     d.b.send("DELETE", &format!("/api/cards/{}", id(&c)), json!({})).await;
     assert_eq!(d.b.get(&path).await.status, 404);
-    let file = rusqlite::Connection::open(d.b.dir.0.join("board.db")).unwrap();
+    assert_eq!((quoted("Which"), quoted("Unrelated")), (0, 1));
     for table in ["comments", "history"] {
         assert_eq!(file.query_row(&format!("SELECT count(*) FROM {table} WHERE card=?1"), [id(&c)], |r| r.get::<_, i64>(0)).unwrap(), 0, "{table}");
     }
@@ -766,6 +770,99 @@ async fn finishing_takes_proof_only_where_the_space_asks() {
     // The example is there to be played with.
     d.b.send("POST", "/api/demo", json!({ "on": true })).await;
     assert_eq!(d.b.send("PATCH", "/api/cards/demo-2", json!({ "column": "done" })).await.status, 200);
+}
+
+/// No proof is no proof, however it is said: × each way in × each way to finish, and to take the proof away afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_proof_is_no_proof_however_it_is_sent() {
+    let d = desk().await;
+    let before = d.add(Way::Page, json!({ "title": "Done before the rule", "column": "done" })).await;
+    let empty = [None, Some(Value::Null), Some(json!("")), Some(json!("  \n "))];
+    let with = |mut body: Value, proof: &Option<Value>| {
+        if let Some(p) = proof {
+            body["proof"] = p.clone();
+        }
+        body
+    };
+    let error = async |way: Way, card: Option<&Value>, body: Value| -> String {
+        let (method, path) = card.map_or(("POST", "/api/cards".to_string()), |c| ("PATCH", format!("/api/cards/{}", id(c))));
+        match way {
+            Way::Page => d.b.send(method, &path, body).await.json()["error"].as_str().unwrap_or("").into(),
+            Way::Key => d.b.with_key(&d.key, method, &path, body).await.json()["error"].as_str().unwrap_or("").into(),
+            Way::Mcp => {
+                let mut args = body;
+                if let Some(c) = card {
+                    args["id"] = c["id"].clone();
+                }
+                let r = d.mcp(if card.is_some() { "card_update" } else { "card_add" }, args).await;
+                let said = r["content"][0]["text"].as_str().unwrap();
+                if r["isError"] == true { said.rsplit_once('(').unwrap().1.trim_end_matches(')').into() } else { String::new() }
+            }
+        }
+    };
+    // Where nobody asks for it, it comes and goes.
+    let c = d.add(Way::Key, json!({ "title": "x", "column": "done", "proof": "Seen" })).await;
+    assert!(d.change(Way::Key, &c, json!({ "proof": null })).await.get("proof").is_none());
+    d.b.send("PATCH", "/api/rules", json!({ "proof": true })).await;
+    for way in WAYS {
+        for proof in &empty {
+            let at = format!("{way:?}, {proof:?}");
+            let c = d.add(way, json!({ "title": "x" })).await;
+            assert_eq!(error(way, Some(&c), with(json!({ "column": "done" }), proof)).await, "needs_proof", "finishing: {at}");
+            assert_eq!(error(way, None, with(json!({ "title": "x", "column": "done" }), proof)).await, "needs_proof", "adding: {at}");
+            if way == Way::Mcp {
+                let r = d.mcp("card_done", with(json!({ "id": c["id"] }), proof)).await;
+                let said = r["content"][0]["text"].as_str().unwrap();
+                assert!(r["isError"] == true && (said.contains("needs_proof") || proof.is_none() && said.contains("Missing argument: proof")), "card_done: {at}: {said}");
+            }
+            assert_eq!(place(find(&d.b.state().await, id(&c))), ("next", ""), "{at}");
+            // Done, with something to show. It can be changed, and not taken away.
+            d.change(way, &c, json!({ "column": "done", "proof": "Seen" })).await;
+            let again = error(way, Some(&c), with(json!({ "note": "x" }), proof)).await;
+            assert_eq!(again, if proof.is_some() { "needs_proof" } else { "" }, "taking away: {at}");
+            assert_eq!(find(&d.b.state().await, id(&c))["proof"], "Seen", "{at}");
+            assert_eq!(d.change(way, &c, json!({ "proof": "Seen twice" })).await["proof"], "Seen twice");
+            // Nothing is asked of what was done before the rule, unless the request speaks of proof.
+            let old = error(way, Some(&before), with(json!({ "note": at }), proof)).await;
+            assert_eq!(old, if proof.is_some() { "needs_proof" } else { "" }, "from before: {at}");
+        }
+    }
+    // An agent finds a card by what shows that it is done.
+    let found = d.mcp("board_read", json!({ "column": "done", "search": "SEEN TWICE" })).await["structuredContent"]["cards"].as_array().unwrap().len();
+    assert_eq!(found, 12);
+}
+
+/// Version 0.2.0 writes `data` and knows nothing of `more`. What goes with a column is gone when the card leaves it there.
+#[test]
+fn what_goes_with_a_column_does_not_come_back_from_an_earlier_version() {
+    let t = Temp::new();
+    let file = t.0.join("board.db");
+    let s = Store::open(Some(&file)).unwrap();
+    s.change_rules(&json!({ "owner": "Ana", "personTag": "needs-ana" })).unwrap();
+    let done = s.create(&Actor::You, &json!({ "title": "x", "column": "done", "proof": "The first time", "nextStep": "Kept" })).unwrap().id;
+    let waits = s.create(&Actor::You, &json!({ "title": "x", "waitingFor": "Rui" })).unwrap().id;
+    let passed = s.create(&Actor::You, &json!({ "title": "x", "for": "agent", "brief": { "deliver": "x" }, "tags": ["needs-ana"], "assignee": "Ana" })).unwrap().id;
+    s.edit(&Actor::You, &passed, &json!({ "column": "next" })).unwrap();
+    assert_eq!(s.queue().unwrap().len(), 1);
+    drop(s);
+    let there = rusqlite::Connection::open(&file).unwrap();
+    let moves = |id: &str, column: &str| there.execute("UPDATE cards SET data=json_set(data,'$.column',?2) WHERE id=?1", [id, column]).unwrap();
+    // A change that moves nothing takes nothing.
+    for (id, column) in [(&done, "done"), (&waits, "waiting"), (&passed, "next")] {
+        moves(id, column);
+    }
+    let s = Store::open(Some(&file)).unwrap();
+    assert_eq!((s.card(&done).unwrap().more.proof.as_deref(), s.card(&waits).unwrap().more.waiting_for.as_deref(), s.queue().unwrap().len()), (Some("The first time"), Some("Rui"), 1));
+    drop(s);
+    for (id, away, back) in [(&done, "next", "done"), (&waits, "next", "waiting"), (&passed, "you", "next")] {
+        moves(id, away);
+        moves(id, back);
+    }
+    let s = Store::open(Some(&file)).unwrap();
+    let c = s.card(&done).unwrap();
+    assert_eq!((c.more.proof, c.more.next_step.as_deref()), (None, Some("Kept")));
+    assert_eq!((s.card(&waits).unwrap().more.waiting_for, s.queue().unwrap().len()), (None, 0));
+    assert_eq!(s.work(&Actor::Agent("builder".into()), &passed, &json!("x")).unwrap_err().1, "only_you");
 }
 
 /// The rule about what an agent may do, on what came later: proof, comments, the archive, and cards the person finished.

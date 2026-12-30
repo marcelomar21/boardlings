@@ -42,7 +42,7 @@ What an agent may not do with such a card is decided in one place, `Rules::open_
 
 The queue is a question to the same table, not a second list. Taking a card is `work_start` in the same transaction that looked for it, and SQLite lets one writer in at a time, so two agents never get the same one. An agent that goes silent for 20 minutes is taken off the card, which returns to the queue.
 
-These fields are in a column of their own, `more`, that version 0.2.0 does not touch. It opens the board and leaves out what it does not know: there, a draft and a card for the person look like any other card in `next`. Back in the new version, the fields are where they were.
+These fields are in a column of their own, `more`, that version 0.2.0 does not touch. It opens the board and leaves out what it does not know: there, a draft and a card for the person look like any other card in `next`. Back in the new version, the fields are where they were, except the ones that went with a column the card left there: its proof, whom it waited for, and that the person had passed it on.
 
 On the page, what is being written in **New card** stays in the browser until it is added or started over. It is forgotten on **Sign out**.
 
@@ -52,7 +52,7 @@ Comments and the history are two tables beside the cards. `save`, where every ch
 
 A card in the archive is the same row with a date in `archived`, and everything that reads the board leaves it out. The number of comments and the date are kept out of the version of the card, so neither gets in the way of somebody who is editing it.
 
-Deleting a card deletes its comments and history, and a card that is not done any more leaves the archive. Both are triggers in the file and not code, because version 0.2.0 knows neither and may be the one that changes the card. In that version the comments, the history and the proof do not show, and the cards of the archive are back in **Done**. Nothing is lost: back in the new version, a card that it left alone is in the archive again. Version 0.2.0 has no notion of proof either, so there it is not asked for.
+Deleting a card deletes its comments and history, and a card that is not done any more leaves the archive. So is the end of what goes with a column, such as the proof, and of the comments that the stored events quote. These are triggers in the file and not code, because version 0.2.0 knows none of it and may be the one that changes the card. In that version the comments, the history and the proof do not show, and the cards of the archive are back in **Done**. Nothing is lost: back in the new version, a card that it left alone is in the archive again. Version 0.2.0 has no notion of proof either, so there it is not asked for. It also counts the cards of the archive in its limit of 2,000: with that many in all, it opens and changes cards but adds none until some are deleted.
 
 Everything that was written, by a person or an agent, reaches the page as text and is put there with `textContent`.
 

@@ -56,6 +56,88 @@ for (const [size, page] of [["a computer", {}], ["a phone", PHONE]]) test(`the p
   assert.deepEqual((await agent("card_read", { id })).comments.map((c) => c.text), ["Which color?"]);
 });
 
+test("what is typed while a comment is on its way is not lost", async (t) => {
+  const { b, p } = await scene(t);
+  const { id } = await b.ask("POST", "/api/cards", { title: "Paint the wall" });
+  await p.click(".card-open");
+  await p.click(".talk > summary");
+  await p.cdp("Fetch.enable", { patterns: [{ urlPattern: "*/comments*" }] });
+  let held = null;
+  const go = (m) => p.cdp("Fetch.continueRequest", { requestId: m.requestId }), stop = p.on("Fetch.requestPaused", (m) => { if (m.request.method === "POST") held = m; else go(m); });
+  await p.type("#field-comment", "The first");
+  await p.click(".talk .button", "Comment");
+  while (!held) await new Promise((ok) => setTimeout(ok, 20));
+  await p.run(() => { const e = document.getElementById("field-comment"); e.focus(); e.setSelectionRange(e.value.length, e.value.length); });
+  await p.cdp("Input.insertText", { text: " and the second" });
+  await go(held);
+  await p.until("the first is there", () => document.querySelectorAll(".talk .said > li").length === 1);
+  assert.deepEqual([await said(p), await p.run(() => document.getElementById("field-comment").value)], [["You: The first"], "and the second"]);
+  await p.cdp("Fetch.disable");
+  stop();
+  await p.click(".talk .button", "Comment");
+  await p.until("both are there", () => document.querySelectorAll(".talk .said > li").length === 2);
+  assert.deepEqual([(await b.ask("GET", `/api/cards/${id}/comments`)).comments.map((c) => c.text), await p.run(() => document.getElementById("field-comment").value)], [["The first", "and the second"], ""]);
+});
+
+test("somebody finishes the card while the person writes the proof: it says so and keeps the text", async (t) => {
+  const { b, p } = await scene(t);
+  const agent = mcp(b, "Juniper");
+  await b.ask("PATCH", "/api/rules", { proof: true });
+  const { id } = await b.ask("POST", "/api/cards", { title: "Paint the wall" });
+  await p.click(".stamp");
+  await p.type("#field-proof", "Seen from the street");
+  const proof = "https://example.com/run/1 all green, and checked by hand at https://example.com/wall.";
+  await agent("card_done", { id, proof });
+  await p.has("#problem-proof", "Someone else already finished this card.");
+  await p.click(".drawer .button.strong", "Mark as done");
+  await p.has("#problem-proof", "Someone else already finished this card.");
+  assert.deepEqual(await p.run(() => [document.getElementById("drawer").open, document.getElementById("field-proof").value]), [true, "Seen from the street"]);
+  assert.equal((await b.ask("GET", "/api/board")).cards[0].proof, proof);
+  await p.key("Escape");
+  await p.click(".drawer button", "Discard changes");
+  await closed(p);
+  await p.rest();
+  // An address with words around it: all the words, and a link to the address only.
+  const link = () => p.run(() => document.querySelector('.card a[aria-label^="Open the proof"]')?.href);
+  await p.has(".card .step", "Proof: " + proof);
+  assert.equal(await link(), "https://example.com/run/1");
+  await b.ask("PATCH", "/api/cards/" + id, { proof: "Looks right (see https://example.com/wall)." });
+  await p.has(".card .step", "Looks right (see https://example.com/wall).");
+  await b.ask("PATCH", "/api/cards/" + id, { proof: "It is right: https://example.com/wall." });
+  await p.has(".card .step", "It is right");
+  assert.equal(await link(), "https://example.com/wall");
+  await b.ask("POST", `/api/cards/${id}/archive`);
+  await p.click(".stored-open");
+  await p.click(".stored summary", "Paint the wall");
+  await p.has(".stored-body .facts", "It is right: https://example.com/wall.");
+  assert.equal(await p.run(() => [...document.querySelectorAll(".stored-body a")].map((a) => a.href).join()), "https://example.com/wall");
+});
+
+test("a long archive stays as it is while the board moves", async (t) => {
+  const { b, p } = await scene(t);
+  await Promise.all(Array.from({ length: 4 }, async (_, k) => { for (let n = k; n < 70; n += 4) await b.ask("POST", "/api/cards", { title: "Old " + n, column: "done", note: "Note " + n }); }));
+  await b.ask("POST", "/api/archive");
+  const rows = () => p.run(() => document.querySelectorAll(".stored > li").length);
+  await p.click(".stored-open");
+  await p.has("#drawer", "70 cards in here");
+  assert.equal(await rows(), 50);
+  await p.click(".drawer .button", "Show 20 more");
+  await p.until("all of them", () => document.querySelectorAll(".stored > li").length === 70);
+  const spot = await p.run(() => { const s = document.querySelectorAll(".stored summary")[65]; s.focus(); s.click(); return s.querySelector(".stored-title").textContent; });
+  await p.has(".stored-body .note", spot.replace("Old", "Note"));
+  // One more goes in, so the list is read again. Nothing else on it changes.
+  const { id } = await b.ask("POST", "/api/cards", { title: "The new one", column: "done" });
+  await b.ask("POST", `/api/cards/${id}/archive`);
+  await p.has("#drawer", "71 cards in here");
+  const now = () => p.run(() => [document.querySelectorAll(".stored > li").length, document.querySelector(".stored .stored-title").textContent, document.querySelector(".stored details[open] .stored-title")?.textContent, document.activeElement.querySelector(".stored-title")?.textContent]);
+  assert.deepEqual(await now(), [71, "The new one", spot, spot]);
+  // The one that is open leaves: the focus goes to the search, and the rest stays.
+  const gone = (await b.ask("GET", "/api/archive?search=" + encodeURIComponent(spot))).cards.find((c) => c.title === spot);
+  await b.ask("DELETE", `/api/cards/${gone.id}/archive`);
+  await p.has("#drawer", "70 cards in here");
+  assert.deepEqual([await rows(), await focus(p)], [70, "archive-search"]);
+});
+
 test("the history of a card says what changed, who changed it and when", async (t) => {
   const { b, p } = await scene(t);
   const agent = mcp(b, "Juniper"), { id } = await b.ask("POST", "/api/cards", { title: "Paint the wall", note: "White.", column: "next" });

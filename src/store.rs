@@ -647,7 +647,8 @@ fn settle_column(c: &mut Card, who: &Actor, old: Option<&Card>, body: &Value, ru
             return fail(422, "bad_proof", "proof goes with the column done.");
         }
         c.more.proof = None;
-    } else if rules.proof && c.more.proof.is_none() && c.source != Source::Demo && (from != Some(Column::Done) || !body["proof"].is_null()) {
+    } else if rules.proof && c.more.proof.is_none() && c.source != Source::Demo && (from != Some(Column::Done) || body.get("proof").is_some()) {
+        // `null` takes it away as an empty text does. A card that was done before the rule, and says nothing of it, stays as it is.
         return fail(422, "needs_proof", "This space asks for proof when a card is done. Send it in proof: a link, or a sentence that says how it was checked.");
     }
     Ok(())
@@ -696,7 +697,13 @@ impl Store {
         // In the file and not here, so they also hold while an earlier version, which knows neither, is using it.
         c.execute_batch(
             "CREATE TRIGGER IF NOT EXISTS card_gone AFTER DELETE ON cards BEGIN DELETE FROM comments WHERE card=old.id; DELETE FROM history WHERE card=old.id; END;
-             CREATE TRIGGER IF NOT EXISTS card_reopened AFTER UPDATE OF data ON cards WHEN new.archived IS NOT NULL AND new.data->>'$.column'<>'done' BEGIN UPDATE cards SET archived=NULL WHERE id=new.id; END;",
+             CREATE TRIGGER IF NOT EXISTS card_reopened AFTER UPDATE OF data ON cards WHEN new.archived IS NOT NULL AND new.data->>'$.column'<>'done' BEGIN UPDATE cards SET archived=NULL WHERE id=new.id; END;
+             -- What goes with a column does not come back with the next visit to it.
+             CREATE TRIGGER IF NOT EXISTS card_moved AFTER UPDATE OF data ON cards WHEN new.more IS NOT NULL AND new.data->>'$.column'<>old.data->>'$.column' BEGIN
+               UPDATE cards SET more=json_remove(more, iif(new.data->>'$.column'='done','$.none','$.proof'), iif(new.data->>'$.column'='waiting','$.none','$.waitingFor'), iif(new.data->>'$.column' IN ('you','done'),'$.said','$.none')) WHERE id=new.id; END;
+             -- An event quotes the comment. Before the delete, while it is still known that there was one.
+             CREATE TRIGGER IF NOT EXISTS card_quoted BEFORE DELETE ON cards WHEN EXISTS(SELECT 1 FROM comments WHERE card=old.id) BEGIN
+               UPDATE events SET body=json_remove(body,'$.comment') WHERE body->>'$.type'='commented' AND body->>'$.card.id'=old.id; END;",
         )?;
         let told = c.query_row("SELECT v FROM settings WHERE k=?1", [rules::SETTING], |r| r.get(0)).optional()?;
         Ok(Self { con: Mutex::new(c), told: Mutex::new(told), live: broadcast::channel(256).0 })
@@ -855,8 +862,10 @@ impl Store {
         })
     }
     pub fn delete(&self, who: &Actor, id: &str) -> Res<()> {
+        let mut talked = false;
         self.change(|t, evs| {
             let mut c = card(t, id)?;
+            talked = c.more.comments > 0;
             if c.archived.is_none() || *who != Actor::You {
                 writable(&c)?; // the person may delete from the archive too
             }
@@ -872,7 +881,12 @@ impl Store {
             touch(t, &c)?;
             t.execute("DELETE FROM cards WHERE id=?1", [id])?;
             event(t, evs, Some(c.source), "removed", json!({ "id": id }))
-        })
+        })?;
+        // What people said on it does not stay in the file.
+        if talked {
+            self.settle()?;
+        }
+        Ok(())
     }
     pub fn work(&self, who: &Actor, id: &str, step: &Value) -> Res<Card> {
         let me = worker(who, step)?;

@@ -159,10 +159,14 @@ const actions = {
       return false;
     }
   },
+  /** `false`: somebody finished it first, and nothing was sent. */
   async finish(id, proof) {
     const card = S.cards.get(id);
     if (!card) throw new RequestError(404);
-    if (card.column !== "done" && await actions.put(id, "done", { proof })) told(card);
+    if (card.column === "done") return false;
+    await actions.put(id, "done", { proof });
+    told(card);
+    return true;
   },
   /** Shows at once, and goes back if the server refuses. */
   async put(id, column, { dropped, proof }) {

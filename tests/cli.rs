@@ -224,6 +224,43 @@ async fn the_rules_of_a_space_change_under_a_running_board() {
         assert!(!ok && said.contains(why), "{args:?}: {said}");
     }
 }
+/// The rules set on the command line, and an agent with a key made there, against the program itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_from_the_command_line_does_not_get_around_the_rules_set_there() {
+    let t = Temp::new();
+    let r = start(&t.0, &[]);
+    assert!(run(&t.0, &["space", "set", "main", "--owner", "Ana", "--person-tag", "needs-ana", "--proof", "on"]).0);
+    let key = program(exe(), &t.0, &["key", "new", "builder"]).output().unwrap();
+    let auth = format!("Bearer {}", String::from_utf8(key.stdout).unwrap().trim());
+    let agent = [("Authorization", auth.as_str()), ("Content-Type", "application/json")];
+    let page = [("X-Boardlings", "1"), ("Content-Type", "application/json")];
+    let ask = async |who: &[(&str, &str)], method: &str, path: &str, body: serde_json::Value| raw(r.1, method, path, who, Some(&body.to_string())).await.json();
+    let call = async |tool: &str, args: serde_json::Value| {
+        let r = ask(&agent, "POST", "/mcp", json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": args } })).await;
+        r["result"]["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    let theirs = ask(&page, "POST", "/api/cards", json!({ "title": "Sign", "tags": ["needs-ana"], "assignee": "Ana" })).await;
+    let draft = ask(&page, "POST", "/api/cards", json!({ "title": "Draw", "for": "agent" })).await;
+    for (c, code) in [(&theirs, "only_you"), (&draft, "draft")] {
+        let path = format!("/api/cards/{}", c["id"].as_str().unwrap());
+        assert_eq!(ask(&agent, "POST", &format!("{path}/work"), json!({ "step": "x" })).await["error"], code);
+        assert_eq!(ask(&agent, "PATCH", &path, json!({ "column": "done", "proof": "x" })).await["error"], code);
+        assert!(call("work_start", json!({ "id": c["id"], "step": "x" })).await.ends_with(&format!("({code})")));
+        assert!(call("card_done", json!({ "id": c["id"], "proof": "x" })).await.ends_with(&format!("({code})")));
+    }
+    let c = ask(&agent, "POST", "/api/cards", json!({ "title": "Mine" })).await;
+    let path = format!("/api/cards/{}", c["id"].as_str().unwrap());
+    for proof in [json!({}), json!({ "proof": null }), json!({ "proof": "" }), json!({ "proof": "  " })] {
+        let mut body = proof.clone();
+        body["column"] = json!("done");
+        assert_eq!(ask(&agent, "PATCH", &path, body.clone()).await["error"], "needs_proof", "{proof}");
+        body["id"] = c["id"].clone();
+        assert!(call("card_update", body).await.ends_with("(needs_proof)"), "{proof}");
+    }
+    assert_eq!(ask(&agent, "PATCH", &path, json!({ "column": "done", "proof": "Seen" })).await["column"], "done");
+    assert_eq!(ask(&agent, "PATCH", &path, json!({ "proof": null })).await["error"], "needs_proof");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn disconnecting_leaves_the_example_as_the_person_left_it() {
     let t = Temp::new();
@@ -361,7 +398,7 @@ async fn the_fields_of_a_card_survive_the_previous_version() {
     ask(&r, "POST", "/api/cards", full("Only Ana", json!({ "assignee": "Ana", "tags": ["needs-ana"] }))).await;
     ask(&r, "POST", "/api/cards", json!({ "title": "Draft", "for": "agent" })).await;
     let mut ids = std::collections::HashMap::new();
-    for title in ["Put away", "Put away and reopened", "Commented", "Deleted there"] {
+    for title in ["Put away", "Put away and reopened", "Commented", "Deleted there", "Finished twice"] {
         let c = ask(&r, "POST", "/api/cards", json!({ "title": title, "column": "done", "proof": "Seen on the wall" })).await;
         let id = c["id"].as_str().unwrap().to_string();
         ask(&r, "POST", &format!("/api/cards/{id}/comments"), json!({ "text": format!("About {title}") })).await;
@@ -380,6 +417,9 @@ async fn the_fields_of_a_card_survive_the_previous_version() {
     assert_eq!(there.as_array().unwrap().len(), new.as_array().unwrap().len() + 2, "what was in the archive shows in Done");
     ask(&r, "PATCH", &format!("/api/cards/{}", ids["Put away and reopened"]), json!({ "column": "next" })).await;
     ask(&r, "PATCH", &format!("/api/cards/{}", ids["Commented"]), json!({ "note": "Edited there" })).await;
+    for column in ["next", "done"] {
+        ask(&r, "PATCH", &format!("/api/cards/{}", ids["Finished twice"]), json!({ "column": column })).await;
+    }
     ask(&r, "DELETE", &format!("/api/cards/{}", ids["Deleted there"]), json!({})).await;
     for (title, column) in [("Full", "next"), ("Waits", "waiting"), ("Only Ana", "next"), ("Draft", "next")] {
         let c = by(&there, title);
@@ -409,6 +449,8 @@ async fn the_fields_of_a_card_survive_the_previous_version() {
     assert_eq!((c["comments"].as_i64(), c["proof"].as_str()), (Some(1), Some("Seen on the wall")));
     let said = raw(r.1, "GET", &format!("/api/cards/{}/comments", ids["Commented"]), &[], None).await.json();
     assert_eq!(said["comments"][0]["text"], "About Commented");
+    let c = by(&now, "Finished twice");
+    assert!(c["column"] == "done" && c.get("proof").is_none(), "the proof was of the first time: {c}");
     let c = by(&now, "Put away and reopened");
     assert!(c["column"] == "next" && c.get("proof").is_none() && c.get("archived").is_none(), "{c}");
     let kept = raw(r.1, "GET", "/api/archive", &[], None).await.json();
@@ -419,6 +461,8 @@ async fn the_fields_of_a_card_survive_the_previous_version() {
     for table in ["comments", "history"] {
         assert_eq!(c.query_row(&format!("SELECT count(*) FROM {table} WHERE card=?1"), [&ids["Deleted there"]], |r| r.get::<_, i64>(0)).unwrap(), 0, "{table}");
     }
+    assert_eq!(c.query_row("SELECT count(*) FROM events WHERE instr(body,'About Deleted there')>0", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    drop(c);
     let r = start(&t.0, &[]);
     assert_eq!(cards(&r, "studio").await, before[1]);
 }

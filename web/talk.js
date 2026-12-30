@@ -49,7 +49,13 @@ export function comments(card, { read, write, erase, explain }) {
       problem.textContent = text.value.trim() ? "" : t("needComment");
       if (!text.value.trim()) return text.focus();
       go.disabled = true;
-      try { await write(text.value.trim()); text.value = ""; await load(); } catch (error) { problem.textContent = explain(error); }
+      const sent = text.value;
+      try {
+        await write(sent.trim());
+        // What was typed while it was on its way is the beginning of the next one.
+        if (text.value.startsWith(sent)) text.value = text.value.slice(sent.length).trimStart();
+        await load();
+      } catch (error) { problem.textContent = explain(error); }
       go.disabled = false;
       text.focus();
     },

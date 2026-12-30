@@ -70,6 +70,14 @@ export function isLoopback(value) {
   const url = safeUrl(value);
   return !!url && /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/.test(new URL(url).hostname);
 }
+/** The whole text is one address. */
+export const isLink = (value) => typeof value === "string" && !/\s/.test(value.trim()) && !!safeUrl(value.trim());
+/** The first address in a text, or null. In a sentence, the punctuation after it is not part of it. */
+export function linkIn(value) {
+  if (isLink(value)) return safeUrl(value.trim());
+  for (const word of String(value ?? "").split(/\s+/)) { const url = /^https?:\/\//i.test(word) && safeUrl(word.replace(/[.,;:!?)\]]+$/, "")); if (url) return url; }
+  return null;
+}
 /** A link that opens in a new tab, or null when the address is not acceptable. */
 export function externalLink(url, props, ...children) {
   const href = safeUrl(url);
