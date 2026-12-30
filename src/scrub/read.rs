@@ -125,7 +125,7 @@ pub fn tagged(p: &Page, from: usize) -> Option<(usize, usize)> {
         return Some((start, data.find("]]>").map_or(p.text.len(), |n| start + n)));
     }
     // The text may have been cut before the end of the tag.
-    let Some(end) = rest.find('<') else { return Some((from, p.line(start))).filter(|_| !rest.starts_with(' ')) };
+    let Some(end) = rest.find('<') else { return (!rest.starts_with(' ')).then_some((from, p.line(start))) };
     let closes = rest[end + 1..].trim_start_matches('\\').strip_prefix('/').is_some_and(|r| r.starts_with(tag));
     closes.then_some((from, from + end))
 }
