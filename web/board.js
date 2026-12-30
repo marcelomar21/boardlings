@@ -497,7 +497,13 @@ function renderStored() {
     Object.assign(sought, { key, asked, found: sought.asked === asked ? sought.found : [] });
     clearTimeout(sought.wait);
     if (key) sought.wait = setTimeout(async () => {
-      const found = await Promise.all(places.map(async (space) => ({ space, n: await act.read(space, words, 0).then((page) => page.total, () => 0) })));
+      let found;
+      try {
+        found = await Promise.all(places.map(async (space) => ({ space, n: await act.read(space, words, 0).then((page) => page.total, () => 0) })));
+      } catch (_) {
+        // Network error: keep previous results so the line doesn't disappear
+        found = sought.found;
+      }
       if (sought.key === key) { sought.found = found.filter((x) => x.n); renderStored(); }
     }, 200);
   }
