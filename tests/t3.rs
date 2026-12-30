@@ -339,6 +339,22 @@ async fn what_is_left_to_revoke_stays_until_the_person_acts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_look_that_was_on_its_way_does_not_bring_the_old_address_back() {
+    let (old, new) = (t3_code().await, t3_code().await);
+    let b = board(Setup { t3: Some(old.port), look_again: Some(20), background: true, ..Default::default() }).await;
+    b.until("found", |b| b["t3"]["origin"] == old.origin.as_str()).await;
+    // From now on there is always a look at the old address under way.
+    old.set(|f| f.slow_doors = Duration::from_millis(200));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let r = b.send("POST", "/api/t3/find", json!({ "origin": new.origin })).await.json();
+    assert_eq!(r["origin"], new.origin.as_str());
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(b.state().await["t3"]["origin"], new.origin.as_str());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn connecting_ends_the_example_and_survives_a_restart() {
     let f = t3_code().await;
     f.set(|f| f.threads = vec![thread("a", "running", json!({}))]);
@@ -351,8 +367,8 @@ async fn connecting_ends_the_example_and_survives_a_restart() {
     }
     assert_eq!(b.state().await["demo"], true);
     b.get(&f.approve(&sign_in(&b).await)).await;
-    let s = b.until("connected", |b| b["t3"]["state"] == "connected" && b["demo"] == false).await;
-    assert_eq!((s["demo"].as_bool(), s["cards"].as_array().unwrap().len()), (Some(false), 1));
+    // The answer reads the cards before the state, so it may say connected a moment before it has them.
+    b.until("connected", |b| b["t3"]["state"] == "connected" && b["demo"] == false && b["cards"].as_array().unwrap().len() == 1).await;
     let dir = b.dir.clone();
     // Two programs never share a folder: the first one ends, and only then the second one opens.
     tokio::task::spawn_blocking(move || drop(life)).await.unwrap();

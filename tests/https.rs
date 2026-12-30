@@ -120,6 +120,17 @@ async fn reads_a_t3_code_somewhere_else() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn reads_it_without_the_list_of_machines() {
+    let f = served(good()).await;
+    f.set(|f| (f.links_fail, f.threads) = (true, vec![thread("a", "running", json!({ "title": "there" }))]));
+    let b = joined(&f).await;
+    b.until("the conversation", |b| b["cards"].as_array().unwrap().iter().any(|c| c["title"] == "there")).await;
+    f.far("m-attic", "Attic", Far { threads: vec![thread("a", "running", json!({ "title": "attic chat" }))], ..Default::default() });
+    f.set(|f| f.links_fail = false);
+    b.until("both", |b| b["cards"].as_array().unwrap().len() == 2 && b["cards"].as_array().unwrap().iter().any(|c| c["title"] == "attic chat")).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bad_certificate_gets_nothing() {
     let other = authority().0;
     for (why, with) in [("expired", certificate(&TRUSTED, "localhost", 2021)), ("made for another name", certificate(&TRUSTED, "t3.example.com", 2090)), ("signed by nobody we know", certificate(&other, "localhost", 2090))] {

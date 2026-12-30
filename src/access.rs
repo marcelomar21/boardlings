@@ -4,7 +4,8 @@ use crate::spaces::no_space;
 use crate::store::{add_column, fail, Res};
 use crate::util::{self, lock};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
-use std::collections::HashMap;
+use serde_json::json;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Mutex;
 use tokio::sync::watch;
@@ -28,6 +29,10 @@ pub fn project_key(machine: &str, project: &str) -> String {
 /// The machine in a name made by `project_key`.
 pub fn machine_in(key: &str) -> &str {
     key.split_once(OF).map_or("", |k| k.0)
+}
+/// The project in it.
+pub fn project_in(key: &str) -> &str {
+    key.split_once(OF).map_or(key, |k| k.1)
 }
 
 /// What is known about an agent key. The key itself is not.
@@ -238,6 +243,21 @@ impl Access {
     }
     pub fn set_connected(&self, token: &str, machine: &str) -> Res<()> {
         lock(&self.con).execute("INSERT INTO t3_machines VALUES('connected',?1) ON CONFLICT(k) DO UPDATE SET v=?1", [format!("{} {machine}", util::sha(token))])?;
+        Ok(())
+    }
+    /// When each of the other machines last answered, by id.
+    pub fn seen(&self) -> Res<BTreeMap<String, String>> {
+        let kept: Option<String> = lock(&self.con).query_row("SELECT v FROM t3_machines WHERE k='seen'", [], |r| r.get(0)).optional()?;
+        Ok(kept.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+    }
+    /// In place of what was kept before.
+    pub fn keep_seen(&self, seen: &BTreeMap<&str, &str>) -> Res<()> {
+        let c = lock(&self.con);
+        if seen.is_empty() {
+            c.execute("DELETE FROM t3_machines WHERE k='seen'", [])?;
+        } else {
+            c.execute("INSERT INTO t3_machines VALUES('seen',?1) ON CONFLICT(k) DO UPDATE SET v=?1", [json!(seen).to_string()])?;
+        }
         Ok(())
     }
     /// Where the T3 Code projects go, by `project_key`. One that is not here goes to the main space.

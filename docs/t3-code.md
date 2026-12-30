@@ -26,7 +26,7 @@ Paste the address T3 Code shows under Settings, Sharing & access, with or withou
 - `https://`, at any name. Use it for a T3 Code on another computer.
 - `http://`, only for `localhost`, `127.0.0.1` and `[::1]`. To another computer the access would travel unprotected, so it is refused.
 
-Over https, the certificate says who is on the other side. It has to be in date, made for that name, and trusted by the system Boardlings runs on. There is no option to skip that. A certificate authority of your own works once the system trusts it, or with its file in `SSL_CERT_FILE`.
+Over https, the certificate says who is on the other side. It has to be in date, made for that name, and trusted by the system Boardlings runs on. There is no option to skip that. A certificate authority of your own works once the system trusts it, or with its file in `SSL_CERT_FILE`. The list of trusted certificates is read once, so after adding one start Boardlings again.
 
 Boardlings holds one connection. To change the address of a connected board, it first looks at the new address, without the token. Only if T3 Code answers there does it give back the old access, take its conversations off the board and wait for your approval at the new address. The old token never goes to the new address. If the old T3 Code does not answer, the board says that the access has to be removed there. Only the person at the board can do this, never an agent with a key, and a key does not learn an https address.
 
@@ -38,6 +38,7 @@ T3 Code can be linked to other machines. Boardlings asks it which ones, every 15
 - Under **T3 Code**, on the board, are the machines, how each one is, and which space each of its projects goes to. Ids may repeat between machines: a project is always the project of one machine. A new project goes to the main space.
 - **A machine that stops answering** holds up nobody. After two silences its cards stay, marked with the time of the last contact. They do not count as working nor as needing you. When it answers again they go on. The same happens when its link expires: approve it again in T3 Code.
 - **A machine you unlink** in T3 Code takes its cards along. Not being able to read the list of machines is not that: everything stays.
+- **When the list does not come** right after an approval, the conversations of the connected machine are read all the same. Those of a project that has a chosen space wait for the list: it says whose choice that is.
 - Limits: 16 machines, and for each one 500 conversations, 8 MB and 30 seconds a reading. Each machine is read every 15 seconds, or less often when it is slow or does not answer, up to a minute apart.
 
 If you connect Boardlings to the T3 Code of another one of these machines, the choices of spaces stay with the machine they belong to.
