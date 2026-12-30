@@ -27,7 +27,7 @@ async fn a_whole_sign_in() {
     let r = b.at("", "POST", "/signin", Some(json!({}))).await;
     let url = r.json()["url"].as_str().unwrap().to_string();
     let q = query(&url);
-    for (k, v) in [("flow", "web"), ("response_type", "code"), ("client_id", CLIENT), ("redirect_uri", "https://board.example/signin/back"), ("scope", "openid email"), ("code_challenge_method", "S256")] {
+    for (k, v) in [("flow", "web"), ("response_type", "code"), ("client_id", CLIENT), ("redirect_uri", "https://board.example/signin/back"), ("scope", "openid email profile"), ("code_challenge_method", "S256")] {
         assert_eq!(q[k], v, "{k}");
     }
     assert!(!q.contains_key("prompt") && q["state"].len() >= 32 && q["nonce"].len() >= 32 && q["state"] != q["nonce"]);

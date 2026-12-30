@@ -71,15 +71,15 @@ fn run(a: &App, space: &Space, who: &Actor, sees: &Sees, name: &str, args: &Valu
             return Ok(json!({ "now": b["now"], "cards": b["cards"], "agents": b["agents"] }));
         }
         "card_add" => space.store.create(who, &fields)?,
-        "card_update" => space.store.edit(id, &fields)?,
+        "card_update" => space.store.edit(who, id, &fields)?,
         "card_done" => {
             fields["column"] = json!("done");
-            space.store.edit(id, &fields)?
+            space.store.edit(who, id, &fields)?
         }
         "work_start" => space.store.work(who, id, &args["step"])?,
         _ => space.store.stop_work(who, id)?,
     };
-    Ok(json!(c))
+    a.card(sees, &c)
 }
 /// `None` for a notification, which has no answer.
 pub fn answer(a: &App, space: &Space, who: &Actor, sees: &Sees, m: &Value) -> Option<Value> {

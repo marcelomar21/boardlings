@@ -119,6 +119,12 @@ pub struct Card {
     /// T3 Code sent no title, so the one here is ours.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untitled: bool,
+    /// Who made the card, and who changed it last, when that is known. They are in a column of their own: a version that does not know them
+    /// writes `data` again without them. What leaves the server goes through `App::sign` first, which turns people into names.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub made_by: Option<Who>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub changed_by: Option<Who>,
 }
 impl Card {
     pub fn new(id: String, source: Source, title: String, column: Column) -> Self {
@@ -144,11 +150,13 @@ impl Card {
             t3_project: None,
             example: vec![],
             untitled: false,
+            made_by: None,
+            changed_by: None,
         }
     }
-    /// The same to someone looking at the board: when it was made or last touched does not count.
+    /// The same to someone looking at the board: when it was made or last touched, and by whom, does not count.
     fn looks_like(&self, o: &Card) -> bool {
-        Card { created_at: o.created_at.clone(), updated_at: o.updated_at.clone(), version: o.version, t3_project: o.t3_project.clone(), ..self.clone() } == *o
+        Card { created_at: o.created_at.clone(), updated_at: o.updated_at.clone(), version: o.version, t3_project: o.t3_project.clone(), changed_by: o.changed_by.clone(), ..self.clone() } == *o
     }
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -194,8 +202,32 @@ impl Agent {
 /// Who is making a change.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Actor {
-    You,
+    /// A person, by the id of their account on the list. `None`: at this computer, or with the access key.
+    You(Option<String>),
     Agent(String),
+}
+impl Actor {
+    fn who(&self) -> Option<Who> {
+        match self {
+            Actor::You(id) => id.clone().map(|id| Who::Person { id }),
+            Actor::Agent(name) => Some(Who::Agent { name: name.clone() }),
+        }
+    }
+}
+/// Somebody who can be told apart, as the board keeps them.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Who {
+    Person { id: String },
+    Agent { name: String },
+}
+/// The column `authors` of a card.
+#[derive(Serialize, Deserialize)]
+struct Authors {
+    made: Option<Who>,
+    changed: Option<Who>,
+    /// The version of the card that `changed` is about. A version of the program that does not know this column raises the other one alone.
+    version: i64,
 }
 
 pub const TITLE: usize = 200;
@@ -258,8 +290,17 @@ fn event(t: &Transaction, evs: &mut Events, source: Option<Source>, kind: &str, 
     Ok(())
 }
 fn find(t: &Connection, id: &str) -> Res<Option<Card>> {
-    let d: Option<String> = t.query_row("SELECT data FROM cards WHERE id=?1", [id], |r| r.get(0)).optional()?;
-    Ok(d.map(|d| serde_json::from_str(&d)).transpose()?)
+    let found = t.query_row("SELECT data,authors FROM cards WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    found.map(|(data, authors)| whole(data, authors)).transpose()
+}
+/// A card with who made it and who changed it.
+fn whole(data: String, authors: Option<String>) -> Res<Card> {
+    let mut c: Card = serde_json::from_str(&data)?;
+    if let Some(a) = authors.and_then(|a| serde_json::from_str::<Authors>(&a).ok()) {
+        c.changed_by = a.changed.filter(|_| a.version == c.version);
+        c.made_by = a.made;
+    }
+    Ok(c)
 }
 fn card(t: &Connection, id: &str) -> Res<Card> {
     find(t, id)?.ok_or(Fail(404, "not_found", "This card does not exist.".into()))
@@ -269,7 +310,12 @@ fn put(t: &Transaction, c: &Card) -> Res<()> {
     if let Some(p) = &c.t3_project {
         data["t3Project"] = json!(p);
     }
-    t.execute("INSERT INTO cards(id,source,data) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET data=?3", params![c.id, c.source.key(), data.to_string()])?;
+    if let Some(o) = data.as_object_mut() {
+        o.retain(|k, _| k != "madeBy" && k != "changedBy");
+    }
+    let authors = Authors { made: c.made_by.clone(), changed: c.changed_by.clone(), version: c.version };
+    let authors = (authors.made.is_some() || authors.changed.is_some()).then(|| serde_json::to_string(&authors)).transpose()?;
+    t.execute("INSERT INTO cards(id,source,data,authors) VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET data=?3, authors=?4", params![c.id, c.source.key(), data.to_string(), authors])?;
     Ok(())
 }
 fn agent(t: &Connection, id: &str) -> Res<Option<Agent>> {
@@ -340,11 +386,12 @@ fn drop_agent(t: &Transaction, evs: &mut Events, source: Source, id: &str) -> Re
     }
     Ok(())
 }
-/// Names what happened to a card, stores it and announces it.
-fn save(t: &Transaction, evs: &mut Events, old: &Card, new: &mut Card) -> Res<()> {
+/// Names what happened to a card, stores it and announces it. `who`: whose change it is. `None`: the board itself, or the place a card mirrors.
+fn save(t: &Transaction, evs: &mut Events, who: Option<&Actor>, old: &Card, new: &mut Card) -> Res<()> {
     if old.looks_like(new) {
         return Ok(());
     }
+    new.changed_by = who.and_then(Actor::who);
     new.version = old.version + 1;
     put(t, new)?;
     let kind = match (old.column, new.column) {
@@ -444,6 +491,7 @@ impl Store {
         )?;
         // The agent that made the card. Empty for the others, and for cards from before this column.
         add_column(&c, "cards", "maker", "TEXT")?;
+        add_column(&c, "cards", "authors", "TEXT")?;
         rename_agents(&mut c)?;
         Ok(Self { con: Mutex::new(c), live: broadcast::channel(256).0 })
     }
@@ -482,7 +530,8 @@ impl Store {
     pub fn view(&self, t3: bool) -> Res<Value> {
         let mut c = lock(&self.con);
         let t = c.transaction()?;
-        let cards: Vec<Card> = all(&t, "SELECT data FROM cards WHERE ?1 OR source<>'t3' ORDER BY ord", [t3])?;
+        let rows: Vec<_> = t.prepare("SELECT data,authors FROM cards WHERE ?1 OR source<>'t3' ORDER BY ord")?.query_map([t3], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        let cards = rows.into_iter().map(|(data, authors)| whole(data, authors)).collect::<Res<Vec<_>>>()?;
         let agents: Vec<Agent> = all(&t, "SELECT data FROM agents WHERE ?1 OR source<>'t3' ORDER BY rowid", [t3])?;
         Ok(json!({ "seq": seq(&t)?, "now": util::now(), "cards": cards, "agents": agents }))
     }
@@ -515,7 +564,7 @@ impl Store {
     // ---- your cards and the agents' ----
     pub fn create(&self, who: &Actor, body: &Value) -> Res<Card> {
         self.change(|t, evs| {
-            let source = if matches!(who, Actor::You) { Source::You } else { Source::Agent };
+            let source = if matches!(who, Actor::You(_)) { Source::You } else { Source::Agent };
             let mut c = Card::new(util::new_id(), source, String::new(), Column::Next);
             if body.get("title").is_none() {
                 return fail(422, "no_title", "Give the card a title.");
@@ -526,6 +575,7 @@ impl Store {
                 return fail(422, "board_full", "The board is full. Delete some cards first.");
             }
             c.done_at = (c.column == Column::Done).then(util::now);
+            c.made_by = who.who();
             put(t, &c)?;
             if let Actor::Agent(name) = who {
                 t.execute("UPDATE cards SET maker=?2 WHERE id=?1", [&c.id, name])?;
@@ -534,7 +584,7 @@ impl Store {
             Ok(c)
         })
     }
-    pub fn edit(&self, id: &str, body: &Value) -> Res<Card> {
+    pub fn edit(&self, who: &Actor, id: &str, body: &Value) -> Res<Card> {
         self.change(|t, evs| {
             let old = card(t, id)?;
             writable(&old)?;
@@ -555,7 +605,7 @@ impl Store {
                 }
             }
             touch(t, &c)?;
-            save(t, evs, &old, &mut c)?;
+            save(t, evs, Some(who), &old, &mut c)?;
             Ok(c)
         })
     }
@@ -593,7 +643,7 @@ impl Store {
             }
             // An agent is in one place at a time.
             if let Some(other) = agent(t, &me.id)?.and_then(|a| a.card).filter(|c| c != id) {
-                stop(t, evs, &other, State::Idle, None)?;
+                stop(t, evs, Some(who), &other, State::Idle, None)?;
             }
             let mut c = old.clone();
             c.agent = Some(me.clone());
@@ -601,7 +651,7 @@ impl Store {
             c.reason = None;
             c.updated_at = util::now();
             touch(t, &c)?;
-            save(t, evs, &old, &mut c)?;
+            save(t, evs, Some(who), &old, &mut c)?;
             put_agent(t, evs, Source::Agent, &Agent { worker: me, card: Some(id.into()), seen_at: util::now(), said: None })?;
             Ok(c)
         })
@@ -616,7 +666,7 @@ impl Store {
                 }
             }
             touch(t, &c)?;
-            stop(t, evs, id, State::Idle, None)?;
+            stop(t, evs, Some(who), id, State::Idle, None)?;
             card(t, id)
         })
     }
@@ -631,7 +681,7 @@ impl Store {
                     continue;
                 }
                 if let Some(c) = a.card.take() {
-                    stop(t, evs, &c, State::Away, Some(Said::Silent))?;
+                    stop(t, evs, None, &c, State::Away, Some(Said::Silent))?;
                     a.tell(Some(Said::Silent));
                 }
                 if !known || quiet > GONE_S {
@@ -657,7 +707,7 @@ impl Store {
             for mut c in cards {
                 match old.remove(&c.id) {
                     Some(o) => {
-                        save(t, evs, &o, &mut c)?;
+                        save(t, evs, None, &o, &mut c)?;
                         // Not in what `save` compares: nobody sees it.
                         if c.t3_project != o.t3_project {
                             t.execute("UPDATE cards SET data=json_set(data,'$.t3Project',?2) WHERE id=?1", params![c.id, c.t3_project])?;
@@ -799,7 +849,7 @@ impl Store {
             f(&mut c);
             c.updated_at = util::now();
             c.done_at = (c.column == Column::Done).then(|| old.done_at.clone().unwrap_or_else(util::now));
-            save(t, evs, &old, &mut c)?;
+            save(t, evs, None, &old, &mut c)?;
             match (&old.agent, c.agent) {
                 (_, Some(w)) => put_agent(t, evs, Source::Demo, &Agent { worker: w, card: Some(c.id), seen_at: c.updated_at, said: None }),
                 (Some(w), None) => {
@@ -833,7 +883,7 @@ fn touch(t: &Transaction, c: &Card) -> Res<()> {
     }
     Ok(())
 }
-fn stop(t: &Transaction, evs: &mut Events, id: &str, state: State, said: Option<Said>) -> Res<()> {
+fn stop(t: &Transaction, evs: &mut Events, who: Option<&Actor>, id: &str, state: State, said: Option<Said>) -> Res<()> {
     let Some(old) = find(t, id)? else { return Ok(()) };
     let mut c = old.clone();
     detach(t, evs, &mut c, state, said)?;
@@ -841,5 +891,5 @@ fn stop(t: &Transaction, evs: &mut Events, id: &str, state: State, said: Option<
         c.column = Column::Next;
     }
     c.updated_at = util::now();
-    save(t, evs, &old, &mut c)
+    save(t, evs, who, &old, &mut c)
 }

@@ -176,7 +176,7 @@ async fn a_folder_of_the_version_before_loses_the_nicknames_before_t3_code_answe
     let before = store::Store::open(Some(&file)).unwrap();
     before.mirror(store::Source::T3, t3::to_cards(&rows, &HashMap::new(), util::now_s())).unwrap();
     // A card of the person that says the same words is theirs.
-    before.create(&store::Actor::You, &json!({ "title": "claudeAgent_corner_desk" })).unwrap();
+    before.create(&store::Actor::You(None), &json!({ "title": "claudeAgent_corner_desk" })).unwrap();
     drop(before);
     let sql = rusqlite::Connection::open(&file).unwrap();
     sql.execute_batch(

@@ -697,7 +697,7 @@ async fn a_sign_in_is_set_up_from_the_terminal() {
     let (ok, said) = run(&t.0, &["people", "release", "bo@example.com"]);
     assert!(ok && said.contains("signed out of every device") && !run(&t.0, &["people", "release", "nobody@example.com"]).0, "{said}");
     assert_eq!(ask().await, 401);
-    assert!(matches!(access.open_session("bo@example.com", "https://made-up.example", "a new account").unwrap(), boardlings::people::Opened::In(_)));
+    assert!(matches!(access.open_session("bo@example.com", "https://made-up.example", "a new account", None).unwrap(), boardlings::people::Opened::In(_)));
     assert!(run(&t.0, &["people", "remove", "bo@example.com"]).0 && !run(&t.0, &["people", "remove", "bo@example.com"]).0);
     assert_eq!(ask().await, 401);
     // Another start with the same options finds the board. One that asks for something else is told so.
@@ -956,14 +956,37 @@ async fn a_folder_with_people_goes_to_the_version_before_and_back() {
     let access = boardlings::access::Access::open(Some(&t.0.join(paths::DATABASE))).unwrap();
     let (ana, bo) = (open_session(&access, "ana@example.com"), open_session(&access, "bo@example.com"));
     let ask = async |r: &Running, s: &str| raw(r.1, "GET", "/api/board?space=all", &[("Host", "board.example"), ("Cookie", &format!("boardlings_session={s}; __Host-boardlings_session={s}"))], None).await;
+    // Two cards that say who wrote them, before the version that does not know it.
+    let ana_id = access.person("ana@example.com").unwrap().unwrap().id;
+    let by = |c: &serde_json::Value| (c["madeBy"]["kind"].clone(), c["changedBy"]["kind"].clone());
+    let ids: Vec<String> = {
+        let store = boardlings::store::Store::open(Some(&t.0.join(paths::DATABASE))).unwrap();
+        let ana = boardlings::store::Actor::You(Some(ana_id));
+        let mut ids = vec![];
+        for title in ["Changed there", "Left alone"] {
+            let id = store.create(&ana, &json!({ "title": title })).unwrap().id;
+            store.edit(&ana, &id, &json!({ "note": "By Ana" })).unwrap();
+            ids.push(id);
+        }
+        ids
+    };
     let r = start_with(&old, &t.0, &locked);
     assert_eq!((ask(&r, &ana).await.status, ask(&r, &bo).await.status), (401, 401));
+    drop(r);
+    let r = start_with(&old, &t.0, &[]);
+    assert_eq!(raw(r.1, "PATCH", &format!("/api/cards/{}", ids[0]), &page, Some("{\"note\":\"By somebody without a name\"}")).await.status, 200);
+    let before = raw(r.1, "GET", "/api/board?space=all", &[], None).await.json()["cards"].clone();
+    assert_eq!(before.as_array().unwrap().len(), 4);
     drop(r);
     let r = start_with(&old, &t.0, &[]);
     assert_eq!(raw(r.1, "GET", "/api/board?space=all", &[], None).await.json()["cards"], before, "nothing was lost and nothing was mixed");
     drop(r);
     let r = launch(program(exe(), &t.0, &[&locked[..], &["--sign-in", "http://127.0.0.1:9/accounts", "--client-id", "board", "--no-open"]].concat()).env("BOARDLINGS_CLIENT_SECRET", "made-up"));
-    assert_eq!(ask(&r, &ana).await.json()["cards"].as_array().unwrap().len(), before.as_array().unwrap().len());
+    let cards = ask(&r, &ana).await.json()["cards"].clone();
+    assert_eq!(cards.as_array().unwrap().len(), before.as_array().unwrap().len());
+    // Who made it stays. Who changed it last is not known where that version changed it, and Ana does not get the blame.
+    let of = |id: &str| by(cards.as_array().unwrap().iter().find(|c| c["id"] == id).unwrap());
+    assert_eq!((of(&ids[0]), of(&ids[1])), ((json!("you"), json!(null)), (json!("you"), json!("you"))));
     assert!(titles(&ask(&r, &bo).await.json()) == ["Only in the studio"]);
     drop(r);
 

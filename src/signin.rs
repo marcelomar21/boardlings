@@ -62,6 +62,8 @@ struct Provider {
     keys: Vec<Value>,
     /// The secret goes in the header. Otherwise, in the form.
     basic: bool,
+    /// What is asked for: the address, and the name where the provider knows how to give it.
+    scope: &'static str,
 }
 #[derive(Default)]
 struct Known {
@@ -138,9 +140,11 @@ impl SignIn {
         let ways = d["token_endpoint_auth_methods_supported"].as_array();
         // The standard says that a provider that does not tell takes the header.
         let basic = ways.is_none_or(|w| w.iter().any(|w| w == "client_secret_basic"));
+        let named = d["scopes_supported"].as_array().is_none_or(|s| s.iter().any(|s| s == "profile"));
+        let scope = if named { "openid email profile" } else { "openid email" };
         let keys_at = at("jwks_uri")?;
         let keys = self.keys(&keys_at).await?;
-        Ok(Provider { issuer: issuer.into(), authorize: authorize.into(), token: at("token_endpoint")?, keys_at, keys, basic })
+        Ok(Provider { issuer: issuer.into(), authorize: authorize.into(), token: at("token_endpoint")?, keys_at, keys, basic, scope })
     }
     /// The provider, as it described itself in the last hour. When it does not answer, an older description will do.
     async fn provider(&self) -> Result<Provider, Entry> {
@@ -184,7 +188,7 @@ impl SignIn {
             ("response_type", "code"),
             ("client_id", self.config.client.as_str()),
             ("redirect_uri", back.as_str()),
-            ("scope", "openid email"),
+            ("scope", p.scope),
             ("state", state.as_str()),
             ("nonce", nonce.as_str()),
             ("code_challenge", challenge.as_str()),
@@ -206,8 +210,8 @@ impl SignIn {
         let all = [parts.next()?.into(), parts.next()?.into(), parts.next()?.into()];
         (until > util::now_s()).then_some(all)
     }
-    /// The email address and the account of whoever came back, once everything about the answer was checked.
-    async fn finish(&self, cookie: Option<&str>, q: &HashMap<String, String>) -> Result<(String, String), Entry> {
+    /// Whoever came back, once everything about the answer was checked.
+    async fn finish(&self, cookie: Option<&str>, q: &HashMap<String, String>) -> Result<Came, Entry> {
         let [state, nonce, verifier] = cookie.and_then(|c| self.kept(c)).ok_or(Entry::OldLink)?;
         // Nothing is asked of the provider for an answer that this browser did not start.
         if q.get("state") != Some(&state) {
@@ -257,6 +261,14 @@ impl SignIn {
     }
 }
 
+/// Somebody the provider vouches for.
+#[derive(Debug, PartialEq)]
+pub struct Came {
+    pub email: String,
+    /// The `sub`. See `Access::open_session`.
+    pub account: String,
+    pub name: Option<String>,
+}
 /// Why an id token is not accepted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum No {
@@ -320,8 +332,8 @@ fn signed(key: &Value, alg: &str, text: &[u8], signature: &[u8]) -> Option<bool>
     }
     Some(signature::RsaPublicKeyComponents { n: number("n")?, e: number("e")? }.verify(rsa, text, signature).is_ok())
 }
-/// Checks an id token as the standard asks, and gives the email address in it and the name of the account. The signature comes first: nothing else is believed before.
-pub fn check(token: &str, keys: &[Value], issuer: &str, client: &str, nonce: &str, now: i64) -> Result<(String, String), No> {
+/// Checks an id token as the standard asks, and gives whoever it is about. The signature comes first: nothing else is believed before.
+pub fn check(token: &str, keys: &[Value], issuer: &str, client: &str, nonce: &str, now: i64) -> Result<Came, No> {
     let part = |s: &str| URL_SAFE_NO_PAD.decode(s).ok();
     let object = |s: &str| part(s).and_then(|b| serde_json::from_slice::<Value>(&b).ok()).filter(Value::is_object).ok_or(No::Shape);
     let (text, mark) = token.rsplit_once('.').ok_or(No::Shape)?;
@@ -369,7 +381,7 @@ pub fn check(token: &str, keys: &[Value], issuer: &str, client: &str, nonce: &st
     }
     // The standard asks for one, of up to 255 characters.
     let account = c["sub"].as_str().filter(|s| !s.trim().is_empty() && s.len() <= 255).ok_or(No::Subject)?;
-    Ok((email, account.into()))
+    Ok(Came { email, account: account.into(), name: c["name"].as_str().map(String::from) })
 }
 
 /// The secret of the client, from a file or from the environment: never on the command line, where every user of the computer can read it.
@@ -438,7 +450,7 @@ pub(crate) async fn back(State(a): State<Arc<App>>, h: HeaderMap, Query(q): Quer
     let cookies = h.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';'));
     let cookie = cookies.filter_map(|p| p.trim().split_once('=')).find(|c| c.0 == COOKIE).map(|c| c.1);
     let done = match s.finish(cookie, &q).await {
-        Ok((email, account)) => match a.access.open_session(&email, s.provider_name(), &account) {
+        Ok(c) => match a.access.open_session(&c.email, s.provider_name(), &c.account, c.name.as_deref()) {
             Ok(Opened::In(session)) => Ok(session),
             Ok(Opened::NotListed) => Err(Entry::NotListed),
             Ok(Opened::OtherAccount) => Err(Entry::OtherAccount),
@@ -468,7 +480,7 @@ pub(crate) async fn back(State(a): State<Arc<App>>, h: HeaderMap, Query(q): Quer
 
 // ---- the list, for the owners ----
 fn list(a: &App, sees: &Sees) -> Res<Json<Value>> {
-    let all: Vec<Value> = a.access.people()?.into_iter().map(|p| json!({ "email": p.email, "role": p.role(), "t3": p.t3, "spaces": p.spaces, "created": p.created, "linked": p.linked })).collect();
+    let all: Vec<Value> = a.access.people()?.into_iter().map(|p| json!({ "email": p.email, "name": p.name, "role": p.role(), "t3": p.t3, "spaces": p.spaces, "created": p.created, "linked": p.linked })).collect();
     Ok(Json(json!({ "people": all, "me": sees.person.as_ref().map(|p| &p.email), "signIn": a.signin.is_some() })))
 }
 /// Whoever asks on the board. An owner until the last moment: `people.rs` looks again in the step that writes.

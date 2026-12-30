@@ -130,7 +130,7 @@ async fn every_route_for_every_role() {
     let mut wrong = vec![];
     for (method, path, body, want) in TABLE {
         for (n, role) in ["nobody", "agent", "guest", "owner"].iter().enumerate() {
-            let card = |space: &str| b.app.spaces.get(space).unwrap().store.create(&boardlings::store::Actor::You, &json!({ "title": "A card" })).unwrap().id;
+            let card = |space: &str| b.app.spaces.get(space).unwrap().store.create(&boardlings::store::Actor::You(None), &json!({ "title": "A card" })).unwrap().id;
             let path = path.replace("{here}", &card("studio")).replace("{there}", &card("main"));
             b.app.access.set_person(CY, false, false, &["main".into()], By::Terminal).unwrap();
             let who = match *role {
@@ -473,4 +473,103 @@ async fn a_slow_guest_only_holds_up_themselves() {
 }
 async fn begins_owned(port: u16, cookie: String) -> tokio::net::TcpStream {
     begins(port, "POST", "/api/cards", ("Cookie", &cookie), "{\"title\":\"x\"}").await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_says_who_to_each_one() {
+    let (b, p) = with_guest(Setup { spare_key: true, ..Default::default() }).await;
+    let name = |name: &str| {
+        let name = json!(name);
+        p.set(|o| o.claims = Box::new(move |c| c["name"] = name.clone()));
+    };
+    // The provider says the name, and what nobody sees in it is left out. Without one, it is the beginning of the address.
+    name(" Ana\u{202e}\n Souza ");
+    let ana = b.inside(&p, ANA).await;
+    let bo = cookie(&b, BO);
+    b.app.access.set_person(CY, true, false, &[], By::Terminal).unwrap();
+    let cy = cookie(&b, CY);
+    let key = b.app.access.new_key("printer", false, "studio").unwrap();
+    let access_key = b.app.access.new_access_key().unwrap();
+    let spare = session(&b.at("", "POST", "/enter", Some(json!({ "key": access_key }))).await);
+    let (you, person, agent) = (json!({ "kind": "you" }), |n: &str| json!({ "kind": "person", "name": n }), json!({ "kind": "agent", "name": "printer" }));
+    let by = |c: &Value| (c["madeBy"].clone(), c["changedBy"].clone());
+
+    let (mut hers, mut his) = (line(&b, &ana, "all").await, line(&b, &bo, "studio").await);
+    let made = b.at(&ana, "POST", "/api/cards?space=studio", Some(json!({ "title": "Water the plants" }))).await.json();
+    assert_eq!(by(&made), (you.clone(), Value::Null));
+    let id = made["id"].as_str().unwrap().to_string();
+    let read = async |who: &str, space: &str| {
+        let r = b.at(who, "GET", &format!("/api/board?space={space}"), None).await;
+        let card = r.json()["cards"].as_array().unwrap().iter().find(|c| c["id"] == id.as_str()).cloned().unwrap();
+        by(&card)
+    };
+    let with_key = async || b.with_key(&key, "GET", "/api/board", json!({})).await.json()["cards"][0].clone();
+    for space in ["studio", "all"] {
+        assert_eq!((read(&ana, space).await.0, read(&bo, space).await.0, read(&spare, space).await.0), (you.clone(), person("Ana Souza"), person("Ana Souza")), "{space}");
+    }
+    assert_eq!(with_key().await["madeBy"], person("Ana Souza"));
+    assert!(hers.until("Water the plants").await.contains("\"madeBy\":{\"kind\":\"you\"}"));
+    assert!(his.until("Water the plants").await.contains("\"madeBy\":{\"kind\":\"person\",\"name\":\"Ana Souza\"}"));
+
+    // Each change is of whoever made it, and the card is still of the first one.
+    let change = json!({ "title": "Water every plant" });
+    assert_eq!(by(&b.at(&bo, "PATCH", &format!("/api/cards/{id}"), Some(change.clone())).await.json()), (person("Ana Souza"), you.clone()));
+    assert_eq!((read(&ana, "all").await, read(&bo, "all").await), ((you.clone(), person("bo")), (person("Ana Souza"), you.clone())));
+    assert!(hers.until("Water every plant").await.contains("\"changedBy\":{\"kind\":\"person\",\"name\":\"bo\"}"));
+    // Saying the same again changes nothing.
+    b.at(&ana, "PATCH", &format!("/api/cards/{id}?space=studio"), Some(change)).await;
+    assert_eq!(read(&ana, "studio").await.1, person("bo"));
+    let r = b.with_key(&key, "POST", &format!("/api/cards/{id}/work"), json!({ "step": "Filling the can" })).await.json();
+    assert_eq!(by(&r), (person("Ana Souza"), agent.clone()));
+    assert_eq!(read(&bo, "studio").await.1, agent);
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "card_update", "arguments": { "id": id, "note": "Both" } } });
+    assert_eq!(by(&b.with_key(&key, "POST", "/mcp", call).await.json()["result"]["structuredContent"]), (person("Ana Souza"), agent));
+    // The access key has no name, so nothing is said about who changed it.
+    assert_eq!(by(&b.at(&spare, "PATCH", &format!("/api/cards/{id}?space=studio"), Some(json!({ "note": "None" }))).await.json()), (person("Ana Souza"), Value::Null));
+
+    // Of whoever does not open their space, a guest only gets to know the name, and only once there is a card of theirs.
+    b.at(&cy, "POST", "/api/cards?space=main", Some(json!({ "title": "Not for a guest" }))).await;
+    let all = async |who: &str| b.at(who, "GET", "/api/board?space=all", None).await.body;
+    let before = all(&bo).await;
+    assert!(!before.contains("\"cy\"") && all(&ana).await.contains("\"cy\""));
+    b.at(&cy, "PATCH", &format!("/api/cards/{id}?space=studio"), Some(json!({ "note": "Seen" }))).await;
+    let ids: Vec<String> = b.app.access.people().unwrap().into_iter().map(|p| p.id).collect();
+    let after = all(&bo).await;
+    assert!(after.contains("\"changedBy\":{\"kind\":\"person\",\"name\":\"cy\"}"));
+    let heard = his.until("Seen").await;
+    for text in [&before, &after, &heard, &with_key().await.to_string()] {
+        assert!(!text.contains(ANA) && !text.contains(CY) && !ids.iter().any(|i| text.contains(i)), "{text}");
+    }
+
+    // Off the list, the name stays on the cards. Back on it with the same address, it is somebody new.
+    b.app.access.remove_person(CY, By::Terminal).unwrap();
+    assert_eq!(read(&ana, "studio").await.1, person("cy"));
+    b.app.access.set_person(CY, true, false, &[], By::Terminal).unwrap();
+    assert_eq!(read(&cookie(&b, CY), "studio").await.1, person("cy"));
+    // An owner sees which address each name is.
+    let list = b.at(&ana, "GET", "/api/people", None).await.json();
+    assert_eq!(list["people"].as_array().unwrap().iter().map(|p| json!([p["email"], p["name"]])).collect::<Vec<_>>(), [json!([ANA, "Ana Souza"]), json!([CY, "cy"]), json!([BO, "bo"])]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_accounts_a_card_says_nothing_new() {
+    let b = board(Setup::default()).await;
+    let key = b.app.access.new_key("printer", false, "main").unwrap();
+    // One that was made while there were accounts, by somebody who is still on the list.
+    b.app.access.set_person(ANA, true, false, &[], By::Terminal).unwrap();
+    let ana = b.app.access.person(ANA).unwrap().unwrap().id;
+    let store = &b.app.spaces.get("main").unwrap().store;
+    let old = store.create(&boardlings::store::Actor::You(Some(ana.clone())), &json!({ "title": "From before" })).unwrap().id;
+    let mut live = Live::open(b.port, &format!("/api/live?since={}", b.state().await["seq"]), "").await;
+    let answers = [
+        b.send("POST", "/api/cards", json!({ "title": "Mine" })).await,
+        b.with_key(&key, "POST", "/api/cards", json!({ "title": "Of the printer" })).await,
+        b.send("PATCH", &format!("/api/cards/{old}"), json!({ "title": "The last one" })).await,
+        b.get("/api/board").await,
+        b.get("/api/board?space=all").await,
+    ];
+    let heard = live.until("The last one").await;
+    for text in answers.iter().map(|r| &r.body).chain([&heard]) {
+        assert!(!text.contains("madeBy") && !text.contains("changedBy") && !text.contains(&ana), "{text}");
+    }
 }

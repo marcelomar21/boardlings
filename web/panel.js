@@ -91,7 +91,9 @@ function facts(card) {
   if (card.readOnly) { add("fieldColumn", columnName(card.column)); add("fieldProject", card.project); add("machine", machineOf(card)); }
   if (card.agent) { add("agent", card.agent.name); add("model", card.agent.modelName); add("state", lostText(card) || reasonName(card.reason) || agentStateName(card.agent.state)); add("step", stepOf(card)); }
   for (const pull of card.pulls || []) add("pull", externalLink(pull.url, {}, pullLabel(pull)));
-  add("created", when(card.createdAt)); add("updated", when(card.updatedAt)); add("finished", card.doneAt && when(card.doneAt));
+  // Only where people have accounts. Without them the board does not know who it was.
+  const by = (who) => who && (who.kind === "you" ? t("byYou") : who.name);
+  add("created", when(card.createdAt)); add("createdBy", by(card.madeBy)); add("updated", when(card.updatedAt)); add("updatedBy", by(card.changedBy)); add("finished", card.doneAt && when(card.doneAt));
   return h("dl", { class: "facts" }, ...rows);
 }
 export function openNew() {

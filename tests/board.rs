@@ -127,7 +127,7 @@ async fn agents_work_with_a_key() {
 async fn a_silent_agent_does_not_pretend() {
     let s = Store::open(None).unwrap();
     let me = Actor::Agent("builder".into());
-    let id = s.create(&Actor::You, &json!({ "title": "one" })).unwrap().id;
+    let id = s.create(&Actor::You(None), &json!({ "title": "one" })).unwrap().id;
     s.work(&me, &id, &json!("Reading")).unwrap();
     let keys = ["builder".to_string()];
     s.sweep(util::now_s() + 19 * 60, &keys).unwrap();
@@ -179,9 +179,9 @@ fn a_step_from_an_older_board_stays_with_its_agent() {
     let me = Actor::Agent("builder".into());
     let id = {
         let s = Store::open(Some(&f)).unwrap();
-        let id = s.create(&Actor::You, &json!({ "title": "one" })).unwrap().id;
+        let id = s.create(&Actor::You(None), &json!({ "title": "one" })).unwrap().id;
         s.work(&me, &id, &json!("Reading")).unwrap();
-        s.edit(&id, &json!({ "column": "done" })).unwrap();
+        s.edit(&Actor::You(None), &id, &json!({ "column": "done" })).unwrap();
         id
     };
     let c = rusqlite::Connection::open(&f).unwrap();
@@ -193,13 +193,13 @@ fn a_step_from_an_older_board_stays_with_its_agent() {
     }
     // What the board says is kept with the agent, and goes away with the next step.
     let s = Store::open(Some(&f)).unwrap();
-    s.edit(&id, &json!({ "column": "next" })).unwrap();
+    s.edit(&Actor::You(None), &id, &json!({ "column": "next" })).unwrap();
     s.work(&me, &id, &json!("Reading")).unwrap();
-    s.edit(&id, &json!({ "column": "done" })).unwrap();
+    s.edit(&Actor::You(None), &id, &json!({ "column": "done" })).unwrap();
     drop(s);
     let s = Store::open(Some(&f)).unwrap();
     assert_eq!(s.board().unwrap()["agents"][0]["said"], json!({ "code": "finished", "title": "one" }));
-    s.edit(&id, &json!({ "column": "next" })).unwrap();
+    s.edit(&Actor::You(None), &id, &json!({ "column": "next" })).unwrap();
     s.work(&me, &id, &json!("Finished: one")).unwrap();
     assert_eq!(s.board().unwrap()["agents"][0]["said"], Value::Null);
 }

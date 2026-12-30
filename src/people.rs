@@ -12,12 +12,19 @@ pub const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS people(email TEXT PRIMARY KEY, owner INTEGER NOT NULL, t3 INTEGER NOT NULL, created TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS people_spaces(email TEXT NOT NULL, space TEXT NOT NULL, PRIMARY KEY(email,space));
     CREATE TABLE IF NOT EXISTS people_sessions(hash TEXT PRIMARY KEY, email TEXT NOT NULL, expires INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS people_accounts(email TEXT NOT NULL, provider TEXT NOT NULL, account TEXT NOT NULL, PRIMARY KEY(email,provider));";
+    CREATE TABLE IF NOT EXISTS people_accounts(email TEXT NOT NULL, provider TEXT NOT NULL, account TEXT NOT NULL, PRIMARY KEY(email,provider));
+    CREATE TABLE IF NOT EXISTS people_names(id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT NOT NULL);";
+/// Somebody who comes back to the list is a new person. The one who left keeps the name on the cards, without the address.
+const NAME: usize = 60;
 const PEOPLE: i64 = 200;
 
 /// An owner opens everything. A guest opens only some spaces, and does not know that there are others.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Person {
+    /// Stays on the cards when everything else here is gone.
+    pub id: String,
+    /// What the others read on the cards. From the provider, or the beginning of the address until they come in.
+    pub name: String,
     pub email: String,
     pub owner: bool,
     /// Sees what comes from T3 Code. Always true for an owner.
@@ -103,13 +110,27 @@ fn seen(c: char) -> bool {
     !c.is_ascii() && c.is_alphanumeric() && !['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}'].contains(&c)
 }
 
+/// A name as a card shows it: one line, and nothing that nobody sees.
+fn plain(name: &str) -> Option<String> {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}')
+    };
+    let words: String = name.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !hidden(*c)).collect();
+    let name = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!name.is_empty()).then(|| util::clip(&name, NAME))
+}
+
 fn read(c: &Connection, email: &str) -> Res<Option<Person>> {
-    let found =
-        c.query_row("SELECT owner,t3,created,EXISTS(SELECT 1 FROM people_accounts a WHERE a.email=p.email) FROM people p WHERE email=?1", [email], |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?, r.get(2)?, r.get(3)?))).optional()?;
-    let Some((owner, t3, created, linked)) = found else { return Ok(None) };
+    let found = c
+        .query_row("SELECT owner,t3,created,EXISTS(SELECT 1 FROM people_accounts a WHERE a.email=p.email),id,name FROM people p JOIN people_names USING(email) WHERE email=?1", [email], |r| {
+            Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+        })
+        .optional()?;
+    let Some((owner, t3, created, linked, id, name)) = found else { return Ok(None) };
     let mut q = c.prepare("SELECT s.id FROM spaces s JOIN people_spaces p ON p.space=s.id WHERE s.gone=0 AND p.email=?1 ORDER BY s.ord")?;
     let spaces = if owner { vec![] } else { q.query_map([email], |r| r.get(0))?.collect::<Result<_, _>>()? };
-    Ok(Some(Person { email: email.into(), owner, t3: owner || t3, spaces, created, linked }))
+    Ok(Some(Person { id, name, email: email.into(), owner, t3: owner || t3, spaces, created, linked }))
 }
 
 impl Access {
@@ -144,6 +165,7 @@ impl Access {
             if t.query_row("SELECT count(*) FROM people", [], |r| r.get::<_, i64>(0))? > PEOPLE {
                 return fail(422, "too_many_people", "The list is full. Remove somebody first.");
             }
+            t.execute("INSERT OR IGNORE INTO people_names VALUES(?1,?2,?3)", params![util::new_id(), email, email.split('@').next()])?;
             t.execute("DELETE FROM people_spaces WHERE email=?1", [&email])?;
             for s in spaces.iter().filter(|_| !owner) {
                 t.execute("INSERT OR IGNORE INTO people_spaces VALUES(?1,?2)", [&email, s])?;
@@ -167,6 +189,7 @@ impl Access {
             for table in ["people_spaces", "people_sessions", "people_accounts"] {
                 t.execute(&format!("DELETE FROM {table} WHERE email=?1"), [&email])?;
             }
+            t.execute("UPDATE people_names SET email=NULL WHERE email=?1", [&email])?;
             if there {
                 by.keep_an_owner(&t)?;
             }
@@ -198,8 +221,8 @@ impl Access {
     // ---- sessions ----
     /// A new session, always with a name made here. `account`: who the provider says this is, which never changes and is never given to
     /// somebody else, as an address may be. The first one to come in with an address on the list is the only one from then on. Each provider
-    /// has names of its own, so another provider starts again.
-    pub fn open_session(&self, email: &str, provider: &str, account: &str) -> Res<Opened> {
+    /// has names of its own, so another provider starts again. `name`: what the provider calls them, if it says.
+    pub fn open_session(&self, email: &str, provider: &str, account: &str, name: Option<&str>) -> Res<Opened> {
         let mut c = lock(&self.con);
         let t = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if read(&t, email)?.is_none() {
@@ -211,11 +234,18 @@ impl Access {
         if t.query_row("SELECT account FROM people_accounts WHERE email=?1 AND provider=?2", [email, provider], |r| r.get::<_, String>(0))? != account {
             return Ok(Opened::OtherAccount);
         }
+        if let Some(name) = name.and_then(plain) {
+            t.execute("UPDATE people_names SET name=?2 WHERE email=?1", [email, &name])?;
+        }
         let s = util::random(32);
         t.execute("DELETE FROM people_sessions WHERE expires<?1", [util::now_s()])?;
         t.execute("INSERT INTO people_sessions VALUES(?1,?2,?3)", params![util::sha(&s), email, util::now_s() + SESSION_DAYS * 86400])?;
         t.commit()?;
         Ok(Opened::In(s))
+    }
+    /// The name on a card, also of somebody who is not on the list any more.
+    pub fn name_of(&self, id: &str) -> Res<Option<String>> {
+        Ok(lock(&self.con).query_row("SELECT name FROM people_names WHERE id=?1", [id], |r| r.get(0)).optional()?)
     }
     /// Who holds this session, as the list is now: what an owner changes is true for the next request.
     pub fn session_person(&self, s: &str) -> Res<Option<Person>> {
@@ -337,7 +367,7 @@ mod tests {
             let a = Access::open(None).unwrap();
             for who in ["ana@example.com", "bo@example.com", "cy@example.com"] {
                 a.set_person(who, true, false, &[], By::Terminal).unwrap();
-                assert!(matches!(a.open_session(who, "provider", who).unwrap(), Opened::In(_)));
+                assert!(matches!(a.open_session(who, "provider", who, None).unwrap(), Opened::In(_)));
             }
             a
         };
@@ -363,7 +393,7 @@ mod tests {
         let a = Access::open(None).unwrap();
         a.add_space("studio", "Studio").unwrap();
         let both = ["studio".to_string(), "main".into()];
-        let open = |a: &Access| a.open_session("cy@example.com", "provider", "1").unwrap();
+        let open = |a: &Access| a.open_session("cy@example.com", "provider", "1", None).unwrap();
         assert_eq!(open(&a), Opened::NotListed);
         a.set_person("cy@example.com", false, true, &both, By::Board(None)).unwrap_err();
         a.set_person("ana@example.com", true, false, &[], By::Terminal).unwrap();

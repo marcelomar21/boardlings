@@ -5,7 +5,7 @@ use crate::people::{guest_may, owner_only, sign_in_first, Person};
 use crate::said::Notice;
 use crate::signin::{self, SignIn};
 use crate::spaces::{no_space, Space, Spaces};
-use crate::store::{Actor, Fail, News, Res, Source};
+use crate::store::{Actor, Card, Fail, News, Res, Source};
 use crate::t3::T3;
 use crate::util::lock;
 use axum::body::Body;
@@ -134,8 +134,48 @@ impl App {
         b["locked"] = json!(self.locked);
         b["t3"] = if sees.t3 { json!(self.t3.status(Some(&s.id))) } else { Value::Null };
         sees.trim(&mut b);
+        self.sign(&mut b, sees)?;
         self.tell_who(&mut b, sees);
         Ok(b)
+    }
+    /// One card, as the answer to whoever changed it.
+    pub fn card(&self, sees: &Sees, c: &Card) -> Res<Value> {
+        let mut v = json!({ "card": c });
+        self.sign(&mut v, sees)?;
+        Ok(v["card"].take())
+    }
+    /// Says who made each card in `v` and who changed it last: `you` to that person, and a name to the others. Somebody is only ever named to
+    /// whoever sees a card of theirs, and only by that name. Without accounts nobody is told apart, so nothing is said.
+    fn sign(&self, v: &mut Value, sees: &Sees) -> Res<()> {
+        let mut names: HashMap<String, Option<String>> = HashMap::new();
+        let me = sees.person.as_ref().map(|p| p.id.as_str());
+        let sign = |card: &mut Value| {
+            let Some(card) = card.as_object_mut() else { return Ok(()) };
+            for field in ["madeBy", "changedBy"] {
+                let Some(who) = card.get_mut(field) else { continue };
+                if self.signin.is_none() {
+                    card.remove(field);
+                } else if who["kind"] == "person" {
+                    let id = who["id"].as_str().unwrap_or_default().to_string();
+                    if me == Some(id.as_str()) {
+                        *who = json!({ "kind": "you" });
+                        continue;
+                    }
+                    if !names.contains_key(&id) {
+                        names.insert(id.clone(), self.access.name_of(&id)?);
+                    }
+                    match &names[&id] {
+                        Some(name) => *who = json!({ "kind": "person", "name": name }),
+                        None => _ = card.remove(field),
+                    }
+                }
+            }
+            Ok::<_, Fail>(())
+        };
+        match v.get_mut("cards").and_then(Value::as_array_mut) {
+            Some(all) => all.iter_mut().try_for_each(sign),
+            None => v.get_mut("card").map_or(Ok(()), sign),
+        }
     }
     /// Who is looking, when there is more than one possible answer. An agent does not need it.
     fn tell_who(&self, b: &mut Value, sees: &Sees) {
@@ -174,6 +214,7 @@ impl App {
         }
         let mut b = json!({ "seq": seq, "now": crate::util::now(), "locked": self.locked, "spaces": list, "list": mark, "cards": cards, "agents": agents, "t3": t3 });
         sees.trim(&mut b);
+        self.sign(&mut b, sees)?;
         self.tell_who(&mut b, sees);
         Ok(b)
     }
@@ -258,13 +299,13 @@ impl App {
                 }
             }
             if let Some(p) = person.filter(|_| !inside) {
-                return Ok((Actor::You, Sees { t3: p.t3, space: None, person: Some(p) }));
+                return Ok((Actor::You(Some(p.id.clone())), Sees { t3: p.t3, space: None, person: Some(p) }));
             }
             if !inside {
                 return Err(Fail(401, "enter", if self.signin.is_some() { "Sign in first." } else { "Enter with the access key first." }.into()));
             }
         }
-        Ok((Actor::You, Sees { t3: true, space: None, person: None }))
+        Ok((Actor::You(None), Sees { t3: true, space: None, person: None }))
     }
     /// Is this still the same caller, with the same rights? `None`: they may not be here any more.
     fn still(&self, h: &HeaderMap, sees: &Sees) -> Option<bool> {
@@ -384,13 +425,13 @@ impl<T: Send + Sync> axum::extract::FromRequest<T> for Input {
 async fn board(State(a): S, Extension(scope): In, Extension(sees): E) -> Res<Json<Value>> {
     if scope.all { a.boards(&scope, &sees) } else { a.board(scope.one()?, &sees) }.map(Json)
 }
-async fn create(Extension(scope): In, Extension(who): Extension<Actor>, Input(b): Input) -> Res<Response> {
-    Ok((StatusCode::CREATED, Json(scope.one()?.store.create(&who, &b)?)).into_response())
+async fn create(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Input(b): Input) -> Res<Response> {
+    Ok((StatusCode::CREATED, Json(a.card(&sees, &scope.one()?.store.create(&who, &b)?)?)).into_response())
 }
-async fn edit(Extension(scope): In, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
+async fn edit(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok(Json(s.store.edit(&id, &b)?).into_response())
+    Ok(Json(a.card(&sees, &s.store.edit(&who, &id, &b)?)?).into_response())
 }
 async fn remove(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
     let s = scope.one()?;
@@ -398,15 +439,15 @@ async fn remove(Extension(scope): In, Extension(who): Extension<Actor>, Extensio
     s.store.delete(&who, &id)?;
     Ok(Json(json!({ "ok": true })))
 }
-async fn work(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
+async fn work(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok(Json(s.store.work(&who, &id, &b["step"])?).into_response())
+    Ok(Json(a.card(&sees, &s.store.work(&who, &id, &b["step"])?)?).into_response())
 }
-async fn stop_work(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Response> {
+async fn stop_work(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Response> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok(Json(s.store.stop_work(&who, &id)?).into_response())
+    Ok(Json(a.card(&sees, &s.store.stop_work(&who, &id)?)?).into_response())
 }
 async fn demo(Extension(scope): In, Input(b): Input) -> Res<Json<Value>> {
     let Some(on) = b["on"].as_bool() else { return Err(Fail(422, "bad_field", "Send { \"on\": true } or { \"on\": false }.".into())) };
@@ -452,7 +493,7 @@ fn no_key() -> Fail {
     Fail(401, "no_key", "MCP needs a key, in the header Authorization: Bearer <key>. Create one with: boardlings key new <name>".into())
 }
 async fn mcp_door(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Input(m): Input) -> Res<Response> {
-    if who == Actor::You {
+    if matches!(who, Actor::You(_)) {
         return Err(no_key());
     }
     Ok(match mcp::answer(&a, scope.one()?, &who, &sees, &m) {
@@ -519,9 +560,15 @@ async fn live(State(a): S, Extension(scope): In, Extension(sees): E, h: HeaderMa
     let (ids, all): (Vec<String>, bool) = (scope.spaces.iter().map(|s| s.id.clone()).collect(), scope.all);
     // The line must not keep a deleted space open.
     drop(scope);
-    let who = sees.clone();
+    let (who, app) = (sees.clone(), a.clone());
     let change = move |at: &[i64], n: usize, mut v: Value| {
         who.trim(&mut v);
+        if app.sign(&mut v, &who).is_err() {
+            // A name that could not be read now comes with the next reading of the board.
+            for field in ["madeBy", "changedBy"] {
+                v["card"].as_object_mut().map(|c| c.remove(field));
+            }
+        }
         let id = if all {
             v["space"] = json!(ids[n]);
             ids.iter().zip(at).map(|(id, s)| format!("{id}:{s}")).collect::<Vec<_>>().join(",")
@@ -733,7 +780,7 @@ fn admit(a: &App, m: &Method, uri: &Uri, h: &HeaderMap) -> Res<Rights> {
     } else {
         None
     };
-    if who != Actor::You && (people || path.starts_with("/api/t3") || ["/api/demo", "/api/leave"].contains(&path)) {
+    if matches!(who, Actor::Agent(_)) && (people || path.starts_with("/api/t3") || ["/api/demo", "/api/leave"].contains(&path)) {
         return Err(Fail(403, "person_only", "Only the person can do this, on the board.".into()));
     }
     if sees.guest() && (path.starts_with("/api/") && !guest_may(m, path) || path == "/t3/callback") {

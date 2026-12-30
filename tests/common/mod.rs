@@ -118,7 +118,7 @@ pub struct Board {
 }
 /// Somebody who is in, without the way through a provider.
 pub fn open_session(a: &Access, email: &str) -> String {
-    match a.open_session(email, "https://made-up.example", email).unwrap() {
+    match a.open_session(email, "https://made-up.example", email, None).unwrap() {
         Opened::In(s) => s,
         no => panic!("{email}: {no:?}"),
     }

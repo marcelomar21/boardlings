@@ -57,7 +57,7 @@ const en = {
   mirror: "This card mirrors a conversation in T3 Code. To change it, open the conversation.",
   mirrorLost: "This card mirrors a conversation on a machine that stopped answering. It shows what was there the last time.",
   readOnly: "This card cannot be edited here.",
-  agent: "Agent", model: "Model", state: "State", created: "Created", updated: "Updated", finished: "Finished",
+  agent: "Agent", model: "Model", state: "State", created: "Created", createdBy: "Created by", updated: "Updated", updatedBy: "Updated by", byYou: "You", finished: "Finished",
   saved: "Saved.", added: "Added.", removed: "Deleted.", completed: "Done: {title}", undo: "Undo",
 
   err0: "Boardlings is not answering. Is it still running?", err401: "Enter the access key again.",
@@ -121,6 +121,7 @@ const en = {
   peopleOwner: "Owner. Opens everything.", peopleGuest: "Guest. Opens: {names}", peopleGuestT3: "Guest. Opens: {names}, with the T3 Code cards", peopleNothing: "nothing", peopleYou: "You",
   peopleNew: "Add a person", peopleAdd: "Add", peopleAdded: "Added. They can sign in now.", peopleChange: "Change", peopleRemove: "Remove", peopleGone: "Removed, and signed out of every device.",
   peopleRemoveAsk: "Remove {email}? Their open boards close at once.", peopleRemoveMe: "Remove yourself, {email}? This board closes for you at once.",
+  peopleName: "On cards: {name}",
   peopleRelease: "Unlink account", peopleReleased: "Unlinked, and signed out of every device.",
   peopleReleaseAsk: "Unlink the account of {email}? They are signed out, and the next account that comes in with this address is the one that stays.",
   peopleReleaseMe: "Unlink your own account, {email}? You are signed out, and the next account that comes in with this address is the one that stays.",
@@ -228,7 +229,7 @@ const pt = {
   mirror: "Este cartão espelha uma conversa do T3 Code. Para mudar, abra a conversa.",
   mirrorLost: "Este cartão espelha uma conversa de uma máquina que parou de responder. Ele mostra o que havia da última vez.",
   readOnly: "Este cartão não pode ser editado aqui.",
-  agent: "Agente", model: "Modelo", state: "Estado", created: "Criado", updated: "Atualizado", finished: "Concluído",
+  agent: "Agente", model: "Modelo", state: "Estado", created: "Criado", createdBy: "Criado por", updated: "Atualizado", updatedBy: "Atualizado por", byYou: "Você", finished: "Concluído",
   saved: "Salvo.", added: "Criado.", removed: "Apagado.", completed: "Feito: {title}", undo: "Desfazer",
 
   err0: "O Boardlings não está respondendo. Ele ainda está aberto?", err401: "Digite a chave de acesso de novo.",
@@ -291,6 +292,7 @@ const pt = {
   peopleOwner: "Dono. Abre tudo.", peopleGuest: "Convidado. Abre: {names}", peopleGuestT3: "Convidado. Abre: {names}, com os cartões do T3 Code", peopleNothing: "nada", peopleYou: "Você",
   peopleNew: "Incluir uma pessoa", peopleAdd: "Incluir", peopleAdded: "Pronto. Essa pessoa já pode entrar.", peopleChange: "Mudar", peopleRemove: "Tirar", peopleGone: "Essa pessoa saiu da lista e de todos os aparelhos.",
   peopleRemoveAsk: "Tirar {email}? Os painéis abertos dessa pessoa fecham na hora.", peopleRemoveMe: "Tirar você, {email}? Este painel fecha para você na hora.",
+  peopleName: "Nos cartões: {name}",
   peopleRelease: "Desvincular conta", peopleReleased: "Conta desvinculada, e fora de todos os aparelhos.",
   peopleReleaseAsk: "Desvincular a conta de {email}? Essa pessoa sai de todos os aparelhos, e a próxima conta que entrar com este e-mail é a que fica.",
   peopleReleaseMe: "Desvincular a sua conta, {email}? Você sai de todos os aparelhos, e a próxima conta que entrar com este e-mail é a que fica.",
