@@ -69,13 +69,18 @@ It knows:
 - private keys, passwords in an address, the signature of an address (`sig=`, `X-Amz-Signature=`), and the `Authorization`, `Cookie` and `X-…-Key` headers
 - the tokens that say what they are: GitHub, GitLab, OpenAI, Anthropic, Groq, xAI, Perplexity, Hugging Face, AWS, Azure, Google, Slack, Discord, Telegram, Teams, Stripe, Square, Mercado Pago, Asaas, Shopify, SendGrid, Mailgun, Twilio, Supabase, Notion, Linear, Figma, Atlassian, Sentry, Grafana, New Relic, Vault, Doppler, Databricks, PlanetScale, Docker, npm, PyPI, RubyGems, Pulumi, Postman, age and those of Boardlings
 - what comes after words like `password`, `token`, `access key` and `session id`, in the ways that programs print it: `password = x`, `"password": "x"`, `[password] => x`, `<password>x</password>`, `('password', 'x')`
-- the same after `pass`, `passe` and `pw`, when they are the whole name or the end of it: `DB_PASS=x`, `smtp.pass: x`, `smtpPass: 'x'`, `--db-pass x`. So `passed: 12` and `bypass: true` stay
-- the password given to `curl -u` and to `sshpass -p`
+- a value apart from its name: `<property name="password" value="x"/>`, `<add key="DbPassword" value="x"/>`, `<password><![CDATA[x]]></password>`, and in YAML `- name: DB_PASSWORD` with `value: x` on the next line
+- the same after `pass`, `passe` and `pw`, when they are the whole name or the end of it: `DB_PASS=x`, `smtp.pass: x`, `smtpPass: 'x'`, `--db-pass x`, `bindpw=x`, `ldappass=x`, `SSHPASS=x`, `PGPASS=x`. So `passed: 12` and `bypass: true` stay
+- the password given to `curl -u`, to `--user` and to `sshpass -p`, also with spaces, when it is in quotes
+- the one in the address of a database as Go writes it, `root:x@tcp(host)`, and in SQL: `WITH PASSWORD 'x'`, and `IDENTIFIED BY 'x'` in capital letters
+- `api.key=x`, `Passwort: x` and `NEO4J_AUTH=neo4j/x`
 - e-mails, phones, credit cards, and the Brazilian CPF and CNPJ
 
 Also when they are written as `%40`, `\u0040`, `&#64;`, `&#64` or `&commat;`, or in Base64. A key that has no form of its own is only known by the name before it: the secret key of AWS, the account key of Azure, the auth token of Twilio, and the older tokens of Notion, Vault, Linear and Atlassian.
 
 When something private is there and cannot be cut out, such as half of a private key, or when the text is written in another way more than four times over, the whole report is refused with 422 `private` and nothing is kept. So is a private piece in `fingerprint` or `link`, where a mark would break them.
+
+This also happens to a fingerprint that only looks private, such as `tests/pass:12` or `pw:api/click`: what comes after `pass:` and `pw:` reads like a password. The answer is 422 `private`, and no card is made. Write it in another way: `tests/pass/12`, `playwright/api/click`.
 
 **Better to take out too much.** These are not private, and are taken out all the same:
 
@@ -96,11 +101,13 @@ When something private is there and cannot be cut out, such as half of a private
 | `--- PASS: TestPay (0.00s)` | `--- PASS: [removed: password] (0.00s)` |
 | `first pass: 3 files changed` | `first pass: [removed: password] files changed` |
 | `pw:api navigating to /pay` | `pw:[removed: password] navigating to /pay` |
+| `tests/pass:12` | `tests/pass:[removed: password]` |
+| `- name: max_tokens` and, on the next line, `value: 4096` | `value: [removed: password]` |
 | `token: unexpected end` | `token: [removed: password] end` |
 | `Authorization: failed for the route /pay` | `Authorization: [removed: authorization]` |
 | `https://example.com:8080/npm/@scope/pkg` | `https://[removed: password]@scope/pkg` |
 
-**It knows forms, not meanings.** It does not take out the name of a person, a street, a password in the middle of a sentence, the rest of a password that has spaces and no quotes, one given to a command as `-pSecret`, one in the middle of a longer name such as `DB_PASS_OLD=x`, one after `chave:` alone (in Portuguese that is also the key of a table, so only names such as `chave de acesso` and `chave_api` count), a security code or a PIN, an e-mail written with spaces, in hexadecimal, in Base64 twice over or in Base64 broken in lines, a phone with fewer digits than it should have, a token of a service it does not know, a number glued to another one by a dot, or a document of another country. Do not send what you would not want on the board.
+**It knows forms, not meanings.** It does not take out the name of a person, a street, a password in the middle of a sentence, the rest of a password that has spaces and no quotes, one given to a command as `-pSecret`, one in the middle of a longer name such as `DB_PASS_OLD=x`, one after `chave:` alone (in Portuguese that is also the key of a table, so only names such as `chave de acesso` and `chave_api` count), a password in a comparison (`password == 'x'`), one given to PowerShell as `-Password x`, one in the lines after `password: |`, one after `pass1=` or after `api.key:`, one after `identified by` in small letters, one in a tag inside the tag with its name (`<setting name="password"><value>x</value></setting>`), one that YAML writes before its name, a security code or a PIN, an e-mail written with spaces, in hexadecimal, in Base64 twice over or in Base64 broken in lines, a phone with fewer digits than it should have, a token of a service it does not know, a number glued to another one by a dot, or a document of another country. Do not send what you would not want on the board.
 
 When a card that came through a door is deleted, its text also leaves the events and the file of the board.
 

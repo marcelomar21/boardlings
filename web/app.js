@@ -93,7 +93,7 @@ function place(card, type, dropped) {
   const arrives = card.column === "working" && card.agent && !(old && old.agent && old.agent.id === card.agent.id);
   const free = !gestures.still() && !S.acting.has(card.id), acts = free && (!old || moved || type === "sent_back" || arrives);
   if (acts) S.acting.add(card.id);
-  S.glide = free && (!old || moved);
+  S.glide = free && (!old || moved || card.column === "you"); // there a date or a rule changes the order too
   S.cards.set(card.id, card);
   render();
   S.glide = false;
@@ -116,6 +116,8 @@ function place(card, type, dropped) {
   else if (type === "sent_back") say(t("saySentBack", words));
   else if (moved) say(t(card.column === "done" ? "sayDone" : "sayMoved", words));
 }
+/** The same for what the person did here: the card does not wait to go to its new place. */
+function mine(card, type, dropped) { S.own = card.id; try { place(card, type, dropped); } finally { S.own = null; } }
 function receive(event) {
   if (event.type === "reset") return load();
   const gone = event.id ?? (event.card || event.agent || {}).id;
@@ -154,7 +156,7 @@ const actions = {
   async edit(id, changes, version) {
     const card = S.cards.get(id);
     if (!card) throw new RequestError(404);
-    try { const now = cardIn(await source.ask("PATCH", path(card), { ...changes, version }), card.space); place(now, "edited"); return now; }
+    try { const now = cardIn(await source.ask("PATCH", path(card), { ...changes, version }), card.space); mine(now, "edited"); return now; }
     catch (error) { if (error.status === 409 || error.status === 404) await load(); throw error; }
   },
   async remove(id) { const card = S.cards.get(id); if (card) await source.ask("DELETE", path(card)); S.cards.delete(id); render(); },
@@ -183,7 +185,7 @@ const actions = {
   async put(id, column, { dropped, proof }) {
     const card = S.cards.get(id);
     const guess = { ...card, why: undefined, missing: undefined, waitingFor: undefined, proof, column, doneAt: column === "done" ? new Date(Date.now() + S.skew).toISOString() : null };
-    place(guess, "moved", dropped);
+    mine(guess, "moved", dropped);
     try {
       const now = cardIn(await source.ask("PATCH", path(card), { column, version: card.version, ...(proof && { proof }) }), card.space);
       place(now, "moved");

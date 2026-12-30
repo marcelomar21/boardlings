@@ -14,7 +14,7 @@ const heads = ["t3NotFound", "t3Found", "t3Connecting", "t3Connected", "t3Lost",
 // ---- What is allowed. Something stopped here by mistake goes in the narrowest of these. ----
 const FREE = new Set(["Boardlings", " · Boardlings", "http://localhost:3773", "t3 auth pairing create --scope orchestration:read"]); // a name, an address and a command: a person reads them, the same in every language
 const INSIDE = new Set(["Request failed", "Content-Type", "Head", "Text", "danger push", "curl ", '/door/errors \\n  -H "Authorization: Bearer ', '" \\n  -H "Content-Type: application/json" \\n  -d \'']); // nobody reads them: a word for the console, a header, the ends of keys, a class and the parts of a command
-const NAMES = new Set(["boxSizing", "clipPath", "linearGradient", "userSpaceOnUse", "viewBox", "preserveAspectRatio", "gradientUnits", "gradientTransform", "textLength", "nextStep", "personTag"]); // they look like keys, but belong to the browser or are fields of the API
+const NAMES = new Set(["boxSizing", "clipPath", "linearGradient", "userSpaceOnUse", "viewBox", "preserveAspectRatio", "gradientUnits", "gradientTransform", "textLength", "nextStep", "personTag", "hiddenTags"]); // they look like keys, but belong to the browser or are fields of the API
 const CODE = /\b(class|rel|"aria-describedby"): ([^,]*[?:] )?$|\b(className|cssText|transform|style\.\w+) = ([^,;(]|\([^()]*\)|\((?![^()]*\)))*$|(matchMedia|querySelector|querySelectorAll|closest|matches|startsWith|Error|super|console\.\w+)\([^()]*$|\.(key|code) [!=]== $|headers: [^}]*$/; // the code before it says that it is not for the screen
 const COMPARED = /^(, "[^"]*")*\]\.includes\(/; // the code after it: a list to compare with
 

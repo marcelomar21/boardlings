@@ -24,10 +24,14 @@ export const S = {
   away: new Set(), // cards that went to the archive while this page was open
   stored: 0, // goes up when the archive may have changed
   acting: new Set(), // cards in the middle of a gesture: their piece and stamp wait for it to end
+  pressed: null, opened: null, // the card under a finger or the mouse button, and the one open in the panel
+  own: null, // the card the person has just changed: it goes to its new place at once
 };
 const PAGE = 40, FEW = 10; // FEW: of what is done, until the person asks for all
+const TAGS = 2; // tags on a closed card
 const now = () => Date.now() + S.skew;
-const today = () => { const d = new Date(now()); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, "0")).join("-"); };
+/** The day where the browser is. A date has no hour, so the clock of the server has no say in it. */
+const today = () => { const d = new Date(); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, "0")).join("-"); };
 const small = matchMedia("(max-width: 999px)");
 export const isPhone = () => small.matches;
 const AGENT_STATE = { working: "stateWorking", waiting: "stateWaiting", idle: "stateIdle", away: "stateAway" };
@@ -72,8 +76,38 @@ const time = (iso) => Date.parse(iso) || 0;
 function cardsIn(column) {
   const list = [...S.cards.values()].filter((card) => card.column === column && matches(card));
   if (column === "done") return list.sort((a, b) => time(b.doneAt || b.updatedAt) - time(a.doneAt || a.updatedAt));
-  return list.sort((a, b) => !!a.lostSince - !!b.lostSince || time(a.createdAt) - time(b.createdAt) || (a.id < b.id ? -1 : 1)); // steady: progress never reshuffles a column
+  const day = today(), rank = new Map(list.map((card) => [card, column === "you" ? urgency(card, day) : ""])), order = (a, b) => (rank.get(a) === rank.get(b) ? 0 : rank.get(a) < rank.get(b) ? -1 : 1);
+  return list.sort((a, b) => order(a, b) || !!a.lostSince - !!b.lostSince || time(a.createdAt) - time(b.createdAt) || (a.id < b.id ? -1 : 1)); // steady: progress never reshuffles a column
 }
+/** The place of a card in Needs you, as a text to sort by: a date that passed or is today, an agent that stopped to ask, a date to
+ *  come, what only the person settles, and the rest. Among dates, the first one goes first. */
+function urgency(card, day) {
+  if (card.due && card.due <= day) return "0 " + card.due;
+  if (card.reason === "input" && !card.lostSince) return "1"; // without contact with its machine, nobody would hear the answer
+  if (card.due) return "2 " + card.due;
+  return card.why === "only_you" ? "3" : "4";
+}
+const AWAY = 120000;
+let touched = 0; // when the person last did something here
+/** The card the person is on: under the finger, open in the panel, or with the keyboard on it and in sight. */
+function inUse() {
+  if (S.pressed) return S.pressed;
+  if (byId("drawer").open) return S.opened;
+  if (Date.now() - touched > AWAY) return null; // the keyboard was left on it, and the person went away
+  const id = document.activeElement?.closest(".card")?.dataset.id;
+  return id && seen(cardEl(id)) ? id : null;
+}
+let waits = false; // the order on the screen is not the right one yet
+/** Leaves the card in use where it is. What was above it stays above, and what is new goes below, until the person leaves it. */
+function steady(cards, list) {
+  const held = inUse(), shown = [...list.children].map((el) => el.dataset.id).filter(Boolean), at = shown.indexOf(held), card = held !== S.own && cards.find((x) => x.id === held);
+  if (at < 0 || !card) return cards;
+  const above = new Set(shown.slice(0, at)), order = [...cards.filter((x) => above.has(x.id)), card, ...cards.filter((x) => x !== card && !above.has(x.id))];
+  if (order.some((x, i) => x !== cards[i])) waits = true;
+  return order;
+}
+/** The person may have left that card: whatever waited takes its place. After the click that is on its way. */
+function release() { setTimeout(() => { if (waits) render(); }, 0); }
 /** The conversations that stopped and that nobody closed, the last to stop first. They are in a drawer, web/resting.js, and in no column. */
 export const atRest = (which) => [...S.cards.values()].filter((card) => card.column === "resting" && which(card)).sort((a, b) => time(b.doneAt || b.updatedAt) - time(a.doneAt || a.updatedAt) || (a.id < b.id ? -1 : 1));
 
@@ -99,6 +133,12 @@ export function waitOf(card) {
   if (card.waitingFor) return { text: t("waitingFor", { name: card.waitingFor }) };
   return S.rules[card.space]?.owner && !card.reason ? { text: t("waitingWho"), unknown: true } : null;
 }
+/** The tags of a closed card: the ones the space does not hide, without the one that "Only you can settle this" already says. */
+export function tagsOf(card) {
+  const { hiddenTags = [], personTag } = S.rules[card.space] || {}, small = (text) => text.toLowerCase(), hidden = hiddenTags.map(small);
+  const hides = (tag) => hidden.some((x) => x === tag || (x.endsWith("*") && tag.startsWith(x.slice(0, -1)))) || (card.why === "only_you" && !!personTag && tag === small(personTag));
+  return (card.tags || []).filter((tag) => !hides(small(tag)));
+}
 /** Why the card is where it is, when a rule of the space put it there. */
 export function whyLines(card) {
   const lines = [];
@@ -120,14 +160,15 @@ function fillCard(node, card) {
   if (card.lostSince) parts.push(h("p", { class: "reason", data: { reason: "lost" } }, icon("plug"), h("span", { text: lostText(card) })));
   if (reason && card.column !== "done") parts.push(h("p", { class: "reason", data: { reason: card.reason } }, icon(REASON_ICON[card.reason]), h("span", { text: reason })));
   parts.push(...whyLines(card));
-  const step = stepOf(card), due = dueOf(card);
+  const step = stepOf(card), due = dueOf(card), tags = tagsOf(card), rest = tags.slice(TAGS), others = rest.length > 0 && t("tagsLeft", { n: rest.length, tags: listed(rest) });
   if (step && card.column !== "done") parts.push(h("p", { class: "step", text: step }));
   if (card.nextStep && card.column !== "done") parts.push(h("p", { class: "step", text: t("nextIs", { step: card.nextStep }) }));
   const small = [
     card.for === "agent" && card.column === "next" && h("li", {}, icon("working"), h("span", { text: t("forAgents") })),
     due && h("li", { class: "due", data: { late: String(due.late) } }, icon(due.late ? "failed" : "day"), h("span", { text: due.text })),
     card.assignee && h("li", { title: t("inCharge", { name: card.assignee }) }, icon("person"), h("span", { class: "sr", text: t("inCharge", { name: card.assignee }) }), h("span", { "aria-hidden": "true", text: card.assignee })),
-    ...(card.tags || []).map((tag) => h("li", { class: "tagged", title: t("tagged", { tag }) }, h("span", { text: tag }))),
+    ...tags.slice(0, TAGS).map((tag) => h("li", { class: "tagged", title: t("tagged", { tag }) }, h("span", { text: tag }))),
+    rest.length > 0 && h("li", { class: "tagged tags-left", title: others, on: { click: () => act.open(card.id) } }, h("span", { "aria-hidden": "true", text: "+" + rest.length }), h("span", { class: "sr", text: others })),
     card.door && h("li", { class: "from-door" }, icon("door"), h("span", { class: "sr", text: t("doorCame", { name: card.door.name }) + " " }), h("span", { "aria-hidden": "true", text: card.door.name }), h("span", { class: "times", text: t("doorTimes", { n: card.door.times }) })),
     card.comments && h("li", { class: "talked" }, icon("comment"), h("span", { "aria-hidden": "true", text: card.comments }), h("span", { class: "sr", text: t("commentCount", { n: card.comments }) })),
   ].filter(Boolean);
@@ -179,7 +220,7 @@ function cardNode(card) {
     const stamp = r.el.dataset.blOutcome;
     if (card.column === "done") { if (stamp !== "done") mark(r.el, "done"); } else if (stamp === "done") clearMark(r.el);
   }
-  const sig = JSON.stringify([card, many() && S.space === null && spaceName(card.space), machineOf(card), dueOf(card), card.missing && missingNames(card), waitOf(card)]);
+  const sig = JSON.stringify([card, many() && S.space === null && spaceName(card.space), machineOf(card), dueOf(card), card.missing && missingNames(card), waitOf(card), tagsOf(card)]);
   if (sig !== r.sig) { r.sig = sig; fillCard(r.body, card); }
   r.el.dataset.column = card.column;
   r.el.classList.toggle("movable", !card.readOnly);
@@ -222,9 +263,12 @@ export function show(id) {
   for (const [key, r] of nodes.columns) r.tab.setAttribute("aria-current", String(key === id));
 }
 function renderColumns() {
-  const els = [];
+  const els = [], on = document.activeElement?.closest(".card")?.dataset.id;
+  waits = false;
   for (const column of COLUMNS) {
-    const r = columnNode(column), cards = cardsIn(column.id), limit = S.more[column.id] || (column.id === "done" ? FEW : PAGE);
+    const r = columnNode(column), sorted = cardsIn(column.id), cards = column.id === "you" ? steady(sorted, r.list) : sorted;
+    // A card with the keyboard on it stays on the page, however many go before it.
+    const limit = Math.max(S.more[column.id] || (column.id === "done" ? FEW : PAGE), column.id === "you" ? cards.findIndex((x) => x.id === on) + 1 : 0);
     // A card on a trip is out of the flow, and the choreography keeps its place with a slot just before it.
     reconcile(r.list, cards.slice(0, limit).map(cardNode).flatMap((el) => (el.previousSibling?.className === "bl-slot" ? [el.previousSibling, el] : [el])));
     r.list.hidden = !cards.length;
@@ -402,9 +446,11 @@ function renderStored() {
 export function render() {
   if (!S.loaded) return renderTop();
   const active = document.activeElement, card = active && active.closest(".card"), id = card && card.dataset.id, part = id && active.dataset.part;
-  const before = new Map();
+  const before = new Map(), held = inUse(), kept = held && held !== S.own ? cardEl(held) : null, spot = kept?.getBoundingClientRect().top, place = kept?.parentNode;
   if (S.glide) for (const [key, r] of nodes.cards) { const rect = seen(r.el); if (rect) before.set(key, [rect, r.el.parentNode]); }
   renderFilter(); renderTop(); renderBar(); renderAgents(); renderResting(); renderStored(); renderColumns();
+  // Something above it came, left or grew: the page follows, so the card in use stays under the eyes.
+  if (place && kept.parentNode === place && !S.acting.has(held)) { const moved = kept.getBoundingClientRect().top - spot; if (Math.abs(moved) > 1) scrollBy(0, moved); }
   // Neighbours make room. Only for cards that stayed in their column; the one that moved is carried by the choreography.
   for (const [key, [rect, parent]] of before) {
     const el = cardEl(key);
@@ -421,7 +467,7 @@ export function render() {
 /** The clock moves on; only the "2 min ago" texts change. */
 let drawnDay = null;
 export function tick() {
-  if (drawnDay !== today()) { drawnDay = today(); render(); } // a date may have passed
+  if (drawnDay !== today() || waits) { drawnDay = today(); render(); } // a date may have passed, or the person left the card they were on
   for (const r of nodes.cards.values()) { const stamp = r.el.querySelector("time"); if (stamp) stamp.textContent = ago(stamp.dateTime, now()); }
 }
 
@@ -471,7 +517,16 @@ export function mount(actions) {
   for (const column of COLUMNS) columnNode(column);
   show("you");
   byId("resting").addEventListener("click", () => act.resting(""));
-  byId("columns").addEventListener("keydown", walk);
+  const columns = byId("columns");
+  columns.addEventListener("keydown", walk);
+  columns.addEventListener("focusout", release);
+  for (const name of ["pointerdown", "keydown", "focusin"]) addEventListener(name, () => { touched = Date.now(); }, true);
+  let lift = null;
+  columns.addEventListener("pointerdown", (event) => { clearTimeout(lift); S.pressed = event.target.closest(".card")?.dataset.id ?? null; });
+  // A finger that lifts makes its click a moment later.
+  for (const name of ["pointerup", "pointercancel"]) addEventListener(name, () => { if (S.pressed) lift = setTimeout(() => { S.pressed = null; release(); }, 350); });
+  byId("drawer").addEventListener("close", () => { S.opened = null; release(); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); }); // the day may have changed meanwhile
   byId("search").addEventListener("input", (event) => { S.search = event.target.value; render(); });
   setInterval(() => { if (!document.hidden) tick(); }, 30000);
 }

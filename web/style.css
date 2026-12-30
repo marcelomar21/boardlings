@@ -117,6 +117,7 @@
 /* Red is for what needs the person. A date that passed stands out by its shape and its words. */
 .due[data-late="true"] { padding: 1px 7px; border-radius: 6px; background: var(--ink); color: var(--bg); font-weight: 600; }
 .tagged { padding: 0 6px; border: 1px solid var(--line); border-radius: 6px; }
+.tags-left { position: relative; z-index: 1; cursor: pointer; } /* over the button of the card, so its names show under the mouse */
 .who { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .who-name { font-weight: 600; }
 .who-model::before { content: "· "; }

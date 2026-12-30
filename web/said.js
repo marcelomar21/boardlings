@@ -31,7 +31,7 @@ export const t3Notice = (t3) => (t3.code ? t("t3_" + t3.code) : t3.message);
 
 // Refusals with a sentence of their own, by status and code. For the others the status is enough.
 const REFUSALS = {
-  "404 no_door": "doorGone", "404 no_space": "spaceGone", "409 archived": "awayElsewhere", "409 connected": "errT3Connected", "409 example_only": "t3Example", "409 name_taken": "doorTaken", "422 archive_full": "errArchiveFull", "422 bad_limit": "doorLimitRule", "422 bad_link": "badLink", "422 bad_name": "doorNameRule",
+  "404 no_door": "doorGone", "404 no_space": "spaceGone", "409 archived": "awayElsewhere", "409 connected": "errT3Connected", "409 example_only": "t3Example", "409 name_taken": "doorTaken", "422 archive_full": "errArchiveFull", "422 bad_hidden": "errHidden", "422 bad_limit": "doorLimitRule", "422 bad_link": "badLink", "422 bad_name": "doorNameRule",
   "422 bad_origin": "t3AddressBad", "422 board_full": "errFull", "422 needs_proof": "needProof", "422 no_text": "needComment", "422 no_title": "needTitle", "422 plain_http": "t3AddressPlain", "422 same_ask": "errSameAsk", "422 too_long": "errTooLong", "422 too_many_comments": "errComments", "422 too_many_doors": "doorsFull",
   "422 too_many_tags": "errTags", "422 unknown_ask": "errRefused", "429 too_many": "errT3Many", "503 no_answer": "t3NoAnswer", "503 not_found": "errT3Missing", "503 t3_refused": "errT3Refused", "503 untrusted": "t3_untrusted",
 };

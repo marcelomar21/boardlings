@@ -68,6 +68,7 @@ export function openResting(words) {
 export function openCard(id) {
   const card = S.cards.get(id);
   if (!card) return;
+  S.opened = id;
   const link = externalLink(card.link, { class: "button" }, icon("out"), h("span", { text: linkName(card) }), h("span", { class: "sr", text: ", " + t("newTab") }));
   if (card.readOnly) {
     const parts = [h("p", { class: "big-title", text: card.title }), card.note && h("p", { class: "note", text: card.note }), link && h("div", { class: "actions" }, link), facts(card), h("p", { class: "hint", text: t(card.source !== "t3" ? "readOnly" : card.lostSince ? "mirrorLost" : "mirror") })];
@@ -103,6 +104,7 @@ const said = (card, what = "comments") => ({ read: () => act[what](card), explai
 export function openFinish(id) {
   const card = S.cards.get(id);
   if (!card) return;
+  S.opened = id;
   const text = h("textarea", { rows: 3, maxlength: 500 }), box = field("proof", "fieldProof", text, { hint: "fieldProofHint" }), problem = box.querySelector(".problem"), go = h("button", { class: "button strong", text: t("complete") });
   const ask = () => {
     const no = button("keepEditing", () => { foot.replaceChildren(go); text.focus(); });

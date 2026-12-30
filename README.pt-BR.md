@@ -62,15 +62,20 @@ Um cartão também pode ter prazo, próximo passo, quem ele espera, responsável
 
 Abra um cartão para conversar sobre ele com seus agentes e ver o histórico: o que mudou, quem mudou e quando. Na coluna **Feito**, **Arquivo** guarda o que já terminou, fora do caminho. Dá para buscar e trazer de volta, e nada vai para lá sozinho.
 
-O botão com os controles, no topo, abre **Configurar o espaço**: o que um cartão para agente precisa dizer, quais cartões só você resolve, e se concluir um cartão pede uma prova, um link ou uma frase. O mesmo pelo terminal:
+O botão com os controles, no topo, abre **Configurar o espaço**: o que um cartão para agente precisa dizer, quais cartões só você resolve, quais etiquetas não aparecem no cartão fechado, e se concluir um cartão pede uma prova, um link ou uma frase. O mesmo pelo terminal:
 
 ```sh
 boardlings space set main --ask context --ask deliver --ask "Orçamento: Até 200"
 boardlings space set main --owner Ana --person-tag precisa-ana
 boardlings space set main --proof on
+boardlings space set main --hide-tag 'tamanho-*' --hide-tag rascunho
 ```
 
 Com o segundo, um cartão com a etiqueta `precisa-ana` e Ana como responsável vai para **Com você** e fica fora da fila. Um agente não consegue começar, concluir nem tirar a etiqueta. Para passar o cartão aos agentes, mova-o você para **A seguir**.
+
+Com o último, um cartão fechado não mostra `rascunho` nem as etiquetas que começam com `tamanho-`. Elas continuam no cartão aberto, no arquivo e na busca. Mantenha as aspas, senão o terminal interpreta o `*`. `--hide-tag none` volta a mostrar todas. No cartão fechado cabem duas etiquetas, e `+3` diz quantas mais ele tem.
+
+**Com você** começa pelo que está atrasado ou vence hoje. Depois vêm os agentes parados à espera da sua resposta, os próximos prazos, o que só você resolve e o resto. O cartão que você está usando fica onde está até você sair dele.
 
 ## Erros dos seus programas
 
