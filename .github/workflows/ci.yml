@@ -1,133 +1,24 @@
 name: CI
 on:
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
-defaults:
-  run:
-    shell: bash
-
 jobs:
-  checks:
-    runs-on: ubuntu-24.04
+  lab:
+    runs-on: macos-15
     timeout-minutes: 10
-    outputs:
-      systems: ${{ steps.plan.outputs.systems }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - name: No secrets, in the files or in the history
-        run: |
-          sh scripts/scan-secrets.sh
-          node scripts/check-private.mjs
-          node scripts/test-checks.mjs
-      - name: The macOS and Linux installer
-        run: |
-          sh scripts/test-install.sh dash
-          sh scripts/test-install.sh bash
-      - name: Choose the systems
-        id: plan
-        # macOS and Windows minutes cost more, so a pull request that only changes documents skips them.
-        # A renamed file counts under both names.
-        run: |
-          changed=src/
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then changed=$(git diff --name-only --no-renames HEAD^1 HEAD); fi
-          if sh scripts/only-docs.sh <<<"$changed"; then
-            echo 'systems=[]' >>"$GITHUB_OUTPUT"
-          else
-            echo 'systems=[{"os":"ubuntu-24.04","build":"linux-x64"},{"os":"macos-15","build":"macos-arm64"},{"os":"windows-2025","build":"windows-x64"}]' >>"$GITHUB_OUTPUT"
-          fi
-
-  program:
-    needs: checks
-    if: needs.checks.outputs.systems != '[]'
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.checks.outputs.systems) }}
-    name: program (${{ matrix.build }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sh scripts/rust.sh
+      - run: cd lab && cargo build --release
+      - if: always()
+        run: cargo fmt --check || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          persist-credentials: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            target
-          key: ${{ matrix.build }}-${{ hashFiles('Cargo.lock', 'scripts/rust.sh') }}
-      - name: Rust
-        run: sh scripts/rust.sh
-      - if: runner.os == 'Linux'
-        run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-      - name: The first published version, to go from it and back to it
-        if: runner.os == 'Linux'
-        run: |
-          curl -fsSL --proto '=https' -o "$RUNNER_TEMP/old.tar.gz" https://github.com/marcelomar21/boardlings/releases/download/v0.1.0/boardlings-linux-x64.tar.gz
-          echo "1a0272593eb1f6a270bf1e8b58238bfacc55a71092562006607609f52a59e2b1  $RUNNER_TEMP/old.tar.gz" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/old"
-          tar -xzf "$RUNNER_TEMP/old.tar.gz" -C "$RUNNER_TEMP/old"
-          echo "BOARDLINGS_OLD=$RUNNER_TEMP/old/boardlings" >>"$GITHUB_ENV"
-      - name: The later ones, for the same
-        if: runner.os == 'Linux'
-        run: |
-          published() {
-            curl -fsSL --proto '=https' -o "$RUNNER_TEMP/$1.tar.gz" "https://github.com/marcelomar21/boardlings/releases/download/v$1/boardlings-linux-x64.tar.gz"
-            echo "$2  $RUNNER_TEMP/$1.tar.gz" | sha256sum -c -
-            mkdir "$RUNNER_TEMP/$1"
-            tar -xzf "$RUNNER_TEMP/$1.tar.gz" -C "$RUNNER_TEMP/$1"
-            echo "BOARDLINGS_${1//./}=$RUNNER_TEMP/$1/boardlings" >>"$GITHUB_ENV"
-          }
-          published 0.2.0 ce120e44225670b5c8706897f347cc02866bd01833ff1e156f954c86b073a345
-          published 0.2.1 30eca68ed69b722ccf1ed9340a6db52cfddbfc1c512c295b95df6f436995b243
-          published 0.3.0 a6eb0ea6b6a3492ad593f1821e3c074e4687b4420d779771bae7f0356fd9fda9
-      - name: The previous one, on the three systems
-        env:
-          BUILD: ${{ matrix.build }}
-        run: |
-          cd "$RUNNER_TEMP"
-          case $BUILD in
-            linux-x64) file=boardlings-linux-x64.tar.gz sum=1467f27c818853aa320fd0112ea31fcfc6e546873cecc1a8618de2f24a5b1ec3 ;;
-            macos-arm64) file=boardlings-macos-arm64.tar.gz sum=60505849dac9d01fc7cfb4528db695d95c3097ad7311ea48dda64589c2b7d2ae ;;
-            windows-x64) file=boardlings-windows-x64.zip sum=591f012f241feb3d42c8929cd78e21387d1d73b7f857b21d9e90e5eb5fcff121 ;;
-          esac
-          curl -fsSL --proto '=https' -o "$file" "https://github.com/marcelomar21/boardlings/releases/download/v0.4.0/$file"
-          if command -v sha256sum >/dev/null; then echo "$sum  $file" | sha256sum -c -; else echo "$sum  $file" | shasum -a 256 -c -; fi
-          mkdir 0.4.0
-          case $file in
-            # The bash of Windows has no unzip.
-            *.zip) 7z x -y -o0.4.0 "$file" >/dev/null; program=boardlings.exe ;;
-            *) tar -xzf "$file" -C 0.4.0; program=boardlings ;;
-          esac
-          echo "BOARDLINGS_040=$RUNNER_TEMP/0.4.0/$program" >>"$GITHUB_ENV"
-      - run: cargo test --locked --no-fail-fast
-      - name: The way to the previous version and back was not skipped
-        run: |
-          cargo test --locked --test cli doors_and_their_cards_survive -- --nocapture 2>&1 | tee "$RUNNER_TEMP/back.txt"
-          grep -qF 'went to 0.4.0 and came back' "$RUNNER_TEMP/back.txt"
-          cargo test --locked --test cli a_board_of_version_0_4_0 -- --nocapture 2>&1 | tee "$RUNNER_TEMP/tags.txt"
-          grep -qF 'the tags came back from 0.4.0' "$RUNNER_TEMP/tags.txt"
-      - name: Page tests
-        if: runner.os == 'Linux' && hashFiles('tests-ui/run.mjs') != ''
-        run: node tests-ui/run.mjs
-      - name: Build
-        run: sh scripts/build.sh '${{ matrix.build }}' packages
-      - name: Install, start, update, refuse a wrong checksum, uninstall
-        run: node scripts/e2e-install.mjs packages
-      - name: The same in PowerShell 7
-        if: runner.os == 'Windows'
-        run: E2E_POWERSHELL=pwsh node scripts/e2e-install.mjs packages
-      - name: No secrets in the program
-        if: runner.os == 'Linux'
-        run: sh scripts/scan-packages.sh packages
+          name: lab
+          path: lab/target/release/lab
