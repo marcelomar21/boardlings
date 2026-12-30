@@ -750,7 +750,7 @@ mod tests {
             ("credentials={'password': '?'}", "credentials=~}"),
             ("credentials: { user: 'bob', password: 'two ?' }", "credentials: { user: 'bob', password: ~ }"),
             ("Invalid credentials: password: ?", "Invalid credentials: ~"),
-            ("--sshpass -p ? ssh db", "--sshpass ~ ssh db"),
+            ("--sshpass -p ? ssh db", "--sshpass ~ ~ ssh db"),
             // Three, four, and with something else at the end.
             ("token: secret: password: ? x", "token: ~ x"),
             ("a:\n  auth_key:\n    secrets:\n      pass: ?\nport: 1", "a:\n  auth_key:\n    ~\nport: 1"),
@@ -774,6 +774,7 @@ mod tests {
             ("password:\n\n  ?", "password:\n\n  ~"),
             // Quotes inside quotes, on many lines, and the ones that code has.
             ("password: 'it''s ?' x", "password: ~ x"),
+            ("password: 'it is '' ?' x", "password: ~ x"),
             ("password = \"\"\"two\n?\n\"\"\" x", "password = ~ x"),
             ("password=b'two ?' x", "password=~ x"),
             ("(b'authorization', b'Bearer ?')", "(b'authorization', ~)"),
