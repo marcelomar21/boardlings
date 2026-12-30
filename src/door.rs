@@ -1,25 +1,30 @@
 //! The doors: a program that watches for errors leaves them here, and can do nothing else. See `docs/doors.md`.
 //! Each door has a password of its own, opens one space, and answers the same whether the error was known or not.
-use crate::access::Access;
+use crate::access::{Access, MAIN};
 use crate::http::App;
 use crate::scrub;
 use crate::spaces::no_space;
-use crate::store::{fail, squeeze, text, Fail, Res, NOTE, TITLE};
+use crate::store::{fail, squeeze, text, Fail, Res, Store, NOTE, TITLE};
 use crate::util::{self, lock};
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
 /// The only address a door opens.
 pub const PATH: &str = "/door/errors";
-/// Reports at once, for all doors. They have places of their own, so they do not hold up the board.
+/// Reports being read and kept at once, for all doors. They have places of their own, so they do not hold up the board.
+/// A report takes one only after it has all arrived, so whoever sends slowly holds nobody up.
 pub const PLACES: usize = 8;
+/// Reports of one door on their way at once. The next ones wait for their turn, and hold up no other door.
+const AT_ONCE: usize = 4;
 const BODY: usize = 32 * 1024;
 const PATIENCE: Duration = Duration::from_secs(4);
 /// No answer leaves sooner than this, so the time it took does not tell what was on the board.
@@ -54,14 +59,22 @@ impl WhenDone {
 /// Why a report did not become a card.
 #[derive(Clone, Copy, Debug)]
 pub enum Why {
+    /// Over what the door may send in an hour.
     Limit,
+    /// The board has no place for anybody.
     Full,
+    /// This door, or all of them together, has as many cards on the board as doors may have.
+    Many,
+    /// It did not finish arriving, or came with too many others.
+    Busy,
 }
 impl Why {
     pub fn key(self) -> &'static str {
         match self {
             Self::Limit => "limit",
             Self::Full => "full",
+            Self::Many => "many",
+            Self::Busy => "busy",
         }
     }
 }
@@ -73,6 +86,8 @@ pub struct Door {
     pub created: String,
     pub per_hour: i64,
     pub when_done: WhenDone,
+    /// The digest of its password, so that it is this door and not another one with its name.
+    hash: String,
 }
 impl Door {
     pub fn json(&self) -> Value {
@@ -80,7 +95,11 @@ impl Door {
     }
     fn read(r: &rusqlite::Row) -> rusqlite::Result<Self> {
         let when: String = r.get(4)?;
-        Ok(Self { name: r.get(0)?, space: r.get(1)?, created: r.get(2)?, per_hour: r.get(3)?, when_done: WhenDone::parse(&when).unwrap_or(WhenDone::Reopen) })
+        Ok(Self { name: r.get(0)?, space: r.get(1)?, created: r.get(2)?, per_hour: r.get(3)?, when_done: WhenDone::parse(&when).unwrap_or(WhenDone::Reopen), hash: r.get(5)? })
+    }
+    /// The door as it is now. `None`: it was revoked, or its space is gone. `t` is of `board.db`.
+    pub fn still(&self, t: &Connection) -> Res<Option<Self>> {
+        by_hash(t, &self.hash)
     }
 }
 /// How a door works, as asked for. What was not said stays as it was.
@@ -112,7 +131,10 @@ impl Terms {
 // ---- the doors of the person ----
 pub const TABLE: &str = "CREATE TABLE IF NOT EXISTS doors(name TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, space TEXT NOT NULL, created TEXT NOT NULL, per_hour INTEGER NOT NULL, when_done TEXT NOT NULL);";
 /// A door of a space that was deleted is gone, also when an earlier version, which knows no doors, deleted it.
-const OPEN: &str = "SELECT name,space,created,per_hour,when_done FROM doors WHERE space IN (SELECT id FROM spaces WHERE gone=0)";
+const OPEN: &str = "SELECT name,space,created,per_hour,when_done,hash FROM doors WHERE space IN (SELECT id FROM spaces WHERE gone=0)";
+fn by_hash(c: &Connection, hash: &str) -> Res<Option<Door>> {
+    Ok(c.query_row(&format!("{OPEN} AND hash=?1"), [hash], Door::read).optional()?)
+}
 impl Access {
     /// Makes a door and returns its password, which is not kept.
     pub fn new_door(&self, name: &str, space: &str, terms: Terms) -> Res<String> {
@@ -159,7 +181,13 @@ impl Access {
         Ok(())
     }
     fn knocks(&self, password: &str) -> Res<Option<Door>> {
-        Ok(lock(&self.con).query_row(&format!("{OPEN} AND hash=?1"), [util::sha(password)], Door::read).optional()?)
+        by_hash(&lock(&self.con), &util::sha(password))
+    }
+    /// Does something while the door cannot be revoked, neither here nor by a command. `None`: it already was.
+    fn while_open<T>(&self, door: &Door, f: impl FnOnce(&Door) -> Res<T>) -> Res<Option<T>> {
+        let mut c = lock(&self.con);
+        let t = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        door.still(&t)?.map(|d| f(&d)).transpose()
     }
 }
 /// `/api/doors`, for the page. The guard lets only the person get here.
@@ -272,7 +300,7 @@ impl Report {
     }
 }
 
-fn no_password() -> Fail {
+pub fn no_password() -> Fail {
     Fail(401, "bad_password", "This door needs its password, in the header Authorization: Bearer <password>.".into())
 }
 /// Somebody is at the door. The password is looked at before the rest is even read.
@@ -299,17 +327,69 @@ fn who(a: &App, h: &HeaderMap) -> Res<Door> {
     let sent = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
     sent.map(|p| a.access.knocks(p.trim())).transpose()?.flatten().ok_or_else(no_password)
 }
+/// The turns of each door, and the reports that did not get in for lack of one. By the digest of the password.
+#[derive(Default)]
+pub struct Arriving(Mutex<HashMap<String, Line>>);
+struct Line {
+    turns: Arc<Semaphore>,
+    lost: Option<(Door, i64)>,
+}
+impl Arriving {
+    fn line<T>(&self, door: &Door, f: impl FnOnce(&mut Line) -> T) -> T {
+        f(lock(&self.0).entry(door.hash.clone()).or_insert_with(|| Line { turns: Arc::new(Semaphore::new(AT_ONCE)), lost: None }))
+    }
+    /// It is counted in memory: a door that insists must not make the board write each time.
+    fn lost(&self, door: &Door) {
+        self.line(door, |l| l.lost.get_or_insert_with(|| (door.clone(), 0)).1 += 1);
+    }
+    fn take(&self) -> Vec<(Door, i64)> {
+        let mut all = lock(&self.0);
+        let lost = all.values_mut().filter_map(|l| l.lost.take()).collect();
+        all.retain(|_, l| Arc::strong_count(&l.turns) > 1);
+        lost
+    }
+}
+/// Tells the board of the reports that did not get in. From time to time, with whatever there is.
+pub fn tell_lost(a: &App) -> Res<()> {
+    let mut done = Ok(());
+    for (door, n) in a.arriving.take() {
+        let told = enter(a, &door, |s, d, _| s.lost(d, n));
+        // Of a door that was revoked meanwhile there is nothing to tell.
+        done = done.and(told.map(|_| ()).or_else(|e| if e.0 == 401 { Ok(()) } else { Err(e) }));
+    }
+    done
+}
+/// Opens the space of a door, which stays open until `f` is done. A door that was revoked while its report was on the way
+/// leaves nothing. `f` gets the door as it is now, and whether it still has to look for it by itself: the main space is in the
+/// file where the doors are, and two transactions there would wait for each other.
+fn enter<T>(a: &App, door: &Door, f: impl FnOnce(&Store, &Door, bool) -> Res<T>) -> Res<T> {
+    let space = a.spaces.get(&door.space).map_err(|e| if e.0 == 404 { no_password() } else { e })?;
+    if door.space == MAIN {
+        return f(&space.store, door, true);
+    }
+    a.access.while_open(door, |d| f(&space.store, d, false))?.ok_or_else(no_password)
+}
 async fn receive(a: &App, door: &Door, req: Request<Body>) -> Res<bool> {
-    let busy = |_| Fail(503, "busy", "Too many reports at once. Try again.".into());
-    let _place = tokio::time::timeout(PATIENCE, a.doors.acquire()).await.map_err(busy)?;
+    let busy = || {
+        a.arriving.lost(door);
+        Fail(503, "busy", "Too many reports at once, or this one took too long to arrive. Try again.".into())
+    };
+    let turns = a.arriving.line(door, |l| l.turns.clone());
+    let _turn = tokio::time::timeout(PATIENCE, turns.acquire()).await.map_err(|_| busy())?;
     let json = req.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(';').next().unwrap_or("").trim() == "application/json");
     if !json {
         return fail(400, "not_json", "Send JSON, with Content-Type: application/json.");
     }
-    let body = tokio::time::timeout(PATIENCE, axum::body::to_bytes(req.into_body(), BODY)).await.map_err(busy)?;
+    let body = tokio::time::timeout(PATIENCE, axum::body::to_bytes(req.into_body(), BODY)).await.map_err(|_| busy())?;
     let body = body.map_err(|_| Fail(413, "too_large", format!("The report is larger than {} kB.", BODY / 1024)))?;
-    let body: Value = serde_json::from_slice(&body).map_err(|_| Fail(400, "bad_json", "The report is not valid JSON.".into()))?;
+    let _place = tokio::time::timeout(PATIENCE, a.doors.acquire()).await.map_err(|_| busy())?;
     let now = util::now_s();
+    // Every report that arrives counts, before it is read: one that is refused for what it says also gave work.
+    if !enter(a, door, |s, d, look| s.knocked(d, now, look))? {
+        return Ok(false);
+    }
+    let body: Value = serde_json::from_slice(&body).map_err(|_| Fail(400, "bad_json", "The report is not valid JSON.".into()))?;
     let report = Report::parse(&body, now)?;
-    a.spaces.get(&door.space).map_err(|e| if e.0 == 404 { no_password() } else { e })?.store.report(door, &report, now)
+    enter(a, door, |s, d, look| s.report(d, &report, now, look))?;
+    Ok(true)
 }

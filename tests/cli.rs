@@ -970,10 +970,15 @@ async fn doors_are_made_changed_and_revoked_under_a_running_board() {
     assert!(run(&t.0, &["door", "revoke", "shop"]).0);
     assert_eq!(knock(&r, "Three").await, 401);
 }
-/// The previous version knows no doors: its board opens with their cards, and no door opens there.
+/// These versions know no doors: their board opens with their cards, and no door opens there.
 #[tokio::test(flavor = "multi_thread")]
-async fn doors_and_their_cards_survive_the_previous_version() {
-    let Some(old) = std::env::var_os("BOARDLINGS_PREVIOUS").map(std::path::PathBuf::from) else { return eprintln!("skipped: BOARDLINGS_PREVIOUS is not set") };
+async fn doors_and_their_cards_survive_the_previous_versions() {
+    for version in ["0.3.0", "0.2.1", "0.2.0"] {
+        doors_survive(version).await;
+    }
+}
+async fn doors_survive(version: &str) {
+    let Some(old) = published(version) else { return };
     let t = Temp::new();
     let password = |args: &[&str]| format!("Bearer {}", String::from_utf8(program(exe(), &t.0, args).output().unwrap().stdout).unwrap().trim());
     let page = [("X-Boardlings", "1"), ("Content-Type", "application/json")];

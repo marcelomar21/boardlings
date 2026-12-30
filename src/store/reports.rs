@@ -1,7 +1,7 @@
 //! The errors that come through a door (`door.rs`): one card for each error, however many times it happens, and the count of what
 //! was left out. Whoever sent it never learns which of these happened.
 use super::*;
-use crate::door::{Door, Report, WhenDone, Why};
+use crate::door::{no_password, Door, Report, WhenDone, Why};
 
 /// What a card keeps of the door it came through.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -16,6 +16,9 @@ pub struct Through {
     pub removed: i64,
 }
 const MOST_TIMES: i64 = 1_000_000_000_000;
+/// Cards of one door on the board, and of all doors together. The rest of the board is always for the person and the agents.
+const OF_A_DOOR: i64 = 200;
+const OF_DOORS: i64 = 1000;
 
 /// In a table of their own: an earlier version does not know them, and leaves them alone.
 pub fn tables(c: &Connection) -> rusqlite::Result<()> {
@@ -24,7 +27,9 @@ pub fn tables(c: &Connection) -> rusqlite::Result<()> {
          CREATE INDEX IF NOT EXISTS door_prints ON door_cards(door, print);
          CREATE TABLE IF NOT EXISTS door_hours(door TEXT PRIMARY KEY, hour INTEGER NOT NULL, taken INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS door_left(door TEXT PRIMARY KEY, count INTEGER NOT NULL, since TEXT NOT NULL, last TEXT NOT NULL, why TEXT NOT NULL, most INTEGER NOT NULL, told INTEGER NOT NULL);
-         CREATE TRIGGER IF NOT EXISTS door_card_gone AFTER DELETE ON cards BEGIN DELETE FROM door_cards WHERE card=old.id; END;",
+         CREATE TRIGGER IF NOT EXISTS door_card_gone AFTER DELETE ON cards BEGIN DELETE FROM door_cards WHERE card=old.id; END;
+         -- Its events have the whole text. A page that was away finds them missing and loads the board again.
+         CREATE TRIGGER IF NOT EXISTS door_card_quoted BEFORE DELETE ON cards WHEN EXISTS(SELECT 1 FROM door_cards WHERE card=old.id) BEGIN DELETE FROM events WHERE body->>'$.card.id'=old.id; END;",
     )
 }
 /// What each door sent and did not become a card, until the person says that they saw it.
@@ -44,16 +49,30 @@ pub fn tell(t: &Transaction, evs: &mut Events) -> Res<()> {
     }
     Ok(())
 }
-fn leave_out(t: &Transaction, evs: &mut Events, door: &Door, why: Why) -> Res<()> {
+fn leave_out(t: &Transaction, evs: &mut Events, door: &Door, why: Why, n: i64) -> Res<()> {
     let first = t.query_row("SELECT 1 FROM door_left WHERE door=?1", [&door.name], |_| Ok(())).optional()?.is_none();
-    t.execute("INSERT INTO door_left VALUES(?1,1,?2,?2,?3,?4,0) ON CONFLICT(door) DO UPDATE SET count=count+1, last=?2, why=?3, most=?4", params![door.name, util::now(), why.key(), door.per_hour])?;
+    t.execute("INSERT INTO door_left VALUES(?1,?5,?2,?2,?3,?4,0) ON CONFLICT(door) DO UPDATE SET count=count+?5, last=?2, why=?3, most=?4", params![door.name, util::now(), why.key(), door.per_hour, n])?;
     if first {
         tell(t, evs)?;
     }
     Ok(())
 }
-fn full(t: &Transaction) -> Res<bool> {
-    Ok(t.query_row("SELECT count(*) FROM cards WHERE archived IS NULL AND source IN ('you','agent')", [], |r| r.get::<_, i64>(0))? >= CARDS)
+/// Why one more card of this door does not fit on the board, if it does not.
+fn no_place(t: &Transaction, door: &Door) -> Res<Option<Why>> {
+    let count = |sql: &str, p: &[&str]| Ok::<_, Fail>(t.query_row(&format!("SELECT count(*) FROM cards WHERE archived IS NULL AND {sql}"), rusqlite::params_from_iter(p), |r| r.get::<_, i64>(0))?);
+    if count("source IN ('you','agent')", &[])? >= CARDS {
+        return Ok(Some(Why::Full));
+    }
+    let many = count("id IN (SELECT card FROM door_cards WHERE door=?1)", &[&door.name])? >= OF_A_DOOR || count("id IN (SELECT card FROM door_cards)", &[])? >= OF_DOORS;
+    Ok(many.then_some(Why::Many))
+}
+/// The door as it is at this moment, looked for in the same transaction that writes. `look`: this is the file of the doors.
+fn at_the_door(t: &Transaction, door: &Door, look: bool) -> Res<Door> {
+    if look {
+        door.still(t)?.ok_or_else(no_password)
+    } else {
+        Ok(door.clone())
+    }
 }
 
 impl Through {
@@ -67,33 +86,40 @@ impl Through {
 }
 
 impl Store {
-    /// Takes one report. `false`: the door is over its limit for this hour. That is about the door alone, and the only thing its
-    /// sender hears; a board that is full is told to the person.
-    pub fn report(&self, door: &Door, r: &Report, now: i64) -> Res<bool> {
+    /// Counts one more report of this hour. `false`: the door is over its limit. That is about the door alone, and the only thing
+    /// its sender hears; a board that is full is told to the person.
+    pub fn knocked(&self, door: &Door, now: i64, look: bool) -> Res<bool> {
         self.change(|t, evs| {
+            let door = at_the_door(t, door, look)?;
             let taken: i64 = t.query_row("INSERT INTO door_hours VALUES(?1,?2,1) ON CONFLICT(door) DO UPDATE SET taken=iif(hour=?2,taken+1,1), hour=?2 RETURNING taken", params![door.name, now / 3600], |r| r.get(0))?;
             if taken > door.per_hour {
-                leave_out(t, evs, door, Why::Limit)?;
-                return Ok(false);
+                leave_out(t, evs, &door, Why::Limit, 1)?;
             }
+            Ok(taken <= door.per_hour)
+        })
+    }
+    /// Some reports did not get in for lack of a place.
+    pub fn lost(&self, door: &Door, n: i64) -> Res<()> {
+        self.change(|t, evs| leave_out(t, evs, door, Why::Busy, n))
+    }
+    /// Takes one report.
+    pub fn report(&self, door: &Door, r: &Report, now: i64, look: bool) -> Res<()> {
+        self.change(|t, evs| {
+            let door = &at_the_door(t, door, look)?;
             let print = util::sha(&r.fingerprint);
             let same = cards(t, "WHERE id IN (SELECT card FROM door_cards WHERE door=?1 AND print=?2) ORDER BY ord DESC", [&door.name, &print])?;
             let old = same.iter().find(|c| c.column != Column::Done).or(same.first());
             // Of before it was done: it is late news, and not the error coming back.
             let late = |c: &Card| r.last.is_some_and(|l| c.done_at.as_deref().and_then(util::seconds_of).is_some_and(|d| l <= d));
             match old {
-                Some(c) if c.column != Column::Done || late(c) => count(t, evs, c, r, now)?,
-                Some(c) if door.when_done == WhenDone::Reopen => {
-                    if c.archived.is_some() && full(t)? {
-                        leave_out(t, evs, door, Why::Full)?;
-                    } else {
-                        reopen(t, evs, door, c, r, now)?;
-                    }
-                }
-                _ if full(t)? => leave_out(t, evs, door, Why::Full)?,
-                _ => arrive(t, evs, door, &print, r, now)?,
+                Some(c) if c.column != Column::Done || late(c) => count(t, evs, c, r, now),
+                Some(c) if door.when_done == WhenDone::Reopen && c.archived.is_none() => reopen(t, evs, door, c, r, now),
+                _ => match (no_place(t, door)?, old) {
+                    (Some(why), _) => leave_out(t, evs, door, why, 1),
+                    (None, Some(c)) if door.when_done == WhenDone::Reopen => reopen(t, evs, door, c, r, now),
+                    (None, _) => arrive(t, evs, door, &print, r, now),
+                },
             }
-            Ok(true)
         })
     }
     /// The person saw what a door left out.

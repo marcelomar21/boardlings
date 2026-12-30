@@ -241,12 +241,17 @@ pub enum Said {
         /// The title is one of the example's.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         example: bool,
+        /// The card came through this door. Then the title is empty: other agents read this, with nothing to say that a program
+        /// outside wrote it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        door: Option<String>,
     },
     Silent,
 }
 impl Said {
     fn sentence(&self) -> String {
         match self {
+            Self::Finished { door: Some(name), .. } => format!("Finished a card from the door {name}"),
             Self::Finished { title, .. } => format!("Finished: {title}"),
             Self::Silent => "No signal for 20 minutes".into(),
         }
@@ -919,7 +924,11 @@ impl Store {
                 c.done_at = (c.column == Column::Done).then(util::now);
                 c.reason = None;
                 if c.column != Column::Working {
-                    let said = (c.column == Column::Done).then(|| Said::Finished { title: clip(&c.title, 80), example: c.example.iter().any(|f| f == "title") });
+                    let said = (c.column == Column::Done).then(|| Said::Finished {
+                        title: if c.more.door.is_some() { String::new() } else { clip(&c.title, 80) },
+                        example: c.example.iter().any(|f| f == "title"),
+                        door: c.more.door.as_ref().map(|d| d.name.clone()),
+                    });
                     detach(t, evs, &mut c, State::Idle, said)?;
                 }
             }
@@ -932,7 +941,7 @@ impl Store {
         let mut talked = false;
         self.change(|t, evs| {
             let mut c = card(t, id)?;
-            talked = c.more.comments > 0;
+            talked = c.more.comments > 0 || c.more.door.is_some();
             if c.archived.is_none() || *who != Actor::You {
                 writable(&c)?; // the person may delete from the archive too
             }
@@ -949,7 +958,7 @@ impl Store {
             t.execute("DELETE FROM cards WHERE id=?1", [id])?;
             event(t, evs, Some(c.source), "removed", json!({ "id": id }))
         })?;
-        // What people said on it does not stay in the file.
+        // What people said on it, or what a program outside wrote, does not stay in the file.
         if talked {
             self.settle()?;
         }

@@ -104,7 +104,9 @@ const en = {
   door: "Door", doorCount: "Times", doorFirst: "First time", doorLast: "Last time", doorRemoved: "Private pieces removed", doorCame: "Came through the door", doorTimes: { one: "{n} time", other: "{n} times" }, byDoor: "Door {name}",
   doorText: "A program sent this through the door {name}. Nobody checked the text.",
   leftLimit: { one: "{n} error from the door {name} was left out since {when}: it passed {most} an hour.", other: "{n} errors from the door {name} were left out since {when}: it passed {most} an hour." },
-  leftFull: { one: "{n} error from the door {name} was left out since {when}. The last one found the board full.", other: "{n} errors from the door {name} were left out since {when}. The last one found the board full." }, leftSeen: "Got it", sayLeft: "Errors from the door {name} are being left out",
+  leftFull: { one: "{n} error from the door {name} was left out since {when}. The last one found the board full.", other: "{n} errors from the door {name} were left out since {when}. The last one found the board full." },
+  leftMany: { one: "{n} error from the door {name} was left out since {when}. Doors have as many cards here as they may: archive or delete some.", other: "{n} errors from the door {name} were left out since {when}. Doors have as many cards here as they may: archive or delete some." },
+  leftBusy: { one: "{n} error from the door {name} was lost since {when}: it did not finish arriving, or came with too many others.", other: "{n} errors from the door {name} were lost since {when}. The last one did not finish arriving, or came with too many others." }, leftSeen: "Got it", sayLeft: "Errors from the door {name} are being left out",
 
   agent: "Agent", model: "Model", state: "State", created: "Created", updated: "Updated", finished: "Finished",
   saved: "Saved.", added: "Added.", removed: "Deleted.", completed: "Done: {title}", undo: "Undo",
@@ -151,7 +153,7 @@ const en = {
   enterLabel: "Access key", enterHint: "It was shown once in the terminal. Lost it? Start Boardlings with --new-access-key.", enterGo: "Open the board",
   enterEmpty: "Type the key.", enterWrong: "That key did not work.", enterSlow: "Too many tries. Wait a minute.",
 
-  untitled: "Untitled", stepFinished: "Finished: {title}", stepSilent: "No signal for 20 minutes",
+  untitled: "Untitled", stepFinished: "Finished: {title}", stepFinishedDoor: "Finished a card from the door {name}", stepSilent: "No signal for 20 minutes",
 
   errT3Connected: "T3 Code is already connected.", errT3Many: "Too many sign-ins are waiting. Finish one or wait ten minutes.",
   errT3Missing: "T3 Code was not found. Open it and look again.", errT3Refused: "T3 Code did not accept the connection request. Try again.",
@@ -298,7 +300,9 @@ const pt = {
   door: "Porta", doorCount: "Vezes", doorFirst: "Primeira vez", doorLast: "Última vez", doorRemoved: "Trechos privados retirados", doorCame: "Veio pela porta", doorTimes: { one: "{n} vez", other: "{n} vezes" }, byDoor: "Porta {name}",
   doorText: "Um programa enviou isto pela porta {name}. Ninguém conferiu o texto.",
   leftLimit: { one: "{n} erro da porta {name} ficou de fora desde {when}: passou de {most} por hora.", other: "{n} erros da porta {name} ficaram de fora desde {when}: passou de {most} por hora." },
-  leftFull: { one: "{n} erro da porta {name} ficou de fora desde {when}. O último encontrou o painel cheio.", other: "{n} erros da porta {name} ficaram de fora desde {when}. O último encontrou o painel cheio." }, leftSeen: "Entendi", sayLeft: "Erros da porta {name} estão ficando de fora",
+  leftFull: { one: "{n} erro da porta {name} ficou de fora desde {when}. O último encontrou o painel cheio.", other: "{n} erros da porta {name} ficaram de fora desde {when}. O último encontrou o painel cheio." },
+  leftMany: { one: "{n} erro da porta {name} ficou de fora desde {when}. As portas já têm aqui todos os cartões que podem ter: arquive ou apague alguns.", other: "{n} erros da porta {name} ficaram de fora desde {when}. As portas já têm aqui todos os cartões que podem ter: arquive ou apague alguns." },
+  leftBusy: { one: "{n} erro da porta {name} se perdeu desde {when}: não terminou de chegar, ou veio junto com muitos outros.", other: "{n} erros da porta {name} se perderam desde {when}. O último não terminou de chegar, ou veio junto com muitos outros." }, leftSeen: "Entendi", sayLeft: "Erros da porta {name} estão ficando de fora",
 
   agent: "Agente", model: "Modelo", state: "Estado", created: "Criado", updated: "Atualizado", finished: "Concluído",
   saved: "Salvo.", added: "Criado.", removed: "Apagado.", completed: "Feito: {title}", undo: "Desfazer",
@@ -345,7 +349,7 @@ const pt = {
   enterLabel: "Chave de acesso", enterHint: "Ela apareceu uma vez no terminal. Perdeu? Abra o Boardlings com --new-access-key.", enterGo: "Abrir o painel",
   enterEmpty: "Digite a chave.", enterWrong: "Essa chave não funcionou.", enterSlow: "Tentativas demais. Espere um minuto.",
 
-  untitled: "Sem título", stepFinished: "Concluiu: {title}", stepSilent: "Sem sinal há 20 minutos",
+  untitled: "Sem título", stepFinished: "Concluiu: {title}", stepFinishedDoor: "Concluiu um cartão da porta {name}", stepSilent: "Sem sinal há 20 minutos",
 
   errT3Connected: "O T3 Code já está conectado.", errT3Many: "Há aprovações demais esperando. Termine uma ou espere dez minutos.",
   errT3Missing: "O T3 Code não foi encontrado. Abra-o e procure de novo.", errT3Refused: "O T3 Code não aceitou o pedido de conexão. Tente de novo.",

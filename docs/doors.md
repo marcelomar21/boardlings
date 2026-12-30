@@ -10,7 +10,7 @@ On the board, open **Space settings**, then **See the doors**. Or on the command
 boardlings door new shop --per-hour 60 --when-done reopen   # prints the password, once
 boardlings door set shop --per-hour 20
 boardlings door list
-boardlings door revoke shop                                 # stops at once; its cards stay
+boardlings door revoke shop                                 # stops at once, also a report on its way; its cards stay
 ```
 
 Give each program a door of its own, so you can revoke one without touching the others. A door is of one space: `--space <id>` says which one, and nothing the program sends can change it. The board keeps only a digest of the password. If it is lost, revoke the door and make another.
@@ -50,7 +50,13 @@ The answer is `{ "ok": true }`, whatever happened to the report. So whoever has 
 
 ## The limit
 
-A door takes 60 reports an hour, or as many as you choose, from 1 to 1,000. The hour is that of the clock. Past the limit the answer is 429, with `Retry-After`, and the board shows how many were left out and since when. The same notice says when the board is full: 2,000 cards.
+A door takes 60 reports an hour, or as many as you choose, from 1 to 1,000. The hour is that of the clock. Past the limit the answer is 429, with `Retry-After`, and the board shows how many were left out and since when. Every report that arrives counts, also one that is refused for what it says.
+
+The same notice tells of what else kept a report out:
+
+- **Too many cards.** A door has up to 200 cards on the board, and all doors together up to 1,000. The board has room for 2,000, so there is always some left for the person. Cards in the archive do not count. Errors that already have a card go on being added to it.
+- **A full board**, with 2,000 cards of any kind.
+- **A report that got lost.** A door may have 4 reports on their way at once. The next ones wait for up to 4 seconds, and so does a report that stops halfway. After that the answer is 503. A door that is slow does not hold up the others.
 
 A program that has a lot to say should add up on its side, and send one report with `times`.
 
@@ -58,9 +64,16 @@ A program that has a lot to say should add up on its side, and send one report w
 
 Before anything is stored, the board takes out what has the form of something private and puts a mark in its place, such as `[removed: email]`. This is done before the database, its events and the search, and none of it goes to the log. The card says how many pieces were taken out.
 
-It knows: private keys, tokens of the common services, passwords in an address, `Authorization`, `Cookie` and `X-…-Key` headers, what comes after words like `password` and `token`, e-mails, phones, credit cards, and the Brazilian CPF and CNPJ. Also when they are written as `%40`, `\u0040` or `&#64;`, or in Base64.
+It knows:
 
-When something private is there and cannot be cut out, such as half of a private key, the whole report is refused with 422 `private` and nothing is kept. So is a private piece in `fingerprint` or `link`, where a mark would break them.
+- private keys, passwords in an address, the signature of an address (`sig=`, `X-Amz-Signature=`), and the `Authorization`, `Cookie` and `X-…-Key` headers
+- the tokens that say what they are: GitHub, GitLab, OpenAI, Anthropic, Groq, xAI, Perplexity, Hugging Face, AWS, Azure, Google, Slack, Discord, Telegram, Teams, Stripe, Square, Mercado Pago, Asaas, Shopify, SendGrid, Mailgun, Twilio, Supabase, Notion, Linear, Figma, Atlassian, Sentry, Grafana, New Relic, Vault, Doppler, Databricks, PlanetScale, Docker, npm, PyPI, RubyGems, Pulumi, Postman, age and those of Boardlings
+- what comes after words like `password`, `token`, `access key` and `session id`, in the ways that programs print it: `password = x`, `"password": "x"`, `[password] => x`, `<password>x</password>`, `('password', 'x')`
+- e-mails, phones, credit cards, and the Brazilian CPF and CNPJ
+
+Also when they are written as `%40`, `\u0040`, `&#64;` or `&commat;`, or in Base64. A key that has no form of its own is only known by the name before it: the secret key of AWS, the account key of Azure, the auth token of Twilio, and the older tokens of Notion, Vault, Linear and Atlassian.
+
+When something private is there and cannot be cut out, such as half of a private key, or when the text is written in another way more than four times over, the whole report is refused with 422 `private` and nothing is kept. So is a private piece in `fingerprint` or `link`, where a mark would break them.
 
 **Better to take out too much.** These are not private, and are taken out all the same:
 
@@ -69,11 +82,22 @@ When something private is there and cannot be cut out, such as half of a private
 | A picture with `@2x` before its `.png` | `[removed: email]` |
 | `order 11987650000`, eleven digits like those of a Brazilian mobile phone | `order [removed: phone]` |
 | `order 4000000000000002`, a long number that passes the check of a credit card. One in ten does | `order [removed: card]` |
+| `order 987654321`, nine digits that start with 9, like a Brazilian mobile phone without its area. Not when `bytes`, `ns`, `ms` or `rows` comes after it | `order [removed: phone]` |
+| Any code that passes the check of a CPF or a CNPJ. One in a hundred of those with 11 digits, or with 14 letters and numbers that end in two digits, does | `[removed: cpf]` or `[removed: cnpj]` |
+| `Unexpected token: punc (,)` | `Unexpected token: [removed: password] (,)` |
+| `{"password":["is too short"]}` | `{"password":[removed: password] too short"]}` |
+| `/orders?page=2&token_type=bearer` | `/orders?page=2&token_type=[removed: password]` |
+| `session_id: 48213 not found` | `session_id: [removed: password] not found` |
+| `secret: projects/shop/db not found` | `secret: [removed: password] not found` |
+| `max tokens: 4096 is above the limit` | `max tokens: [removed: password] is above the limit` |
+| `lexer: token = IDENT at 3:14` | `lexer: token = [removed: password] at 3:14` |
 | `token: unexpected end` | `token: [removed: password] end` |
 | `Authorization: failed for the route /pay` | `Authorization: [removed: authorization]` |
 | `https://example.com:8080/npm/@scope/pkg` | `https://[removed: password]@scope/pkg` |
 
-**It knows forms, not meanings.** It does not take out the name of a person, a street, a password in the middle of a sentence, a token of a service it does not know, a number glued to another one by a dot, or a document of another country. Do not send what you would not want on the board.
+**It knows forms, not meanings.** It does not take out the name of a person, a street, a password in the middle of a sentence, the rest of a password that has spaces and no quotes, one given to a command as `-pSecret`, a security code or a PIN, an e-mail written with spaces or in hexadecimal, a phone with fewer digits than it should have, a token of a service it does not know, a number glued to another one by a dot, or a document of another country. Do not send what you would not want on the board.
+
+When a card that came through a door is deleted, its text also leaves the events and the file of the board.
 
 ## For the agents
 

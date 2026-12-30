@@ -107,11 +107,12 @@ pub struct App {
     slots: Semaphore,
     entries: Semaphore,
     pub(crate) doors: Semaphore,
+    pub(crate) arriving: door::Arriving,
     wrong: Mutex<Vec<Instant>>,
 }
 impl App {
     pub fn new(spaces: Arc<Spaces>, access: Arc<Access>, t3: Arc<T3>, hosts: Hosts, locked: bool) -> Self {
-        Self { spaces, access, t3, hosts, locked, lines: AtomicUsize::new(0), slots: Semaphore::new(REQUESTS), entries: Semaphore::new(ENTRIES), doors: Semaphore::new(door::PLACES), wrong: Default::default() }
+        Self { spaces, access, t3, hosts, locked, lines: AtomicUsize::new(0), slots: Semaphore::new(REQUESTS), entries: Semaphore::new(ENTRIES), doors: Semaphore::new(door::PLACES), arriving: Default::default(), wrong: Default::default() }
     }
     pub fn board(&self, s: &Space, sees: &Sees) -> Res<Value> {
         let mut b = s.store.view(sees.t3)?;
@@ -809,7 +810,7 @@ pub fn background(a: &Arc<App>) {
         loop {
             tokio::time::sleep(Duration::from_secs(30)).await;
             let done = a.access.keys().and_then(|k| {
-                let mut done = Ok(());
+                let mut done = door::tell_lost(&a);
                 // One that does not open is already in the log. One that fails leaves the others to be swept.
                 for s in a.spaces.all()?.0 {
                     let here: Vec<String> = k.iter().filter(|k| k.space == s.id).map(|k| k.name.clone()).collect();

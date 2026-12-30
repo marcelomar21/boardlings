@@ -87,7 +87,7 @@ On any card, an agent cannot take `for` away (409 `for_stays`), nor turn into `f
 
 ### Agent
 `{ id, name, kind, model, state: "working" | "waiting" | "idle" | "away", step, card: id | null, seenAt, said? }`.
-One per live conversation. `said` comes when the step is a sentence of the board and not of the agent: `{ code: "finished", title, example?: true }`, where `example` means a title of the example, or `{ code: "silent" }`. `name` is ready to show: `Claude`, `Codex`. `kind` is the provider instance as T3 Code says it, often with the nickname of an account (`codex`, `claudeAgent_corner_desk`), and empty when T3 Code did not say it: do not show it. `model` is the id of the model; the page shows `claude-opus-5-6` as `Opus 5.6`. The page picks the character from `id`.
+One per live conversation. `said` comes when the step is a sentence of the board and not of the agent: `{ code: "finished", title, example?: true, door? }`, where `example` means a title of the example and `door` is the name of the door that the card came through, and then `title` is empty, or `{ code: "silent" }`. `name` is ready to show: `Claude`, `Codex`. `kind` is the provider instance as T3 Code says it, often with the nickname of an account (`codex`, `claudeAgent_corner_desk`), and empty when T3 Code did not say it: do not show it. `model` is the id of the model; the page shows `claude-opus-5-6` as `Opus 5.6`. The page picks the character from `id`.
 
 ### Comments and history
 Comment: `{ id, at, who, text }`. `who` is `{ kind: "you" }` or `{ kind: "agent", name }`. The text is plain, and the page shows it as it is.
@@ -119,7 +119,7 @@ Limits: title 200 characters, note 4,000, each answer in `brief` 2,000, request 
 
 ## Doors for errors
 
-[doors.md](doors.md) explains them and has an example. Door: `{ name, created, perHour, whenDone: "reopen" | "new" }`. LeftOut: `{ door, count, since, last, why: "limit" | "full", perHour }`, what a door sent and did not become a card. `why` is of the last one.
+[doors.md](doors.md) explains them and has an example. Door: `{ name, created, perHour, whenDone: "reopen" | "new" }`. LeftOut: `{ door, count, since, last, why: "limit" | "full" | "many" | "busy", perHour }`, what a door sent and did not become a card. `limit`: over what it may send in an hour. `full`: the board has 2,000 cards. `many`: this door has 200 on the board, or all doors have 1,000. `busy`: it did not finish arriving in time, or came with too many others. `why` is of the last one.
 
 `POST /door/errors`, with `Authorization: Bearer <password of the door>` and `Content-Type: application/json`:
 
@@ -133,7 +133,7 @@ Limits: title 200 characters, note 4,000, each answer in `brief` 2,000, request 
 | `first`, `last` | When, such as `2027-01-31T10:00:00Z`. Now when they are not there |
 | `brief` | Answers to what the space asks, up to 6, by the id of the question |
 
-The answer is always 202 `{ "ok": true }`: for a new card, for one more time, for a card that was reopened and for a board that is full. Otherwise: 400 `not_json` or `bad_json`, 401 `bad_password`, 413 over 32 kB, 422 for a field that is wrong, 422 `private` when something private could not be taken out, 429 `over_limit` with `Retry-After`, 503 `busy`. Every report that is well formed counts for the limit, whatever happened to it.
+The answer is always 202 `{ "ok": true }`: for a new card, for one more time, for a card that was reopened and for a board that is full. Otherwise: 400 `not_json` or `bad_json`, 401 `bad_password`, 413 over 32 kB, 422 for a field that is wrong, 422 `private` when something private could not be taken out, 429 `over_limit` with `Retry-After`, 503 `busy`. Every report that arrives whole counts for the limit, whatever happened to it.
 
 ## T3 Code
 

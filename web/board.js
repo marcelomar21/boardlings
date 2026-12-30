@@ -341,7 +341,7 @@ function renderBar() {
     bar.dataset.kind = kind || "";
     const parts = {
       broken: () => [h("p", { text: t("spaceBroken", { name: spaceName(lost.id) }) }), button("retry", act.reload)],
-      left: () => [h("p", { text: t(left.why === "full" ? "leftFull" : "leftLimit", { n: left.count, name: left.door, most: left.perHour, when: when(left.since) }) }), button("leftSeen", () => act.sawLeft(left.space, left.door))],
+      left: () => [h("p", { text: t({ full: "leftFull", many: "leftMany", busy: "leftBusy" }[left.why] || "leftLimit", { n: left.count, name: left.door, most: left.perHour, when: when(left.since) }) }), button("leftSeen", () => act.sawLeft(left.space, left.door))],
       stale: () => [h("p", { text: t("staleBar") }), button("retry", act.reload)],
       expired: () => [h("p", { text: t("expiredBar") }), button("t3ConnectAgain", act.t3, true)],
       lost: () => [h("p", { text: t("lostBar") }), button("details", act.t3)],
