@@ -40,6 +40,7 @@ async fn a_key_with_a_name_is_on_the_board_with_or_without_work() {
     // Neither silence, nor a day, nor the end of the key takes it off the board.
     let store = b.app.spaces.get("main").unwrap().store.clone();
     b.with_key(&key, "POST", &work, json!({ "step": "Second coat" })).await;
+    let mut live = Live::open(b.port, &format!("/api/live?since={}", b.state().await["seq"]), "").await;
     store.sweep(util::now_s() + 30 * 60, &["builder".to_string()]).unwrap();
     store.sweep(util::now_s() + 50 * 3600, &["builder".to_string()]).unwrap();
     let s = b.state().await;
@@ -47,6 +48,10 @@ async fn a_key_with_a_name_is_on_the_board_with_or_without_work() {
     b.app.access.revoke("builder").unwrap();
     store.sweep(util::now_s() + 90 * 86400, &[]).unwrap();
     assert_eq!(b.state().await["agents"].as_array().unwrap().len(), 1);
+    // An open page does not see it leave either.
+    ask(&b, "POST", "/api/cards", json!({ "title": "the last one" })).await;
+    let heard = live.until("the last one").await;
+    assert!(heard.contains("crew-bia") && heard.contains("\"state\":\"idle\"") && !heard.contains("agent_gone"), "{heard}");
     // A new key with the same name is the same agent.
     let key = b.app.access.new_key("builder", false, "main").unwrap();
     b.with_key(&key, "POST", &work, json!({ "step": "Third coat" })).await;

@@ -63,7 +63,7 @@ Everything that was written, by a person or an agent, reaches the page as text a
 
 An area is a part of the work of a space: a row in the file of that space, with an id, a name, a color and one line on how it is going. A card has the id of one area at most, with its other fields in `more`. The board, the search and the history put the name in place of the id when they show it, so a new name holds everywhere at once. An area is put away and never deleted, so no card is left with an id that means nothing.
 
-A card that mirrors T3 Code gets the area of its project each time it is read. The rule is in the file of the space that has the project, and ends when the project goes to another space, whose areas are others.
+A card that mirrors T3 Code gets the area of its project each time it is read. The rule is in the file of the space that has the project, and ends when the project goes to another space, whose areas are others. It is named by machine and project, as the rule of the space is, and each file knows which machine it took for the one at home, so it catches up when that changes.
 
 The colors have their names in the server, and what they look like in `web/style.css`. Red is not one of them, because on the board it means **Needs you**. The color always comes with the name.
 

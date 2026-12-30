@@ -51,9 +51,11 @@ for (const [size, page] of [["a computer", {}], ["a phone", PHONE]]) test(`areas
   await under(p, "How it is going", "The first coat is dry");
   await save(p);
   await p.has(".stored-title", "Shop window");
+  await p.until("the form is empty again", () => [...document.querySelectorAll(".drawer .fold input")].every((x) => !x.value));
   await under(p, "Name", "Menu");
   await save(p);
   await p.has(".stored-title", "Menu");
+  await p.until("the form is empty again", () => [...document.querySelectorAll(".drawer .fold input")].every((x) => !x.value));
   await under(p, "Name", "MENU");
   await save(p);
   await p.has(".drawer .problem", "There is already an area with this name.");
@@ -223,6 +225,31 @@ test("a conversation of T3 Code: its name when it starts again, and the area of 
   await p.choose("#place-0", "shop-window");
   await p.has(".card .in-area", "Shop window").catch(() => p.until("the area on the card", () => document.querySelector(".card .in-area")?.textContent.includes("Shop window")));
   await b.ask("GET", "/api/areas").then(({ areas }) => assert.equal(areas.length, 1));
+});
+
+test("projects of several machines, each to an area of the space it is in, on a phone", async (t) => {
+  const t3 = await fakeT3([thread("a", "Prune the roses", "running")]);
+  t3.machines = [{ id: "made-up-attic", label: "Attic", projects: { p1: "attic-lamp" }, threads: [thread("a", "Rewire the lamp", "running")] }];
+  t.after(() => t3.close());
+  const { b, p } = await scene(t, { t3: t3.origin, page: PHONE });
+  b.command(["space", "new", "Studio"]);
+  await b.ask("POST", "/api/areas", { name: "Garden" });
+  await b.ask("POST", "/api/areas?space=studio", { name: "Lamps" });
+  await p.until("found", () => document.getElementById("t3-open").dataset.state === "found");
+  const { url } = await b.ask("POST", "/api/t3/connect");
+  await fetch(/href="([^"]+)"/.exec(await fetch(url).then((r) => r.text()))[1].replace(/&amp;/g, "&"));
+  await p.until("both cards", () => document.querySelectorAll(".card").length === 2);
+  await p.click("#t3-open");
+  const lists = (name) => p.until("the lists of " + name, (x) => [...document.querySelectorAll("#t3-places .place")].find((e) => e.textContent.startsWith(x))?.querySelector("select").id, name);
+  // The areas on offer are those of the space, and change with it.
+  const id = "#" + await lists("attic-lamp"), offered = () => p.run((s) => [...document.querySelector(s + "-area").options].map((x) => x.text), id);
+  assert.deepEqual(await offered(), ["No area", "Garden"]);
+  await p.choose(id, "studio");
+  await p.until("the areas of the other space", (s) => document.querySelector(s + "-area")?.options[1]?.text === "Lamps", id);
+  await p.choose(id + "-area", "lamps");
+  await p.until("on the card", () => [...document.querySelectorAll(".card")].some((x) => x.textContent.includes("Rewire") && x.querySelector(".in-area")?.textContent.includes("Lamps")));
+  assert.equal(await p.run(() => document.querySelectorAll(".card .in-area").length), 1, "the project with the same id on the other machine stays as it was");
+  assert.deepEqual(await fits(p), []);
 });
 
 test("two spaces with the same area: apart in the line, in the filter and on the cards", async (t) => {
