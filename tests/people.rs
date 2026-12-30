@@ -632,6 +632,30 @@ async fn the_open_lines_of_a_guest_do_not_use_up_those_of_the_owner() {
     drop(open);
 }
 
+/// Who invites somebody hears that they settle the cards of a space, whichever of the two names came first.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_of_people_says_who_has_the_name_of_a_space() {
+    let (b, _) = with_guest(Setup::default()).await;
+    let ana = cookie(&b, ANA);
+    let invite = async |body: Value| {
+        let r = b.at(&ana, "POST", "/api/people", Some(body)).await.json();
+        r["people"].as_array().unwrap().iter().map(|p| (p["email"].as_str().unwrap().to_string(), p["settles"].clone())).collect::<std::collections::HashMap<_, _>>()
+    };
+    let rules = async |space: &str, owner: &str| assert_eq!(b.at(&ana, "PATCH", &format!("/api/rules?space={space}"), Some(json!({ "owner": owner }))).await.status, 200);
+    rules("studio", "Cy Reis").await;
+    rules("main", "Bo").await;
+    let all = invite(json!({ "email": "Cy.Reis@example.com", "role": "guest", "spaces": ["studio", "main"] })).await;
+    assert_eq!((&all[ANA], &all[BO], &all["cy.reis@example.com"]), (&Value::Null, &json!([]), &json!(["studio"])), "Bo has the name of a space that Bo does not open");
+    let all = invite(json!({ "email": BO, "role": "guest", "spaces": ["studio", "main"] })).await;
+    assert_eq!(all[BO], json!(["main"]));
+    // The name is written later, and the list says it too.
+    rules("studio", "bo@example.com").await;
+    let all = invite(json!({ "email": "cy.reis@example.com", "role": "guest", "spaces": ["studio"] })).await;
+    assert_eq!((&all[BO], &all["cy.reis@example.com"]), (&json!(["main", "studio"]), &json!([])));
+    // An owner settles everything anyway, and there is nothing to say.
+    assert_eq!(invite(json!({ "email": BO, "role": "owner" })).await[BO], Value::Null);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_list_of_people_says_no_in_words() {
     let (b, _) = with_guest(Setup::default()).await;
@@ -810,7 +834,7 @@ async fn a_card_says_who_to_each_one() {
     b.at(&cy, "PATCH", &format!("/api/cards/{id}?space=studio"), Some(json!({ "note": "Seen" }))).await;
     let ids: Vec<String> = b.app.access.people().unwrap().into_iter().map(|p| p.id).collect();
     let after = all(&bo).await;
-    assert!(after.contains("\"changedBy\":{\"kind\":\"person\",\"name\":\"cy\"}"));
+    assert!(after.contains("\"changedBy\":{\"kind\":\"person\",\"name\":\"cy\",\"role\":\"owner\"}"));
     let heard = his.until("Seen").await;
     for text in [&before, &after, &heard, &with_key().await.to_string()] {
         assert!(!text.contains(ANA) && !text.contains(CY) && !ids.iter().any(|i| text.contains(i)), "{text}");
@@ -818,9 +842,10 @@ async fn a_card_says_who_to_each_one() {
 
     // Off the list, the name stays on the cards. Back on it with the same address, it is somebody new.
     b.app.access.remove_person(CY, By::Terminal).unwrap();
-    assert_eq!(read(&ana, "studio").await.1, person("cy"));
+    let gone = json!({ "kind": "person", "name": "cy", "role": "left" });
+    assert_eq!(read(&ana, "studio").await.1, gone);
     b.app.access.set_person(CY, true, false, &[], By::Terminal).unwrap();
-    assert_eq!(read(&cookie(&b, CY), "studio").await.1, person("cy"));
+    assert_eq!(read(&cookie(&b, CY), "studio").await.1, gone);
     // An owner sees which address each name is.
     let list = b.at(&ana, "GET", "/api/people", None).await.json();
     assert_eq!(list["people"].as_array().unwrap().iter().map(|p| json!([p["email"], p["name"]])).collect::<Vec<_>>(), [json!([ANA, "Ana Souza"]), json!([CY, "cy"]), json!([BO, "bo"])]);

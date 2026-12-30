@@ -46,6 +46,7 @@ const fill = async (b) => {
   b.command(["people", "add", "cy@example.com", "--space", "studio,garden", "--with-t3"]);
   b.command(["people", "add", "eve@example.com", "--space", "garden"]);
   await b.ask("PATCH", "/api/rules?space=studio", { owner: "Ana", personTag: "ana decide" });
+  await b.ask("PATCH", "/api/rules?space=garden", { owner: "Eve" });
   const lease = await b.ask("POST", "/api/cards?space=studio", { title: "Assinar o contrato do ateliê", assignee: "Ana", tags: ["ana decide", "contrato"], due: "2099-02-03", note: "A dona do prédio quer de volta nesta semana." });
   await b.ask("POST", `/api/cards/${lease.id}/comments?space=studio`, { text: "Falta conferir a página 3." });
   for (const title of ["Encomendar a tinta", "Comparar três gráficas", "Pintar a parede dos fundos"]) {

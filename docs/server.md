@@ -149,7 +149,8 @@ A [door for errors](doors.md) is of the owners: only they list, make, change and
 
 Good to know:
 
-- In the settings of a space, **Your name** can be a guest: write what comes before the `@` of their address, as `Ana Souza` for `ana.souza@example.com`. The whole address works too, but everybody who opens the space reads what is written there. Then that guest settles the cards that wait for this person, and other guests only comment on them.
+- In the settings of a space, **Your name** can be a guest: write what comes before the `@` of their address, as `Ana Souza` for `ana.souza@example.com`. The whole address works too, but everybody who opens the space reads what is written there. Then that guest settles the cards that wait for this person, and other guests only comment on them. **People** says so next to each guest who has the name of a space: look there when you invite somebody.
+- A guest and an agent hear that something happened, and not what: the board numbers every event of a space, also of the cards of T3 Code that they do not see, and the number goes up for everybody. See `seq` in [the API](api.md).
 - A session lasts seven days on each device. **Sign out** ends that one, and **Sign out of all devices** ends all of that person.
 - Closing an account at the provider does not end a session that is already here. Remove the person from the list too.
 - The list knows people by email address, and keeps the first account that comes in with each one. If your provider gives an old address to somebody new, they do not get in. When it is the same person with a new account, unlink the old one: **Unlink account** under **People**, or `boardlings people release`. Each provider has accounts of its own, so after a change of provider the first one to come in counts again.
@@ -158,6 +159,8 @@ Good to know:
 - Each person deletes their own comments, and an owner deletes any.
 - If the provider stops answering, whoever is inside goes on working. Only new sign-ins wait.
 - `--spare-key` keeps the access key as a second door, for the day the provider is the problem. Whoever has the key enters as an owner. Without this option the key opens nothing.
+- **Change the key before you keep it as a spare**, if you ever shared it: with `--spare-key`, everybody who knows it is an owner. `--new-access-key`, on the first start with `--spare-key`, makes another and ends the old one. Take the option out of the service after that, or every start makes one more.
+- Every start with `--sign-in` ends the sessions opened with the access key, so whoever was in with it has to enter again. The sessions of the accounts stay.
 - To go back to one key for everybody, start without `--sign-in`. The list stays, and lets nobody in meanwhile.
 
 ## 4. A copy in a safe place

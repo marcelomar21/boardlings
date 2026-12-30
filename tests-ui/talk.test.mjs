@@ -152,6 +152,8 @@ test("the history of a card says what changed, who changed it and when", async (
   const agent = mcp(b, "Juniper"), { id } = await b.ask("POST", "/api/cards", { title: "Paint the wall", note: "White.", column: "next" });
   await agent("card_update", { id, title: "<b>Paint</b> the wall", tags: ["paper", "home"], due: "2099-04-12", note: "Blue." });
   await agent("work_start", { id, step: "Looking for the brush" });
+  await p.until("the card in its new place", () => document.querySelector('.column[data-column="working"] .card'));
+  await p.rest(); // a click on a card that is still on its way is lost
   await p.click(".card-open");
   assert.equal(await p.run(() => document.querySelectorAll(".said p").length), 0, "read only when somebody opens it");
   await p.click(".fold > summary", "History");

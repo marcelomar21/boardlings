@@ -674,7 +674,7 @@ async fn serve(o: Options, example: bool) -> Out<()> {
     let app = http::App::new(spaces, access, t3, http::Hosts { port, extra: extra.clone(), public: o.public.clone() }, locked);
     let signed = signs.is_some();
     let app = Arc::new(match signs {
-        Some(s) => app.with_sign_in(s, o.spare_key),
+        Some(s) => app.with_sign_in(s, o.spare_key).map_err(say)?,
         None => app,
     });
     let routes = http::routes(app.clone());
@@ -699,7 +699,12 @@ async fn serve(o: Options, example: bool) -> Out<()> {
     }
     match key {
         Some(k) => out!("Access key (shown only now): {k}"),
-        None if keyed => out!("It asks for the access key you already have. Lost it? Start with --new-access-key."),
+        None if keyed => {
+            out!("It asks for the access key you already have. Lost it? Start with --new-access-key.");
+            if signed {
+                out!("That key enters as an owner. Did you ever give it to others? Change it: start with --new-access-key.");
+            }
+        }
         None => {}
     }
     if o.new_key {
