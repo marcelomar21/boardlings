@@ -117,6 +117,7 @@ test("a long archive stays as it is while the board moves", async (t) => {
   const { b, p } = await scene(t);
   await Promise.all(Array.from({ length: 4 }, async (_, k) => { for (let n = k; n < 70; n += 4) await b.ask("POST", "/api/cards", { title: "Old " + n, column: "done", note: "Note " + n }); }));
   await b.ask("POST", "/api/archive");
+  await p.until("the column is empty", () => document.querySelector("#column-done .count").textContent === "0"); // a column that empties under the pointer moves what was about to be clicked
   const rows = () => p.run(() => document.querySelectorAll(".stored > li").length);
   await p.click(".stored-open");
   await p.has("#drawer", "70 cards in here");
