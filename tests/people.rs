@@ -321,10 +321,10 @@ async fn a_guest_does_not_know_that_there_are_other_spaces() {
     for (space, title) in [("main", "Pick the paper"), ("studio", "Water the plants")] {
         assert_eq!(b.at(&ana, "POST", &format!("/api/cards?space={space}"), Some(json!({ "title": title }))).await.status, 201);
     }
-    let key = b.app.access.new_key("hidden-agent", false, "main").unwrap();
+    let key = b.app.access.new_key("faraway-agent", false, "main").unwrap();
     let there = b.at(&ana, "GET", "/api/board?space=main", None).await.json()["cards"][0]["id"].as_str().unwrap().to_string();
-    assert_eq!(b.with_key(&key, "POST", &format!("/api/cards/{there}/work"), json!({ "step": "hidden step" })).await.status, 200);
-    let secrets = ["Pick the paper", "main", "Main", "hidden", there.as_str(), ANA, "https://"];
+    assert_eq!(b.with_key(&key, "POST", &format!("/api/cards/{there}/work"), json!({ "step": "faraway step" })).await.status, 200);
+    let secrets = ["Pick the paper", "main", "Main", "faraway", there.as_str(), ANA, "https://"];
     let mut before = vec![];
     for path in ["/api/board", "/api/board?space=studio", "/api/board?space=all"] {
         let r = b.at(&bo, "GET", path, None).await;
@@ -346,7 +346,7 @@ async fn a_guest_does_not_know_that_there_are_other_spaces() {
     // The open line, while everything happens in the space of the others and to the list of spaces.
     let (seq, list) = (&before[2]["seq"], before[2]["list"].as_str().unwrap());
     let mut live = Live::open_as(b.port, &format!("/api/live?space=all&since=studio:{}&list={list}", seq["studio"]), &head(&bo)).await;
-    b.at(&ana, "POST", "/api/cards?space=main", Some(json!({ "title": "Another hidden one" }))).await;
+    b.at(&ana, "POST", "/api/cards?space=main", Some(json!({ "title": "Another faraway one" }))).await;
     boardlings::spaces::create(&b.dir.0, &b.app.access, "Hidden garden").unwrap();
     tokio::time::sleep(Duration::from_millis(1300)).await;
     b.app.access.rename_space("main", "Hidden name").unwrap();

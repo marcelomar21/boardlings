@@ -92,30 +92,46 @@ jobs:
           published 0.2.0 ce120e44225670b5c8706897f347cc02866bd01833ff1e156f954c86b073a345
           published 0.2.1 30eca68ed69b722ccf1ed9340a6db52cfddbfc1c512c295b95df6f436995b243
           published 0.3.0 a6eb0ea6b6a3492ad593f1821e3c074e4687b4420d779771bae7f0356fd9fda9
-      - name: The previous one, on the three systems
+      - name: The two previous ones, on the three systems
         env:
           BUILD: ${{ matrix.build }}
         run: |
           cd "$RUNNER_TEMP"
+          published() {
+            curl -fsSL --proto '=https' -o "$file" "https://github.com/marcelomar21/boardlings/releases/download/v$1/$file"
+            if command -v sha256sum >/dev/null; then echo "$2  $file" | sha256sum -c -; else echo "$2  $file" | shasum -a 256 -c -; fi
+            mkdir "$1"
+            case $file in
+              # The bash of Windows has no unzip.
+              *.zip) 7z x -y "-o$1" "$file" >/dev/null; program=boardlings.exe ;;
+              *) tar -xzf "$file" -C "$1"; program=boardlings ;;
+            esac
+            echo "BOARDLINGS_${1//./}=$RUNNER_TEMP/$1/$program" >>"$GITHUB_ENV"
+          }
           case $BUILD in
-            linux-x64) file=boardlings-linux-x64.tar.gz sum=1467f27c818853aa320fd0112ea31fcfc6e546873cecc1a8618de2f24a5b1ec3 ;;
-            macos-arm64) file=boardlings-macos-arm64.tar.gz sum=60505849dac9d01fc7cfb4528db695d95c3097ad7311ea48dda64589c2b7d2ae ;;
-            windows-x64) file=boardlings-windows-x64.zip sum=591f012f241feb3d42c8929cd78e21387d1d73b7f857b21d9e90e5eb5fcff121 ;;
+            linux-x64)
+              file=boardlings-linux-x64.tar.gz
+              published 0.4.0 1467f27c818853aa320fd0112ea31fcfc6e546873cecc1a8618de2f24a5b1ec3
+              published 0.5.0 b7c6f0ffa6814056e20947c32fed721332bc5ea074b5d6ee1758c41d572b4b09 ;;
+            macos-arm64)
+              file=boardlings-macos-arm64.tar.gz
+              published 0.4.0 60505849dac9d01fc7cfb4528db695d95c3097ad7311ea48dda64589c2b7d2ae
+              published 0.5.0 5b0c506e30442ccbc02ee6be46c11af99b24964bb6ca5c02d4207a7d5ad3a82d ;;
+            windows-x64)
+              file=boardlings-windows-x64.zip
+              published 0.4.0 591f012f241feb3d42c8929cd78e21387d1d73b7f857b21d9e90e5eb5fcff121
+              published 0.5.0 2cdf37c390d8ec854dadf4a444b6e31399c7023d28b1360fa97a70e828d7e554 ;;
           esac
-          curl -fsSL --proto '=https' -o "$file" "https://github.com/marcelomar21/boardlings/releases/download/v0.4.0/$file"
-          if command -v sha256sum >/dev/null; then echo "$sum  $file" | sha256sum -c -; else echo "$sum  $file" | shasum -a 256 -c -; fi
-          mkdir 0.4.0
-          case $file in
-            # The bash of Windows has no unzip.
-            *.zip) 7z x -y -o0.4.0 "$file" >/dev/null; program=boardlings.exe ;;
-            *) tar -xzf "$file" -C 0.4.0; program=boardlings ;;
-          esac
-          echo "BOARDLINGS_040=$RUNNER_TEMP/0.4.0/$program" >>"$GITHUB_ENV"
       - run: cargo test --locked --no-fail-fast
-      - name: The way to the previous version and back was not skipped
+      - name: The way to the previous versions and back was not skipped
         run: |
           cargo test --locked --test cli doors_and_their_cards_survive -- --nocapture 2>&1 | tee "$RUNNER_TEMP/back.txt"
-          grep -qF 'went to 0.4.0 and came back' "$RUNNER_TEMP/back.txt"
+          cargo test --locked --test cli published_versions -- --nocapture 2>&1 | tee "$RUNNER_TEMP/people.txt"
+          for version in 0.4.0 0.5.0; do
+            grep -qF "went to $version and came back" "$RUNNER_TEMP/back.txt"
+            grep -qF "the people went to $version and came back" "$RUNNER_TEMP/people.txt"
+            grep -qF "the answers are those of $version" "$RUNNER_TEMP/people.txt"
+          done
           cargo test --locked --test cli a_board_of_version_0_4_0 -- --nocapture 2>&1 | tee "$RUNNER_TEMP/tags.txt"
           grep -qF 'the tags came back from 0.4.0' "$RUNNER_TEMP/tags.txt"
       - name: Page tests
