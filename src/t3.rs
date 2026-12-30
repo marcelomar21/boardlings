@@ -532,15 +532,15 @@ impl T3 {
         i.rule = rule;
         Ok(())
     }
+    fn stored(&self) -> Res<HashMap<String, usize>> {
+        self.spaces.all()?.0.iter().map(|s| Ok((s.id.clone(), s.store.count(Some(Source::T3))? as usize))).collect()
+    }
     /// Tells the pages how many conversations each space has now.
     fn recount(&self, i: &mut Inner) -> Res<()> {
         if i.counts.is_empty() {
             return Ok(());
         }
-        let mut counts = HashMap::new();
-        for s in self.spaces.all()?.0 {
-            counts.insert(s.id.clone(), s.store.count(Some(Source::T3))? as usize);
-        }
+        let counts = self.stored()?;
         let (state, notice) = (i.status.state, i.status.code);
         self.set(i, state, counts, notice);
         Ok(())
@@ -581,7 +581,13 @@ impl T3 {
             let now = util::now_s();
             cards.extend(i.machines.values().flat_map(|m| m.shown(now)));
             let hidden = i.machines.values().map(|m| &m.hidden).chain([&i.hidden]).flat_map(|h| h.subagents.iter().chain(&h.out)).cloned().collect();
-            self.deal(cards, hidden)
+            let counts = self.deal(cards, hidden)?;
+            // `boardlings t3 leave-out` does not wait for this lock, so the rule may have changed meanwhile.
+            if self.access.leave_out()?.same(&i.rule) {
+                return Ok(counts);
+            }
+            self.heed(i)?;
+            self.stored()
         });
         let counts = done.unwrap_or_else(|e| {
             crate::err!("could not store the T3 Code conversations: {}", e.1);

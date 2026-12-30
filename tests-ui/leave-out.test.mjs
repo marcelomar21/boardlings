@@ -125,3 +125,22 @@ test("one whose agent works, or has just stopped, leaves the page at once and is
   assert.deepEqual(await titles(p), ["Prune the roses"]);
   assert.deepEqual(p.problems, []);
 });
+
+test("two that leave one after the other, with nothing else new, both leave the open page", async (t) => {
+  const t3 = await fakeT3(["Fold the leaflet", "Prune the roses", "Oil the hinges"].map((title, i) => thread("abc"[i], title, "running")));
+  const b = await board({ demo: false, t3: t3.origin }), p = await browser.page();
+  t.after(async () => { await p.close(); await b.close(); await t3.close(); });
+  b.command(["t3", "leave-out", "--title", "[private]", "--only-live", "on"]);
+  await p.go(b.url);
+  await approve(b);
+  await p.until("all three", () => document.querySelectorAll(".card").length === 3);
+  t3.threads[0].title = "[private] leaflet";
+  await p.within(20, "the first", () => document.querySelectorAll(".card").length === 2);
+  t3.threads[1].title = "[private] roses";
+  await p.within(20, "the second", () => document.querySelectorAll(".card").length === 1);
+  assert.deepEqual(await titles(p), ["Oil the hinges"]);
+  assert.equal(await p.run(`(${reads})().includes("Prune the roses")`), false);
+  Object.assign(t3.threads[2], { status: "completed" });
+  await p.within(20, "the last, which ended", () => document.querySelectorAll(".card").length === 0);
+  assert.deepEqual(p.problems, []);
+});

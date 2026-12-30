@@ -1342,7 +1342,7 @@ impl Store {
                 t.execute("DELETE FROM agents WHERE id=?1", [id])?;
             }
             if any {
-                forget_t3_events(t, evs)?;
+                forget_t3_events(t, evs, true)?;
             }
             Ok(())
         })?;
@@ -1355,15 +1355,13 @@ impl Store {
     /// `tell`: the open pages read the board again even when another `boardlings` already took the cards out.
     pub fn leave_out(&self, takes: impl Fn(&Card) -> bool, tell: bool) -> Res<()> {
         self.change(|t, evs| {
+            let mut gone = tell;
             for c in cards(t, "WHERE source='t3'", [])?.iter().filter(|c| takes(c)) {
+                gone = true;
                 t.execute("DELETE FROM cards WHERE id=?1", [&c.id])?;
                 t.execute("DELETE FROM agents WHERE id=?1", [&c.id])?;
             }
-            forget_t3_events(t, evs)?;
-            if tell && evs.is_empty() {
-                event(t, evs, None, "reset", Value::Null)?;
-            }
-            Ok(())
+            forget_t3_events(t, evs, gone)
         })?;
         self.scrub();
         Ok(())
@@ -1377,7 +1375,7 @@ impl Store {
                 t.execute("DELETE FROM agents WHERE id=?1", [&c.id])?;
             }
             // Even with no card left: the events do not say the project of a conversation that is gone.
-            forget_t3_events(t, evs)?;
+            forget_t3_events(t, evs, !cards.is_empty())?;
             Ok(cards)
         })?;
         self.scrub();
@@ -1402,7 +1400,7 @@ impl Store {
         self.change(|t, evs| {
             t.execute("DELETE FROM cards WHERE source='t3' AND data->>'$.t3Project' IS NULL", [])?;
             t.execute("DELETE FROM agents WHERE source='t3' AND id NOT IN (SELECT id FROM cards)", [])?;
-            forget_t3_events(t, evs)
+            forget_t3_events(t, evs, false)
         })?;
         self.settle()
     }
@@ -1456,6 +1454,9 @@ impl Store {
             }
             Ok(())
         })?;
+        if source == Source::T3 {
+            self.scrub();
+        }
         self.settle()
     }
     /// Changes one example card from the script, unless someone already played with it.
@@ -1528,8 +1529,9 @@ fn arrive(t: &Transaction, evs: &mut Events, c: &Card) -> Res<()> {
         None => Ok(()),
     }
 }
-fn forget_t3_events(t: &Transaction, evs: &mut Events) -> Res<()> {
-    if t.execute("DELETE FROM events WHERE source='t3'", [])? > 0 {
+/// `gone`: a card left too. An open page has to hear of it even when the one that left before took all the events along.
+fn forget_t3_events(t: &Transaction, evs: &mut Events, gone: bool) -> Res<()> {
+    if t.execute("DELETE FROM events WHERE source='t3'", [])? > 0 || gone {
         event(t, evs, None, "reset", Value::Null)?;
     }
     Ok(())

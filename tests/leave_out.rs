@@ -303,6 +303,45 @@ fn the_file_keeps_no_piece_of_what_left() {
     }
 }
 
+/// The first one that leaves takes every event of T3 Code along. An open page hears of the next ones too.
+#[test]
+fn each_one_that_leaves_is_told() {
+    let t3 = |id: &str| Card { t3_project: Some(format!("of-{id}")), ..Card::new(format!("t3-{id}"), Source::T3, format!("Conversation {id}"), Column::Working) };
+    let t = Temp::new();
+    let s = Store::open(Some(&t.0.join(paths::DATABASE))).unwrap();
+    s.mirror(Source::T3, ["a", "b", "c", "d", "e"].map(t3).into()).unwrap();
+    let last = || s.board().unwrap()["seq"].as_i64().unwrap();
+    let ways: [Way; 4] = [
+        ("the first", |s| s.let_go(&["t3-a".to_string()].into()).unwrap()),
+        ("the second", |s| s.let_go(&["t3-b".to_string()].into()).unwrap()),
+        ("its project", |s| assert_eq!(s.take_project("of-c").unwrap().len(), 1)),
+        ("another rule", |s| s.leave_out(|c| c.id == "t3-d", false).unwrap()),
+    ];
+    for (way, leave) in ways {
+        let before = last();
+        leave(&s);
+        assert!(last() > before, "{way}: nobody was told");
+    }
+    let before = last();
+    s.let_go(&["t3-a".to_string()].into()).unwrap();
+    assert_eq!(last(), before, "it was not here any more");
+}
+
+/// Disconnecting leaves no piece either.
+#[test]
+fn the_file_keeps_no_piece_after_disconnecting() {
+    let t = Temp::new();
+    let file = t.0.join(paths::DATABASE);
+    let s = Store::open(Some(&file)).unwrap();
+    s.mirror(Source::T3, vec![Card::new("t3-a".into(), Source::T3, format!("{WAS} a"), Column::Working)]).unwrap();
+    let c = rusqlite::Connection::open(&file).unwrap();
+    c.execute_batch(&format!("PRAGMA secure_delete=OFF; INSERT INTO cards(id,source,data) VALUES('x','t3','{}'); DELETE FROM cards WHERE id='x';", WAS.repeat(200))).unwrap();
+    drop(c);
+    s.purge(Source::T3).unwrap();
+    drop(s);
+    assert_eq!(holding(&t.0, WAS), Vec::<String>::new());
+}
+
 #[test]
 fn a_subagent_never_gets_a_card() {
     let cards = |rows: &[Value]| t3::to_cards(rows, &HashMap::new(), util::now_s());

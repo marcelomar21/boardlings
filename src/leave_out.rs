@@ -95,7 +95,8 @@ fn homeless(c: &Connection) -> Res<bool> {
     Ok(c.query_row("SELECT 1 FROM t3_machines WHERE k='home'", [], |_| Ok(())).optional()?.is_none())
 }
 fn leave(t: &Transaction, key: &str) -> Res<()> {
-    let fits = |s: &str| !s.is_empty() && s.len() <= 200 && !s.contains(char::is_control);
+    // No id has a space in it, and most names do.
+    let fits = |s: &str| !s.is_empty() && s.len() <= 200 && !s.contains(|c: char| c.is_control() || c.is_whitespace());
     // A key that begins with the separator is of no machine and of no project.
     if key.starts_with(char::is_control) || !fits(project_in(key)) || !(machine_in(key).is_empty() || fits(machine_in(key))) {
         return fail(422, "bad_project", "Use the id of the project, and not its name.");
@@ -231,7 +232,7 @@ mod tests {
         assert_eq!(add(&["x".repeat(101).as_str()]).unwrap_err().1, "too_long");
         let many: Vec<String> = (0..60).map(|n| n.to_string()).collect();
         assert_eq!(add(&many.iter().map(String::as_str).collect::<Vec<_>>()).unwrap_err().1, "too_many_titles");
-        for bad in ["", "a\nb", "\u{1f}p"] {
+        for bad in ["", " ", "a\nb", "\u{1f}p", "The name of a project"] {
             assert_eq!(a.change_leave_out(&Change { only_live: Some(true), projects: vec![bad.into()], ..Default::default() }).unwrap_err().1, "bad_project", "{bad:?}");
         }
         let rule = a.leave_out().unwrap();
