@@ -53,6 +53,8 @@ A closed card shows up to two tags, and `+N` for the others. The space can leave
 4. what only the person can settle
 5. everything else, drafts included. Conversations of a machine out of reach go last
 
+With `--sign-in` this is the order of whoever is looking. A card that waits for one person comes by its date, or in the fourth place, to that person and to the owners. To another guest, who cannot settle it, it is in the last one even when it is late.
+
 Inside each one the oldest card goes first. No card is hidden by this. Today is the day where the browser is. The page looks at it every half a minute and when the person comes back to it, so the order also changes at midnight.
 
 A card does not move while the person is on it: under a finger, open in the panel, or with the keyboard on it and in sight. What was above it stays above, what is new goes below, and the page scrolls as much as it takes for the card to stay under the eyes. When the person leaves it, or does nothing for two minutes, everything goes to its place. A change that the person makes on the page moves the card at once.

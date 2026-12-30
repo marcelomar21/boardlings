@@ -122,7 +122,7 @@ On any card, an agent cannot take `for` away (409 `for_stays`), nor turn into `f
 - With an `owner` and a `personTag`, a card that nobody started, with that tag and with the owner as `assignee`, goes to `you`. The comparison ignores upper and lower case. A column the person chose by hand, and a `waitingFor`, count more. Without both, nothing is worked out.
 - Once the person has chosen the questions of a space, a card that an agent adds without `for` is for an agent. Until then it goes to `next`, as always.
 - With `proof`, a card only goes to `done` with a `proof` in the same request, and the proof can be changed but not taken away: otherwise 422 `needs_proof`, for `null`, an empty text and only spaces alike. It is off in a new space, and does not reach the cards that were already done, nor the example.
-- `hiddenTags`: the tags that the page leaves out of a closed card. Each one is a whole tag, or the start of one followed by `*`: `size-*` takes `size-a4` and `Size-A3`. Upper and lower case are the same, and `*` alone takes all. Nothing else changes: a card always comes with all its `tags`. The list is empty in a new space.
+- `hiddenTags`: the tags that the page leaves out of a closed card. Each one is a whole tag, or the start of one followed by `*`: `size-*` takes `size-a4` and `Size-A3`. Upper and lower case are the same, and `*` alone takes all. Nothing else changes: a card always comes with all its `tags`. The list is empty in a new space. With `--sign-in`, only an owner changes it, like the other rules, and a guest gets the lists of their spaces.
 
 ### Agent
 `{ id, name, kind, model, state: "working" | "waiting" | "idle" | "away", step, card: id | null, seenAt, said? }`.

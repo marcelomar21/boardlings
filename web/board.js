@@ -85,8 +85,10 @@ function cardsIn(column) {
   return list.sort((a, b) => order(a, b) || !!a.lostSince - !!b.lostSince || time(a.createdAt) - time(b.createdAt) || (a.id < b.id ? -1 : 1)); // steady: progress never reshuffles a column
 }
 /** The place of a card in Needs you, as a text to sort by: a date that passed or is today, an agent that stopped to ask, a date to
- *  come, what only the person settles, and the rest. Among dates, the first one goes first. */
+ *  come, what only the person settles, and the rest. Among dates, the first one goes first. What waits for somebody else is not urgent
+ *  for whoever is looking, whatever its date. */
 function urgency(card, day) {
+  if (!settles(card)) return "4";
   if (card.due && card.due <= day) return "0 " + card.due;
   if (card.reason === "input" && !card.lostSince) return "1"; // without contact with its machine, nobody would hear the answer
   if (card.due) return "2 " + card.due;
