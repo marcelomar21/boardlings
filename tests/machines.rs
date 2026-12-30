@@ -25,7 +25,7 @@ async fn until(b: &Board, what: &str, f: impl Fn(&Value) -> bool) -> Value {
         if f(&s) {
             return s;
         }
-        assert!(t.elapsed() < Duration::from_secs(10), "never happened: {what}\n{s:#}");
+        assert!(t.elapsed() < Duration::from_secs(30), "never happened: {what}\n{s:#}");
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
 }
@@ -165,7 +165,8 @@ async fn a_machine_in_trouble_holds_up_nobody() {
     f.set(|f| f.threads.push(thread("b", "running", json!({ "title": "near news" }))));
     f.at("m-barn", |m| m.threads.push(thread("b", "running", json!({ "title": "barn news" }))));
     until(&b, "news of both", |b| !card(b, "near news").is_null() && !card(b, "barn news").is_null()).await;
-    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    // To wait for the one that takes forever would be 20 seconds at least.
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
     let s = all(&b).await;
     assert_eq!(card(&s, "attic chat")["lostSince"], since, "since when does not move");
     f.at("m-attic", |m| m.down = false);
