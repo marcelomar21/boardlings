@@ -135,7 +135,7 @@ if (["signin-by-panel", "signin-by-talk-panel", "signin-by-archive-panel", "sign
   await enterAs(p, "bo@example.com");
   await p.close();
   // And the list of people, with a name in another alphabet and one that is long, has no space and has a pile of accents.
-  for (const [email, name] of [["cy@example.com", "\u041c\u0430\u0440\u0438\u043d\u0430 \u0412\u043e\u043b\u043a\u043e\u0432\u0430"], ["eve@example.com", "E" + "\u030d".repeat(20) + "vangelina".repeat(6)]]) {
+  for (const [email, name] of [["cy@example.com", "\u041c\u0430\u0440\u0438\u043d\u0430 \u0412\u043e\u043b\u043a\u043e\u0432\u0430"], ["eve@example.com", "E" + "\u030d\u0308\u0301".repeat(7) + "vangelina".repeat(6)]]) {
     accounts.names[email] = name;
     const p = await browser.page({ anyCertificate: true });
     await p.go(signed.url);

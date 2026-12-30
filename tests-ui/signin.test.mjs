@@ -177,13 +177,13 @@ test("a card says \"you\" to whoever made it, and a name to the others", async (
     await ana.key("Escape");
   }
   // A name without a space, with a pile of accents, stays in its line of the list, also on a phone.
-  provider.names[BO] = "B" + "\u030d".repeat(20) + "W".repeat(50);
+  provider.names[BO] = "B" + "\u030d\u0308\u0301".repeat(7) + "W".repeat(50);
   const again = await open();
   await enterAs(again, BO); await again.close();
   const phone = await open({ language: "pt-BR", width: 390, height: 844, touch: true });
   await enterAs(phone, ANA);
   await phone.click("#people");
-  await phone.has(".person", "Nos cartões: B\u030d\u030dWWW");
+  await phone.has(".person", "Nos cartões: B\u030d\u0308WWW");
   assert.ok(await fits(phone));
   assert.deepEqual(await phone.run(() => [...document.querySelectorAll(".person > *")].filter((x) => x.scrollWidth > x.clientWidth).map((x) => x.textContent)), []);
   clean(phone);

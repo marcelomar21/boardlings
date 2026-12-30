@@ -7,7 +7,10 @@ use crate::util::lock;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
-use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+use unicode_normalization::{
+    char::{canonical_combining_class, is_combining_mark},
+    UnicodeNormalization,
+};
 use unicode_script::{Script, UnicodeScript};
 use unicode_security::{skeleton, GeneralSecurityProfile};
 
@@ -205,24 +208,30 @@ impl Looks {
     }
 }
 /// A name with nothing that the board writes itself: letters, digits, spaces and the few signs that names have. So what comes in brackets
-/// after a name, and what comes after a dot, is always from the board. Of the accents over a letter only the first ones stay: a pile of
-/// them reaches into the lines around it.
+/// after a name, and what comes after a dot, is always from the board. Of the accents over a letter only the first ones stay, each of them once:
+/// a pile of them reaches into the lines around it.
 pub fn own(name: &str) -> String {
     let sign = |c: char| SIGNS.contains(c);
     let ours = |s: &str| skeleton(s).any(|c| OURS.contains(c));
     let fine = |c: char| sign(c) || std::iter::once(c).nfkd().all(|d| d.is_alphanumeric() || is_combining_mark(d) || sign(d)) && !ours(c.encode_utf8(&mut [0; 4]));
-    let mut pile = 0;
+    let mut pile = vec![];
     let s: String = name
         .nfc()
         .map(|c| if fine(c) { c } else { ' ' })
         .filter(|c| {
             if !is_combining_mark(*c) {
-                pile = std::iter::once(*c).nfd().filter(|d| is_combining_mark(*d)).count();
+                pile = std::iter::once(*c).nfd().filter(|d| is_combining_mark(*d)).collect();
                 return true;
             }
-            pile += 1;
-            // Two are what the Latin alphabet and the Arabic one need. Others have vowels that count as accents.
-            pile <= if c.script() == Script::Inherited { 2 } else { 4 }
+            // Two are what the Latin alphabet, the Arabic one and the Thai one need, and those of the classes 220 and 230 go one under or over the
+            // other in any alphabet. Others have vowels that count as accents, and find a place around the letter.
+            let stacks = matches!(c.script(), Script::Inherited | Script::Thai | Script::Lao) || matches!(canonical_combining_class(*c), 220 | 230);
+            let most = if stacks { 2 } else { 4 };
+            let stays = pile.len() < most && !pile.contains(c);
+            if stays {
+                pile.push(*c);
+            }
+            stays
         })
         .collect();
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -394,9 +403,19 @@ mod tests {
             ("\u{938}\u{941}\u{928}\u{940}\u{932}", "\u{938}\u{941}\u{928}\u{940}\u{932}"),
             ("(\u{1f33b})", ""),
             (" - . ", ""),
-            // A pile of accents, on a plain letter and on one that has two already. Two of them stay.
-            ("Bo\u{30d}\u{30d}\u{30d}\u{30d}\u{30d} Lima", "Bo\u{30d}\u{30d} Lima"),
+            // A pile of accents, on a plain letter and on one that has two already. Two of them stay, and the same one only once.
+            ("Bo\u{30d}\u{30d}\u{30d}\u{30d}\u{30d} Lima", "Bo\u{30d} Lima"),
+            ("Bo\u{30d}\u{308}\u{301}\u{316} Lima", "Bo\u{316}\u{30d} Lima"),
             ("Th\u{1ebf}\u{30d}\u{316} Anh", "Th\u{1ebf} Anh"),
+            // The same in Thai, with one tone, with four and with four vowels, and with marks of the Cyrillic, the Arabic and the Indian ones.
+            ("\u{e17}\u{e35}\u{e48}\u{e17}\u{e39}\u{e49}", "\u{e17}\u{e35}\u{e48}\u{e17}\u{e39}\u{e49}"),
+            ("\u{e17}\u{e35}\u{e49}\u{e49}\u{e49}\u{e49}\u{e17}\u{e39}\u{e39}\u{e39}\u{e39}", "\u{e17}\u{e35}\u{e49}\u{e17}\u{e39}"),
+            ("\u{e17}\u{e34}\u{e35}\u{e36}\u{e37}", "\u{e17}\u{e34}\u{e35}"),
+            ("\u{430}\u{2de0}\u{2de1}\u{2de2}\u{2de3}", "\u{430}\u{2de0}\u{2de1}"),
+            ("\u{645}\u{6d6}\u{6d7}\u{6d8}\u{6d9}", "\u{645}\u{6d6}\u{6d7}"),
+            ("\u{928}\u{941}\u{941}\u{941}\u{941}", "\u{928}\u{941}"),
+            // Whole letters of Burmese and Hebrew, with three.
+            ("\u{1019}\u{103c}\u{103d}\u{103e}", "\u{1019}\u{103c}\u{103d}\u{103e}"),
             ("\u{5e9}\u{5c1}\u{5bc}\u{5b8}\u{5dc}", "\u{5e9}\u{5c1}\u{5bc}\u{5b8}\u{5dc}"),
         ] {
             assert_eq!(own(name).nfd().collect::<String>(), want.nfd().collect::<String>(), "{name:?}");
