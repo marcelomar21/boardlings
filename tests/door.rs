@@ -598,6 +598,15 @@ async fn doors_never_take_the_whole_board() {
     assert_eq!(b.send("DELETE", &format!("/api/cards/{}", first["id"].as_str().unwrap()), json!({})).await.status, 200);
     fill("shop", 300, 302);
     assert_eq!(cards(&b.state().await).len(), 200);
+    // Nor does one come back from the archive past it.
+    let of = |b: &Value, id: &str| cards(b).iter().any(|c| c["id"] == id);
+    let away = cards(&b.state().await)[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(b.send("PATCH", &format!("/api/cards/{away}"), json!({ "column": "done" })).await.status, 200);
+    assert_eq!(b.send("POST", &format!("/api/cards/{away}/archive"), json!({})).await.status, 200);
+    fill("shop", 400, 401);
+    fill("shop", 1, 2);
+    let s = b.state().await;
+    assert_eq!((cards(&s).len(), of(&s, &away), &s["leftOut"][0]["count"]), (200, false, &json!(3)));
     // All of them together.
     for n in 0..5 {
         access.new_door(&format!("d{n}"), "main", Terms::default()).unwrap();
