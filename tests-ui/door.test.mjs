@@ -1,7 +1,7 @@
 // The doors on the page: making and revoking one, the cards that come through it, and what was left out.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { launch } from "./browser.mjs";
+import { launch, sleep } from "./browser.mjs";
 import { PHONE, scenes, closed, column, lands, fits } from "./scene.mjs";
 
 let browser;
@@ -73,6 +73,26 @@ test("a card says that it came through a door, and its text stays text", async (
   // The search finds it by its door.
   await p.type("#search", "shop");
   assert.equal(await column(p, "A better title"), "next");
+});
+
+test("a card of a door that is done is in Done and not in the drawer, and one that comes back leaves the count of the archive", async (t) => {
+  const { b, p } = await scene(t, {});
+  await b.ask("PATCH", "/api/rules", { asks: [] });
+  const password = b.command(["door", "new", "shop"]);
+  assert.equal(await knock(b, password, { title: "It broke" }), 202);
+  await lands(p, "It broke", "next");
+  const [{ id }] = (await b.ask("GET", "/api/board")).cards;
+  await b.ask("PATCH", "/api/cards/" + id, { column: "done" });
+  await lands(p, "It broke", "done");
+  assert.equal(await p.run(() => document.getElementById("resting").hidden), true, "only conversations rest");
+  await b.ask("POST", `/api/cards/${id}/archive`);
+  await p.type("#search", "shop");
+  await p.has("#archive-found", "1 card found in the archive");
+  assert.equal(await column(p, "It broke"), null);
+  await sleep(1100); // the date of what is done has whole seconds, and what came before it only adds to the card
+  assert.equal(await knock(b, password, { title: "It broke", last: new Date().toISOString() }), 202);
+  await lands(p, "It broke", "next");
+  await p.until("the archive has it no more", () => document.getElementById("archive-found").hidden);
 });
 
 test("what a door left out is told until the person has read it", async (t) => {

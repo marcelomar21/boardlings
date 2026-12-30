@@ -548,7 +548,7 @@ impl Card {
         let m = &self.more;
         let mut all = vec![self.title.as_str(), &self.note];
         all.extend([&self.project, &m.next_step, &m.assignee, &m.proof].into_iter().flatten().map(String::as_str));
-        all.extend(m.tags.iter().chain(m.brief.values()).map(String::as_str));
+        all.extend(m.tags.iter().chain(m.brief.values()).chain(m.door.as_ref().map(|d| &d.name)).map(String::as_str));
         let all = util::plain(&all.join(" "));
         words.iter().all(|w| all.contains(w))
     }

@@ -44,7 +44,7 @@ The answer is `{ "ok": true }`, whatever happened to the report. So whoever has 
 |---|---|
 | does not exist, or was deleted | a new card |
 | is open | the times are added to it, with the first and the last one |
-| is done, or in the archive | it goes back to **Up next**, or another card is made, as the door says. A report about something that happened before the card was done only adds to it |
+| is done, or in the archive | it goes back to **Up next**, or another card is made, as the door says. If the space now asks for something it does not say, or only the person can settle it, it goes to **Needs you**. A report about something that happened before the card was done only adds to it |
 
 **What the space asks.** The card is for an agent, so it has to say what the space asks of such a card. Send the answers in `brief`, by the id of each question. Without one of them the card is a draft: it waits in **Needs you**, and no agent takes it. A new space asks for `deliver`. The person can finish the draft, or change what the space asks. The sender is never told what is missing.
 

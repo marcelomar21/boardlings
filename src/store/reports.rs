@@ -29,7 +29,11 @@ pub fn tables(c: &Connection) -> rusqlite::Result<()> {
          CREATE TABLE IF NOT EXISTS door_left(door TEXT PRIMARY KEY, count INTEGER NOT NULL, since TEXT NOT NULL, last TEXT NOT NULL, why TEXT NOT NULL, most INTEGER NOT NULL, told INTEGER NOT NULL);
          CREATE TRIGGER IF NOT EXISTS door_card_gone AFTER DELETE ON cards BEGIN DELETE FROM door_cards WHERE card=old.id; END;
          -- Its events have the whole text. A page that was away finds them missing and loads the board again.
-         CREATE TRIGGER IF NOT EXISTS door_card_quoted BEFORE DELETE ON cards WHEN EXISTS(SELECT 1 FROM door_cards WHERE card=old.id) BEGIN DELETE FROM events WHERE body->>'$.card.id'=old.id; END;",
+         CREATE TRIGGER IF NOT EXISTS door_card_quoted BEFORE DELETE ON cards WHEN EXISTS(SELECT 1 FROM door_cards WHERE card=old.id) BEGIN DELETE FROM events WHERE body->>'$.card.id'=old.id; END;
+         -- Version 0.4.0 knows the other fields of `more` and writes them all again, without this one. Lost, nothing would say that the
+         -- text came from outside.
+         CREATE TRIGGER IF NOT EXISTS door_card_kept AFTER UPDATE OF more ON cards WHEN old.more->>'$.door' IS NOT NULL AND new.more->>'$.door' IS NULL BEGIN
+           UPDATE cards SET more=json_set(coalesce(more,'{}'),'$.door',json(old.more->'$.door')) WHERE id=new.id; END;",
     )
 }
 /// What each door sent and did not become a card, until the person says that they saw it.
@@ -149,6 +153,8 @@ fn reopen(t: &Transaction, evs: &mut Events, door: &Door, old: &Card, r: &Report
     if old.archived.is_some() {
         t.execute("UPDATE cards SET archived=NULL WHERE id=?1", [&old.id])?;
         note(t, &old.id, Some(&who), "unarchived", vec![])?;
+        // A page counts what is in the archive, so it hears first that this one left.
+        event(t, evs, Some(old.source), "unarchived", json!({ "card": rules_of(t)?.shown(&Card { archived: None, ..old.clone() }) }))?;
     }
     let mut c = old.clone();
     if let Some(d) = &mut c.more.door {

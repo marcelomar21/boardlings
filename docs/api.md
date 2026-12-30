@@ -97,7 +97,7 @@ Line of the history: `{ id, at, who, what: "created" | "changed" | "archived" | 
 
 ### Event
 `{ seq, at, type, comment?: Comment, card?: Card, before?: { column }, agent?: Agent, t3?: T3, leftOut?: LeftOut[], id? }`
-`type`: `created` · `moved` · `done` · `sent_back` · `edited` · `progress` · `agent` · `agent_gone` · `removed` · `commented` · `archived` · `unarchived` · `reported` · `left_out` · `t3` · `reset`. `reported`: the same error came again, and only `door` changed. `left_out` has the whole list. `archived` has only the `id` of the card, which leaves the board. `commented` has the `comment`, unless one was deleted.
+`type`: `created` · `moved` · `done` · `sent_back` · `edited` · `progress` · `agent` · `agent_gone` · `removed` · `commented` · `archived` · `unarchived` · `reported` · `left_out` · `t3` · `reset`. `reported`: the same error came again, and only `door` changed. `left_out` has the whole list. `archived` has only the `id` of the card, which leaves the board. When an error reopens a card of the archive, `unarchived` comes first and then `sent_back`. `commented` has the `comment`, unless one was deleted.
 
 ## Writing
 

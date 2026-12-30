@@ -146,7 +146,7 @@ fn run(a: &App, space: &Space, who: &Actor, sees: &Sees, name: &str, args: &Valu
 /// The text is in the card, wherever a person would look for it.
 fn found(c: &Value, search: &str) -> bool {
     let has = |v: &Value| v.as_str().is_some_and(|s| s.to_lowercase().contains(search));
-    ["title", "note", "project", "machine", "nextStep", "waitingFor", "assignee", "proof"].iter().any(|k| has(&c[*k])) || c["tags"].as_array().is_some_and(|l| l.iter().any(has)) || c["brief"].as_object().is_some_and(|o| o.values().any(has))
+    ["title", "note", "project", "machine", "nextStep", "waitingFor", "assignee", "proof"].iter().any(|k| has(&c[*k])) || has(&c["door"]["name"]) || c["tags"].as_array().is_some_and(|l| l.iter().any(has)) || c["brief"].as_object().is_some_and(|o| o.values().any(has))
 }
 /// Says, in words, what keeps a card out of the queue.
 fn held(space: &Space, v: &Value) -> Option<String> {

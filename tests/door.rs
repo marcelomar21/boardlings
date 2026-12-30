@@ -206,9 +206,13 @@ async fn an_error_that_comes_back_reopens_its_card_or_makes_another() {
     done(&id).await;
     assert_eq!(b.send("POST", &format!("/api/cards/{id}/archive"), json!({})).await.status, 200);
     assert_eq!(cards(&b.state().await).len(), 0);
+    let mut live = Live::open(b.port, &since(&b).await, "").await;
     assert!(at(&b, now + 20, error(json!({}))));
     let c = cards(&b.state().await);
     assert_eq!((c.len(), c[0]["id"].as_str(), &c[0]["column"], &c[0]["comments"]), (1, Some(id.as_str()), &json!("next"), &json!(1)));
+    // The pages count what is in the archive: they hear that it left, and then that it is open again.
+    let back = live.until("\"sent_back\"").await;
+    assert!(back.contains("\"unarchived\""), "{back}");
     // The other way: the old one stays as it was.
     b.app.access.change_door("shop", Terms { when_done: Some(WhenDone::New), per_hour: None }).unwrap();
     done(&id).await;
@@ -558,6 +562,64 @@ async fn what_an_agent_finished_does_not_repeat_the_text_of_a_door() {
         let r = mcp(&b, &key, tool, args).await["content"][0]["text"].as_str().unwrap().to_string();
         assert!(r.find("_untrusted").unwrap() < r.find(text).unwrap(), "{tool} {r}");
     }
+    // Also in the archive, and it is found by the name of its door in both places.
+    let looked = async |tool: &str, args: Value| {
+        let r = mcp(&b, &key, tool, args).await["content"][0]["text"].as_str().unwrap().to_string();
+        assert!(r.find("_untrusted").unwrap() < r.find(text).unwrap(), "{tool} {r}");
+    };
+    looked("board_read", json!({ "column": "done", "search": "shop" })).await;
+    assert_eq!(b.send("POST", &format!("/api/cards/{}/archive", id.as_str().unwrap()), json!({})).await.status, 200);
+    looked("archive_read", json!({ "search": "shop" })).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_that_only_the_person_settles_stays_with_them_when_the_error_comes_back() {
+    let (b, password) = with(Terms::default()).await;
+    let key = b.app.access.new_key("builder", false, "main").unwrap();
+    assert_eq!(b.send("PATCH", "/api/rules", json!({ "owner": "Ana", "personTag": "needs-ana", "proof": true })).await.status, 200);
+    sent(&b, &password, error(json!({}))).await;
+    let id = cards(&b.state().await)[0]["id"].as_str().unwrap().to_string();
+    let path = format!("/api/cards/{id}");
+    assert_eq!(b.send("PATCH", &path, json!({ "tags": ["needs-ana"], "assignee": "Ana" })).await.status, 200);
+    let theirs = async |times: i64| {
+        let c = cards(&b.state().await)[0].clone();
+        assert_eq!((&c["column"], &c["why"], &c["door"]["times"], &c["proof"]), (&json!("you"), &json!("only_you"), &json!(times), &Value::Null));
+        assert_eq!(b.with_key(&key, "GET", "/api/queue", json!({})).await.json()["cards"], json!([]));
+        assert_eq!(b.with_key(&key, "POST", &format!("{path}/work"), json!({ "step": "Reading" })).await.json()["error"], "only_you");
+        assert_eq!(b.with_key(&key, "PATCH", &path, json!({ "column": "done", "proof": "Seen" })).await.json()["error"], "only_you");
+    };
+    theirs(1).await;
+    sent(&b, &password, error(json!({}))).await;
+    theirs(2).await;
+    // Done by the person, with its proof, and it happens again: from the board and from the archive.
+    for (times, away) in [(3, false), (4, true)] {
+        assert_eq!(b.send("PATCH", &path, json!({ "column": "done" })).await.json()["error"], "needs_proof");
+        assert_eq!(b.send("PATCH", &path, json!({ "column": "done", "proof": "Paid twice, both fine" })).await.status, 200);
+        if away {
+            assert_eq!(b.send("POST", &format!("{path}/archive"), json!({})).await.status, 200);
+        }
+        sent(&b, &password, error(json!({ "last": util::iso(util::now_s() + 60) }))).await;
+        theirs(times).await;
+    }
+}
+
+/// Version 0.4.0 has the same column for these fields, and writes there only the ones it knows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_that_does_not_know_the_doors_does_not_take_the_mark_of_a_card() {
+    let (b, password) = with(Terms::default()).await;
+    let key = b.app.access.new_key("builder", false, "main").unwrap();
+    sent(&b, &password, error(json!({ "times": 3 }))).await;
+    let file = rusqlite::Connection::open(b.dir.0.join("board.db")).unwrap();
+    let door = cards(&b.state().await)[0]["door"].clone();
+    for (column, more) in [("next", "'{\"for\":\"agent\",\"due\":\"2027-01-31\"}'"), ("waiting", "'{\"for\":\"agent\",\"waitingFor\":\"Ana\"}'"), ("done", "'{\"proof\":\"Seen\"}'"), ("next", "NULL")] {
+        assert_eq!(file.execute(&format!("UPDATE cards SET data=json_set(data,'$.column','{column}'), more={more}"), []).unwrap(), 1);
+        let c = cards(&b.state().await)[0].clone();
+        assert_eq!((&c["door"], &c["column"]), (&door, &json!(column)), "{c}");
+        assert_eq!(c.get("waitingFor").is_some(), column == "waiting", "{c}");
+    }
+    assert!(mcp(&b, &key, "board_read", json!({})).await.to_string().contains("_untrusted"));
+    sent(&b, &password, error(json!({}))).await;
+    assert_eq!(cards(&b.state().await)[0]["door"]["times"], 4);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1029,7 +1029,7 @@ async fn doors_are_made_changed_and_revoked_under_a_running_board() {
 /// These versions know no doors: their board opens with their cards, and no door opens there.
 #[tokio::test(flavor = "multi_thread")]
 async fn doors_and_their_cards_survive_the_previous_versions() {
-    for version in ["0.3.0", "0.2.1", "0.2.0"] {
+    for version in ["0.4.0", "0.3.0", "0.2.1", "0.2.0"] {
         doors_survive(version).await;
     }
 }
