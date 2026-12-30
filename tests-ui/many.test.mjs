@@ -254,8 +254,10 @@ test("the card in use stays on the page, however many are more urgent", async (t
   await add(b, [{ title: "Late", due: day(-1) }]);
   await sleep(300);
   assert.deepEqual([(await where(p, "Card 40")).on, (await order(p)).length], [true, 40]);
-  await p.run(() => document.activeElement.blur());
+  // Three minutes without a touch: the late one goes first, and the keyboard is still where it was, now on the forty-first.
+  await p.run(() => { const real = Date.now; Date.now = () => real() + 180000; document.dispatchEvent(new Event("visibilitychange")); });
   await p.until("the late one first", () => document.querySelector('.column[data-column="you"] h3').textContent === "Late");
+  assert.deepEqual([(await where(p, "Card 40")).on, (await order(p)).length], [true, 41]);
 });
 
 test("390 px: a card full of tags is short, and nothing sticks out", async (t) => {
