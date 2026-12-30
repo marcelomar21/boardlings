@@ -1,7 +1,10 @@
 //! Boardlings: a living board for your coding agents. See `docs/architecture.md`.
 pub mod access;
+pub mod areas;
 pub mod client;
+pub mod crew;
 pub mod demo;
+pub mod doors;
 pub mod http;
 pub mod mcp;
 pub mod net;

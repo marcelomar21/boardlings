@@ -1,5 +1,6 @@
 //! The doors: page, API, live events, T3 Code sign-in and MCP. Every request passes `guard` first.
 use crate::access::{Access, Row, MAIN, SESSION_DAYS};
+use crate::doors;
 use crate::mcp;
 use crate::said::Notice;
 use crate::spaces::{no_space, Space, Spaces};
@@ -120,7 +121,7 @@ impl App {
     }
     /// Every space in one answer, each card and agent with the space it is in. Only for the person.
     fn boards(&self, scope: &Scope, sees: &Sees) -> Res<Value> {
-        let (mut seq, mut rules, mut cards, mut agents, mut demos, mut bad) = (serde_json::Map::new(), serde_json::Map::new(), vec![], vec![], vec![], scope.bad.clone());
+        let (mut seq, mut rules, mut areas, mut cards, mut agents, mut demos, mut bad) = (serde_json::Map::new(), serde_json::Map::new(), serde_json::Map::new(), vec![], vec![], vec![], scope.bad.clone());
         for s in &scope.spaces {
             // One that broke does not hide the others, and the page says which one is missing.
             let Ok(mut b) = s.store.view(sees.t3) else {
@@ -129,6 +130,7 @@ impl App {
             };
             seq.insert(s.id.clone(), b["seq"].take());
             rules.insert(s.id.clone(), b["rules"].take());
+            areas.insert(s.id.clone(), b["areas"].take());
             for (from, to) in [("cards", &mut cards), ("agents", &mut agents)] {
                 for mut x in b[from].as_array_mut().map(std::mem::take).unwrap_or_default() {
                     x["space"] = json!(s.id);
@@ -142,7 +144,7 @@ impl App {
         let rows = self.spaces.list()?;
         let mark = mark(&rows);
         let list: Vec<Value> = rows.into_iter().map(|r| json!({ "demo": demos.contains(&r.id), "broken": bad.contains(&r.id), "id": r.id, "name": r.name })).collect();
-        Ok(json!({ "seq": seq, "now": crate::util::now(), "locked": self.locked, "spaces": list, "list": mark, "rules": rules, "cards": cards, "agents": agents, "t3": self.t3.status(None) }))
+        Ok(json!({ "seq": seq, "now": crate::util::now(), "locked": self.locked, "spaces": list, "list": mark, "rules": rules, "areas": areas, "cards": cards, "agents": agents, "t3": self.t3.status(None) }))
     }
     /// Settles, before any route runs, which spaces a request may touch. The word `all` is for the person, to read.
     /// A key learns nothing here: every space but its own gets the answer of one that does not exist.
@@ -209,7 +211,7 @@ pub struct Scope {
 }
 impl Scope {
     /// Everything but reading happens in one space.
-    fn one(&self) -> Res<&Space> {
+    pub fn one(&self) -> Res<&Space> {
         match self.spaces.as_slice() {
             [s] if !self.all => Ok(s),
             _ => Err(no_space()),
@@ -244,7 +246,7 @@ type In = Extension<Scope>;
 type Q = Query<HashMap<String, String>>;
 
 /// The request's JSON. An empty body counts as an empty object.
-struct Input(Value);
+pub struct Input(pub Value);
 impl<T: Send + Sync> axum::extract::FromRequest<T> for Input {
     type Rejection = Fail;
     async fn from_request(r: Request<Body>, _: &T) -> Res<Self> {
@@ -342,12 +344,12 @@ async fn demo(Extension(scope): In, Input(b): Input) -> Res<Json<Value>> {
     Ok(Json(json!({ "demo": on })))
 }
 async fn t3_projects(State(a): S) -> Res<Json<Value>> {
-    a.t3.projects().map(Json)
+    doors::projects(&a).map(Json)
 }
 async fn t3_send_project(State(a): S, Input(b): Input) -> Res<Json<Value>> {
     let (Some(id), Some(space)) = (b["id"].as_str(), b["space"].as_str()) else { return Err(Fail(422, "bad_field", "Send { \"id\": project, \"space\": space }.".into())) };
     a.t3.send_project(id, space)?;
-    a.t3.projects().map(Json)
+    doors::projects(&a).map(Json)
 }
 async fn t3_find(State(a): S, Input(b): Input) -> Res<Response> {
     if !b["origin"].is_null() && !b["origin"].is_string() {
@@ -699,7 +701,7 @@ async fn no_method() -> Fail {
 }
 
 pub fn routes(a: Arc<App>) -> Router {
-    Router::new()
+    doors::routes()
         .route("/health", get(|| async { Json(json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") })) }))
         .route("/enter", get(enter_page).post(enter))
         .route("/api/board", get(board))

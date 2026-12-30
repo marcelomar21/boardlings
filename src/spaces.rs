@@ -175,6 +175,10 @@ pub fn clean(dir: &Path, access: &Access) -> Res<bool> {
 }
 /// `Café & Co` becomes `cafe-co`.
 pub fn slug(name: &str) -> String {
+    slug_or(name, "space")
+}
+/// `none`: what to say when the name has no letter that fits.
+pub fn slug_or(name: &str, none: &str) -> String {
     let mut s = String::new();
     for c in name.to_lowercase().chars() {
         let c = match c {
@@ -195,7 +199,7 @@ pub fn slug(name: &str) -> String {
     }
     s.truncate(24);
     let s = s.trim_end_matches('-');
-    if s.is_empty() { "space" } else { s }.into()
+    if s.is_empty() { none } else { s }.into()
 }
 /// Where the events of a new space start: the clock, in milliseconds. So a number from one space is never taken for one of another, and
 /// whoever sends it reads the board again.

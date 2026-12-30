@@ -1,4 +1,4 @@
-use boardlings::{access::Access, access::MAIN, client, client::Origin, http, net, paths, rules::Rules, rules::KNOWN, shell, spaces, spaces::Spaces, store::Fail, store::Store, t3, util};
+use boardlings::{access::Access, access::MAIN, areas, client, client::Origin, http, net, paths, rules::Rules, rules::KNOWN, shell, spaces, spaces::Spaces, store::Fail, store::Store, t3, util};
 use serde_json::{json, Value};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -29,6 +29,15 @@ Works with T3 Code. Not affiliated with or endorsed by T3 Code.
       --ask <what>              what a card for an agent has to say: context, deliver, check, or \"Name: example\";
                                 once for each. For all of these, none takes the rule away
       --proof <on or off>       ask for a link or a sentence when a card is done
+  boardlings area new <name>    create an area: a part of the work of a space, which its cards can say
+  boardlings area list          list the areas, their colors and how each one is going
+  boardlings area rename <id> <name>
+  boardlings area set <id>      change its color or its state, one short line; none takes the line away
+  boardlings area order <id>... put the areas in this order
+  boardlings area archive <id>  put an area away; its cards stay. boardlings area restore <id> brings it back
+      --color <color>           blue, teal, green, olive, amber, purple, plum or slate
+      --state <text>            how the area is going
+      --space <id>              the areas of another space
   boardlings uninstall          delete the program; --purge also deletes your data
 
 Options for boardlings and boardlings demo:
@@ -66,6 +75,8 @@ struct Options {
     person_tag: Option<String>,
     asks: Vec<String>,
     proof: Option<bool>,
+    color: Option<String>,
+    state: Option<String>,
     words: Vec<String>,
 }
 fn read(args: impl Iterator<Item = String>) -> Out<Options> {
@@ -96,6 +107,8 @@ fn read(args: impl Iterator<Item = String>) -> Out<Options> {
                     _ => return Err("--proof is on or off.".into()),
                 })
             }
+            "--color" => o.color = Some(value("a color")?),
+            "--state" => o.state = Some(value("a text")?),
             "--ask" => o.asks.push(value("something to ask")?),
             "--help" | "-h" => o.words = vec!["help".into()],
             "--version" | "-V" => o.words = vec!["version".into()],
@@ -128,7 +141,9 @@ async fn run(o: Options) -> Out<()> {
     let serves = matches!(words.as_slice(), [] | ["demo"]);
     if !serves && (o.host.is_some() || o.public.is_some() || o.port.is_some() || o.no_open || o.require_key || o.new_key)
         || (o.purge && words != ["uninstall"])
-        || ((o.with_t3 || o.space.is_some()) && !matches!(words.as_slice(), ["key", "new", _]))
+        || (o.with_t3 && !matches!(words.as_slice(), ["key", "new", _]))
+        || (o.space.is_some() && !matches!(words.as_slice(), ["key", "new", _] | ["area", ..]))
+        || ((o.color.is_some() || o.state.is_some()) && !matches!(words.as_slice(), ["area", "new" | "set", _]))
         || ((o.owner.is_some() || o.person_tag.is_some() || o.proof.is_some() || !o.asks.is_empty()) && !matches!(words.as_slice(), ["space", "set", _]))
     {
         return Err("This option does not go with this command. See boardlings --help.".into());
@@ -194,6 +209,12 @@ async fn run(o: Options) -> Out<()> {
             Ok(())
         }
         ["space", "delete", id] => delete_space(id).await,
+        ["area", rest @ ..] => {
+            let store = space_store(o.space.as_deref().unwrap_or(MAIN))?;
+            let said = areas::command(&store, rest, o.color.as_deref(), o.state.as_deref()).map_err(say)?;
+            println!("{}", said.ok_or("Unknown command. See boardlings --help.")?);
+            Ok(())
+        }
         ["uninstall"] => uninstall(o.purge).await,
         ["help"] => {
             println!("{HELP}");

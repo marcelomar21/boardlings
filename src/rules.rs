@@ -1,5 +1,6 @@
 //! What a space asks of its cards: what a card for an agent has to say, and which cards only the person can settle.
 //! Where a card shows is worked out here each time it is read, never stored, so a new rule holds at once for every card.
+use crate::crew::{self, Member};
 use crate::store::{fail, squeeze, text, Audience, Card, Column, Fail, Res, Source, Why};
 use crate::util::clip;
 use serde::{Deserialize, Serialize};
@@ -12,11 +13,14 @@ pub const TAG: usize = 30;
 const ASKS: usize = 6;
 const ASK_NAME: usize = 40;
 const EXAMPLE: usize = 200;
+/// The one question that is not answered in words, but by the area of the card. It waits until the space has an area.
+pub const AREA: &str = "area";
 /// Questions every space can ask. The page has them in the language of the person, by the id.
-pub const KNOWN: [(&str, &str, &str); 3] = [
+pub const KNOWN: [(&str, &str, &str); 4] = [
     ("context", "Context", "Customers ask for the opening hours by phone. The page does not show them."),
     ("deliver", "What to deliver", "A page with the opening hours, linked from the menu."),
     ("check", "How to check", "Open the page on a phone: the hours of the seven days are there."),
+    (AREA, "Area", "One of the areas of this space."),
 ];
 /// What a space asks until somebody chooses.
 const FACTORY: &str = "deliver";
@@ -38,6 +42,14 @@ impl Ask {
     pub fn example(&self) -> Option<&str> {
         self.example.as_deref().or(KNOWN.iter().find(|k| k.0 == self.id).map(|k| k.2))
     }
+    /// Where the answer goes on a card.
+    pub fn field(&self) -> String {
+        if self.id == AREA {
+            AREA.into()
+        } else {
+            format!("brief.{}", self.id)
+        }
+    }
     fn json(&self) -> Value {
         json!({ "id": self.id, "name": self.name(), "example": self.example(), "own": self.name.is_some() })
     }
@@ -53,6 +65,12 @@ pub struct Rules {
     asks: Option<Vec<Ask>>,
     /// Finishing a card takes a link or a sentence that shows it.
     pub proof: bool,
+    /// Read together with the rules, and not one of them: the space has no area to choose.
+    #[serde(skip)]
+    pub no_areas: bool,
+    /// The agents with a name, for the cards they are on.
+    #[serde(skip)]
+    pub crew: Vec<Member>,
 }
 fn same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
@@ -64,6 +82,9 @@ impl Rules {
     }
     pub fn asks(&self) -> Vec<Ask> {
         self.asks.clone().unwrap_or_else(|| Ask::known(FACTORY).into_iter().collect())
+    }
+    pub fn asks_area(&self) -> bool {
+        self.asks().iter().any(|a| a.id == AREA)
     }
     /// Somebody chose what to ask, so a card an agent makes without saying who it is for has to say it too.
     pub fn chosen(&self) -> bool {
@@ -100,12 +121,16 @@ impl Rules {
         if c.more.audience != Some(Audience::Agent) {
             return vec![];
         }
-        self.asks().into_iter().filter(|a| !c.more.brief.contains_key(&a.id)).collect()
+        let says = |a: &Ask| if a.id == AREA { self.no_areas || c.more.area.is_some() } else { c.more.brief.contains_key(&a.id) };
+        self.asks().into_iter().filter(|a| !says(a)).collect()
     }
     /// The card as everyone sees it.
     pub fn shown(&self, stored: &Card) -> Card {
         let mut c = stored.clone();
         c.more.said = false;
+        if let Some(w) = &mut c.agent {
+            crew::dress(&self.crew, w);
+        }
         if !c.read_only && matches!(c.column, Column::You | Column::Next) {
             c.missing = self.missing(stored).into_iter().map(|a| a.id).collect();
             c.why = self.held(stored).then_some(Why::OnlyYou);
@@ -124,7 +149,7 @@ impl Rules {
         if self.held(c) {
             return fail(409, "only_you", "Only the person can settle this card. You can comment on it, but not start it, finish it or change what makes it theirs.");
         }
-        let missing: Vec<String> = self.missing(c).iter().map(|a| format!("brief.{} ({})", a.id, a.name())).collect();
+        let missing: Vec<String> = self.missing(c).iter().map(|a| format!("{} ({})", a.field(), a.name())).collect();
         if !missing.is_empty() {
             return Err(Fail(409, "draft", format!("This card is a draft. Before an agent starts or finishes it, it has to say: {}.", missing.join(", "))));
         }

@@ -1,6 +1,7 @@
 //! MCP for agents (Streamable HTTP, no session). The key says who is calling.
+use crate::areas;
 use crate::http::{reach, App, Sees};
-use crate::rules::Rules;
+use crate::rules::{self, Rules};
 use crate::spaces::Space;
 use crate::store::{Actor, Column, Fail, Res};
 use serde_json::{json, Map, Value};
@@ -17,7 +18,7 @@ fn tools(rules: &Rules) -> Value {
     let columns = json!({ "type": "string", "enum": ["you", "next", "working", "waiting", "done"], "description": "you: needs the person. next: ready to start. working: someone is on it. waiting: held by something else. done." });
     let fields = json!({ "title": s("What has to be done, up to 200 characters"), "note": s("Details, up to 4000 characters"), "column": columns, "project": s("Project name"), "link": s("http or https address") });
     let mut fields = fields;
-    let asks: Map<String, Value> = rules.asks().iter().map(|a| (a.id.clone(), s(&[a.name(), a.example().unwrap_or("")].join(". For example: ")))).collect();
+    let asks: Map<String, Value> = rules.asks().iter().filter(|a| a.id != rules::AREA).map(|a| (a.id.clone(), s(&[a.name(), a.example().unwrap_or("")].join(". For example: ")))).collect();
     let needed = asks.keys().cloned().collect::<Vec<_>>().join(", ");
     for (k, v) in [
         ("for", json!({ "type": "string", "enum": ["you", "agent"], "description": "agent: work an agent can take from the queue. you: something the person does." })),
@@ -25,6 +26,7 @@ fn tools(rules: &Rules) -> Value {
             "brief",
             json!({ "type": "object", "properties": asks, "description": format!("What a card for an agent has to say before it enters the queue. This space asks for: {}. Only what you send changes.", if needed.is_empty() { "nothing" } else { &needed }) }),
         ),
+        ("area", s(&format!("The id of the area it belongs to, from areas in board_read. Empty for none.{}", if rules.asks_area() && !rules.no_areas { " This space asks for it on a card for an agent." } else { "" }))),
         ("due", s("The day it is due, such as 2027-01-31")),
         ("nextStep", s("The next step, up to 200 characters")),
         ("waitingFor", s("Who or what it waits for. The card goes to waiting.")),
@@ -39,7 +41,13 @@ fn tools(rules: &Rules) -> Value {
     change["id"] = id.clone();
     change["version"] = json!({ "type": "integer", "description": "The version you read. The change is refused if someone changed the card since." });
     json!([
-        tool("board_read", "Read the board. Without a column it leaves out what is done.", json!({ "column": columns, "search": s("Only cards with this text") }), &[], true),
+        tool(
+            "board_read",
+            "Read the board, with the areas of the space and how each one is going. Without a column it leaves out what is done.",
+            json!({ "column": columns, "area": s("Only cards of this area, by its id"), "search": s("Only cards with this text") }),
+            &[],
+            true
+        ),
         tool("card_add", "Add a card.", fields, &["title"], false),
         tool("card_update", "Change a card. Send only what changes. Cards that mirror T3 Code cannot be changed. A card with why: only_you stays with the person: you can comment on it.", change, &["id"], false),
         tool(
@@ -77,7 +85,15 @@ fn tools(rules: &Rules) -> Value {
             json!({ "id": s("Card id, from queue_read. Leave it out to take the first one."), "step": s("What you will do first, up to 120 characters") }),
             &[],
             false
-        )
+        ),
+        tool(
+            "area_state",
+            "Write in one short line how an area is going, for the person and the other agents. It replaces the line that is there.",
+            json!({ "id": s("Area id, from areas in board_read"), "state": s("Up to 140 characters. Empty takes the line away.") }),
+            &["id", "state"],
+            false
+        ),
+        tool("name_set", "Change your own name or role on the board. Refused unless the person allowed it for you.", json!({ "name": s("Up to 40 characters"), "role": s("What you do here, up to 60 characters") }), &[], false)
     ])
 }
 fn run(a: &App, space: &Space, who: &Actor, sees: &Sees, name: &str, args: &Value) -> Res<Value> {
@@ -98,7 +114,7 @@ fn run(a: &App, space: &Space, who: &Actor, sees: &Sees, name: &str, args: &Valu
         return bad("The id has to be text.".into());
     }
     let id = args["id"].as_str().unwrap_or("");
-    if sent.contains_key("id") {
+    if sent.contains_key("id") && name != "area_state" {
         reach(space, sees, id)?;
     }
     let mut fields = args.clone();
@@ -112,14 +128,23 @@ fn run(a: &App, space: &Space, who: &Actor, sees: &Sees, name: &str, args: &Valu
                 c => Some(serde_json::from_value::<Column>(c.clone()).or_else(|_| bad("The column is you, next, working, waiting or done.".into()).map(|_: Value| Column::You))?),
             };
             let search = args["search"].as_str().unwrap_or("").to_lowercase();
+            let areas = space.store.areas()?;
+            let area = match args["area"].as_str() {
+                Some(id) if !id.is_empty() && areas.iter().all(|a| a.id != id) => return Err(areas::unknown(&areas, id)),
+                other => other.filter(|id| !id.is_empty()),
+            };
+            if !args["area"].is_null() && !args["area"].is_string() {
+                return bad("The area has to be text.".into());
+            }
             let mut b = a.board(space, sees)?;
             if let Some(cards) = b["cards"].as_array_mut() {
                 cards.retain(|c| {
                     let there = column.map_or(c["column"] != "done", |w| c["column"] == json!(w));
-                    there && (search.is_empty() || found(c, &search))
+                    let named = || areas.iter().any(|a| c["area"] == json!(a.id) && a.name.to_lowercase().contains(&search));
+                    there && area.is_none_or(|a| c["area"] == a) && (search.is_empty() || found(c, &search) || named())
                 });
             }
-            return Ok(json!({ "now": b["now"], "cards": b["cards"], "agents": b["agents"] }));
+            return Ok(json!({ "now": b["now"], "cards": b["cards"], "agents": b["agents"], "areas": b["areas"] }));
         }
         "card_add" => space.store.create(who, &fields)?,
         "card_read" => return Ok(json!({ "card": space.store.card(id)?, "comments": space.store.comments(id)?, "history": space.store.history(id)? })),
@@ -127,6 +152,11 @@ fn run(a: &App, space: &Space, who: &Actor, sees: &Sees, name: &str, args: &Valu
         "archive_read" => return space.store.archived(args["search"].as_str().unwrap_or(""), args["after"].as_u64().unwrap_or(0) as usize),
         "queue_read" => return Ok(json!({ "cards": space.store.queue()? })),
         "queue_take" => return Ok(json!({ "card": space.store.take(who, args["id"].as_str(), &args["step"])? })),
+        "area_state" => return Ok(json!(space.store.change_area(who, id, &fields)?)),
+        "name_set" => {
+            let Actor::Agent(key) = who else { return bad("Only an agent has a name to change here.".into()) };
+            return space.store.rename_self(key, &fields);
+        }
         "card_update" => space.store.edit(who, id, &fields)?,
         "card_done" => {
             fields["column"] = json!("done");
@@ -149,7 +179,7 @@ fn held(space: &Space, v: &Value) -> Option<String> {
     }
     let missing: Vec<&str> = v["missing"].as_array()?.iter().filter_map(Value::as_str).collect();
     let asks = space.store.rules().ok()?.asks();
-    let all: Vec<String> = asks.iter().filter(|a| missing.contains(&a.id.as_str())).map(|a| format!("- brief.{}: {}.{}", a.id, a.name(), a.example().map(|e| format!(" For example: {e}")).unwrap_or_default())).collect();
+    let all: Vec<String> = asks.iter().filter(|a| missing.contains(&a.id.as_str())).map(|a| format!("- {}: {}.{}", a.field(), a.name(), a.example().map(|e| format!(" For example: {e}")).unwrap_or_default())).collect();
     Some(format!("Saved as a draft. No agent can take it until it also says, with card_update:\n{}", all.join("\n")))
 }
 /// `None` for a notification, which has no answer.
