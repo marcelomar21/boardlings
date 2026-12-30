@@ -62,6 +62,18 @@ const WAYS: &[(&str, &[&str])] = &[
     ("<a name=\"~\" value=?/>", TAG),
     ("<~ value=?/>", TAG),
     ("<a value=? name=\"~\"/>", TAG),
+    ("<x name=\"~\">?</x>", BARE),
+    ("<x key='~' type='x'>\n  ?\n</x>", BARE),
+    ("<x name=\"~\"><![CDATA[?]]></x>", ALL),
+    ("[~:protected] => ?", ALL),
+    ("[~:Db:private] => ?", ALL),
+    ("[\"~\":protected]=>\n  string(8) ?", ALL),
+    ("[\"~\":\"Db\":private]=>\n  string(8) ?", ALL),
+    ("Key (~)=(?) already exists.", ALL),
+    ("Key (id, lower(~::text))=(7, ?) is not here", ALL),
+    ("~\u{1b}[39m: \u{1b}[32m?\u{1b}[39m", ALL),
+    ("\u{1b}[1;33m~\u{1b}[0m=?", ALL),
+    ("~\\u001b[39m: ?", ALL),
     ("{\"name\":\"~\",\"value\":?}", QUOTED),
     ("- name: ~\n  value: ?", ALL),
     ("- name: ~\n  # why: it is new\n\n  value: ?", ALL),
@@ -77,6 +89,10 @@ const WAYS: &[(&str, &[&str])] = &[
     ("bob:?@tcp(db)/x", BARE),
     ("IDENTIFIED BY '?'", BARE),
     ("WITH PASSWORD '?'", BARE),
+    ("CREATE ROLE app WITH LOGIN PASSWORD '?'", BARE),
+    ("ALTER USER app PASSWORD '?'", BARE),
+    ("alter user app with login password '?'", BARE),
+    ("'set-cookie': [\n  'sid=one; Path=/',\n  'refresh=?'\n]", BARE),
 ];
 /// Another name before it, `~`, or two. `?` is all of the above.
 #[rustfmt::skip]
@@ -97,6 +113,18 @@ const UNKNOWN: &[(&str, &str)] = &[
     ("in a tag inside the tag with its name", "<a name=\"~\"><value>?</value></a>"),
     ("before its name", "- value: ?\n  name: ~"),
     ("with another field between the name and the value", "- name: ~\n  type: text\n  value: ?"),
+    ("among the values of an INSERT", "INSERT INTO users (id, ~) VALUES (7, '?')"),
+    ("the new one of two", "~ = \"a\" -> \"?\""),
+    ("after its type", "~: string = '?'"),
+    ("after its type", "~: String = \"?\""),
+    ("in the place of one that is not there", "~ = process.env.SHOP || '?'"),
+    ("after an arrow of Scala", "~ -> ?"),
+    ("the argument after `-u`, in a list", "['-u', 'bob:?']"),
+    ("SQL of Oracle", "IDENTIFIED BY \"?\""),
+    ("a form in parts", "Content-Disposition: form-data; name=\"~\"\n\n?"),
+    ("the settings of Hadoop", "<name>~</name><value>?</value>"),
+    ("`_auth` in a tag with a prefix", "<x:_auth>?</x:_auth>"),
+    ("a message that repeats what it refused", "~ has to have 8 letters, and '?' has fewer"),
 ];
 
 /// Always the same numbers, so that what fails once fails again.

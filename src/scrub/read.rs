@@ -53,7 +53,9 @@ pub fn value(p: &Page, from: usize) -> Option<(usize, usize)> {
         return Some(range);
     }
     if let Some(end) = gone(p, from).or_else(|| quoted(p, from)) {
-        return Some((from, end));
+        // The class of a field in PHP, `"password":"Db":private]`, and not its value: that one is after the `]`.
+        let seen = [":private]", ":protected]"].iter().find(|w| p.text[end..].starts_with(**w)).map_or(0, |w| w.len() - 1);
+        return Some((from, end + seen));
     }
     // A list, as in `["x y", "z"]`, and the letters that code puts before a text, as in `b'x y'`.
     let open = if s.starts_with(['[', '(', '{']) { s.len() - s.trim_start_matches(|c: char| "[({".contains(c) || c.is_whitespace()).len() } else { 0 };
@@ -89,7 +91,9 @@ pub fn header(p: &Page, from: usize) -> Option<(usize, usize)> {
         let more = p.text.get(line + 1..)?.trim_start_matches([' ', '\t']);
         ["bearer", "basic"].iter().any(|k| kind.eq_ignore_ascii_case(k)).then(|| p.word(p.text.len() - more.len()))
     };
-    let end = gone(p, from).or_else(object).or_else(|| quoted(p, from)).or_else(next).unwrap_or(line);
+    // One in each line, `[\n  'a=x',\n  'b=y'\n]`.
+    let list = || value(p, from).filter(|_| s.starts_with('[')).map(|(_, end)| end.max(line));
+    let end = gone(p, from).or_else(object).or_else(list).or_else(|| quoted(p, from)).or_else(next).unwrap_or(line);
     (end > from).then_some((from, end))
 }
 /// Only what is in quotes.
@@ -105,6 +109,32 @@ pub fn second(p: &Page, from: usize) -> Option<(usize, usize)> {
     } else {
         p.closing(end).map(|end| (from, end))
     }
+}
+
+/// What is between a tag that has the name in an attribute and its end: `<entry key="password">x</entry>`. Not what a page says to
+/// a person, `<button name="reset_password">`, nor what an error says of a tag: `<Field name="password"> is not in a form`.
+pub fn tagged(p: &Page, from: usize) -> Option<(usize, usize)> {
+    let (before, rest) = (&p.text[..from], &p.text[from..]);
+    let tag = before[before.rfind('<')? + 1..].split(|c: char| c.is_whitespace() || c == '>').next()?;
+    if ["a", "button", "form", "input", "label", "meta", "select"].iter().any(|t| t.eq_ignore_ascii_case(tag)) {
+        return None;
+    }
+    let start = from + rest.len() - rest.trim_start().len();
+    if let Some(data) = p.text[start..].strip_prefix("<![CDATA[") {
+        let start = p.text.len() - data.len();
+        return Some((start, data.find("]]>").map_or(p.text.len(), |n| start + n)));
+    }
+    // The text may have been cut before the end of the tag.
+    let Some(end) = rest.find('<') else { return Some((from, p.line(start))).filter(|_| !rest.starts_with(' ')) };
+    let closes = rest[end + 1..].trim_start_matches('\\').strip_prefix('/').is_some_and(|r| r.starts_with(tag));
+    closes.then_some((from, from + end))
+}
+/// The values that a database shows between parentheses: `(id, token)=(7, x)`. They may have a `)` inside, so it is what the
+/// database says next that ends them, or else the last `)` of the line.
+pub fn key(p: &Page, from: usize) -> Option<(usize, usize)> {
+    let line = &p.text[from..p.line(from)];
+    let next = [") already exists", ") is not present", ") is still referenced", ") conflicts with"].iter().filter_map(|w| line.find(w)).min();
+    Some((from, next.map(|n| from + n).or_else(|| p.closing(from)).or_else(|| p.text[from..].find(')').map(|n| from + n)).unwrap_or_else(|| p.line(from))))
 }
 
 /// What YAML may say of a value before it, `!vault |` and `&main x`, or a note, `# why`, with the value on the next line.
@@ -199,6 +229,11 @@ fn pair(p: &Page, from: usize) -> Option<usize> {
 /// for the place where an error happened.
 fn block(p: &Page, from: usize) -> Option<(usize, usize)> {
     let t = p.text;
+    // `Unexpected token: |` tells of a sign in some code, and the code comes on the next lines.
+    let name = t[..from].trim_end_matches(|c: char| c.is_whitespace() || ":=\\\"'".contains(c)).as_bytes();
+    if name.len() >= 14 && name[name.len() - 14..].eq_ignore_ascii_case(b"expected token") {
+        return None;
+    }
     let rest = t[from..].strip_prefix(['|', '>'])?.trim_start_matches(|c: char| "+-".contains(c) || c.is_ascii_digit()).trim_start_matches([' ', '\t']);
     let note = || {
         let line = &rest[..p.line(t.len() - rest.len()) + rest.len() - t.len()];

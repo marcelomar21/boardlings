@@ -39,7 +39,7 @@ fn told(text: &str) -> String {
 
 /// The text with a mark in place of each private piece. `None`: there is something private that cannot be cut out.
 pub fn clean(text: &str) -> Option<Clean> {
-    let text = visible(text);
+    let text = visible(&uncolored(text));
     // Written in another way inside another way, more times than a program does by accident.
     let coded = decoded(&text).ok()?.is_some();
     let (text, a) = cut(&text);
@@ -50,6 +50,19 @@ pub fn clean(text: &str) -> Option<Clean> {
         return None;
     }
     Some(Clean { text: told(&text), removed: a + b })
+}
+/// Without the codes that give colors to a terminal, and the links in it, also when they are written, as in `\x1b[39m`. They come
+/// between a name and its value.
+fn uncolored(s: &str) -> std::borrow::Cow<'_, str> {
+    static CODE: OnceLock<Regex> = OnceLock::new();
+    if !s.contains(['\u{1b}', '\u{9b}']) && !(s.contains('\\') && s.contains('[')) {
+        return s.into();
+    }
+    let code = CODE.get_or_init(|| {
+        let find = r"(?:\x1b\[|\x{9b})[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)|\\+(?:[xX]1[bB]|u001[bB]|033|e)\[[0-9;]*m";
+        Regex::new(find).expect("a pattern of ours")
+    });
+    code.replace_all(s, "")
 }
 /// Without what a person would not see: control characters, marks of direction, characters of no width.
 /// Wide letters, other digits, and rare spaces and dashes become the common ones, so they do not hide a number.
@@ -141,7 +154,8 @@ fn forms() -> &'static [Vec<Form>; 2] {
         // In quotes, in quotes that are escaped, or in quotes that never close.
         let quoted = r#""""[\s\S]*?"""|\\+"(?:.*?)\\+"|"(?:[^"\\\n]|\\.|"")*"|'(?:[^'\\\n]|\\.|''|'\\'')*'|["'][^\n]*"#;
         // After a name: `:`, `=` or `=>`, with a line of its own for the value when that one goes further in.
-        let then = r#"(?:\[\w*\])?[\\"'\]]*[ \t]*(?:=>|:=|[:=])[ \t]*(?:(?:(?:\\+r)?(?:\n|\\+n)[ \t]*)+[ \t](?:-[ \t]+)?)?(?:string\(\d+\)[ \t]*)?"#;
+        let next = r"[ \t]*(?:(?:(?:\\+r)?(?:\n|\\+n)[ \t]*)+[ \t](?:-[ \t]+)?)?(?:string\(\d+\)[ \t]*)?";
+        let then = format!(r#"(?:\[\w*\])?[\\"'\]]*[ \t]*(?:=>|:=|[:=]){next}"#);
         let header = r"authorization|cookies?|\bx-[\w-]*(?:key|token|auth|secret)[\w-]*";
         let part = format!(r#"[^\s@<>"'(),;:=\[\]\\/|{M}]"#);
         let line = r"[ \t]*\n[ \t]*";
@@ -150,6 +164,7 @@ fn forms() -> &'static [Vec<Form>; 2] {
         let short = |inside: &str, gap: &str| format!("(?:{inside}*(?:{gap}|{GLUED}|{TOLD}))?{SHORT}|{inside}*{HUMP}|{inside}*(?:redis|neo4j)[ _.-]?auth|-*_auth");
         let named = format!(r"(?:(?:{SECRET})[\w.-]*|{start}(?:{SHORT}|_auth|(?:redis|neo4j)[_-]?auth)|{GLUED}{SHORT}|(?-i:SSHPASS|PGPASS)|{HUMP})");
         let (in_quotes, in_line, in_pair, in_tag) = (short(r"[\w .-]", "[ _.-]"), short(r"[\w :.-]", "[ :_.-]"), short(r#"[^"'\n]"#, r#"[^A-Za-z0-9"'\n]"#), short(r"[\w:.-]", "[:_.-]"));
+        let in_key = short(r"[^=\n]", r"[^A-Za-z0-9=\n]");
         let comment = r"#(?:[^\n\\]|\\[^nr])*(?:\n|\\n)";
         // `key="DbPassword"`, inside a tag.
         let attribute = format!(r#"\b(?:name|key)\s*=\s*\\*["'](?:[^"'\n]*(?:{SECRET}|authorization|cookie)[^"'\n]*|{in_pair})\\*["']"#);
@@ -160,6 +175,10 @@ fn forms() -> &'static [Vec<Form>; 2] {
         };
         let names = vec![
             form("private key", &["private key"], r"(?i)(-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----)", any),
+            // An object of PHP says who may see a field: `[password:protected] => x`, `["password":"Db":private]=>`.
+            after("password", &["protected]", "private]"], &format!(r#"(?i)\[\\*["']?(?:[\w .-]*(?:{SECRET}|authorization|cookie)[\w .-]*|{in_quotes})\\*["']?(?::[\w\\"']+)?:(?:protected|private)\][ \t]*=>{next}"#), read::value, said),
+            // The row of a database that is there already: `Key (token)=(x) already exists.`
+            after("password", &[")=("], &format!(r"(?i)\((?:[^=\n]*(?:{SECRET}|authorization|cookie)[^=\n]*|(?:{in_key}|[^=\n]*_auth)(?:[^\w=\n][^=\n]*)?)\)=\("), read::key, said),
             // To the end of the line: what comes after a header is part of it more often than not.
             after("authorization", &["authorization", "cookie", "x-"], &format!(r"(?i)(?:{header}){then}"), read::header, said),
             form("password", &["://"], r#"(?i)[a-z][a-z0-9+.-]*://([^\s/"'<>@:]*:[^\s"'<>]*|[^\s/"'<>@]+)@"#, said),
@@ -173,6 +192,7 @@ fn forms() -> &'static [Vec<Form>; 2] {
             // SQL. In small letters `identified by 'x'` is also English.
             form("password", &["identified"], r#"IDENTIFIED(?:[ \t]+WITH[ \t]+\S+)?[ \t]+BY[ \t]+(?:PASSWORD[ \t]+)?('(?:[^'\n]|'')*')"#, said),
             form("password", &["password"], r"(?i)\bwith[ \t]+(?:encrypted[ \t]+)?password[ \t]+('(?:[^'\n]|'')*')", said),
+            after("password", &["password"], r"\bPASSWORD\s+|(?i)\b(?:create|alter)\s+(?:role|user)\s[^;]*?\bpassword\s+", read::text, said),
             // A pair: `('password', 'x')`. In a list the next word may be another name, so there it has to look like a value.
             after("password", NAMES, &format!(r#"(?i)\([ \t]*(?:b|u)?\\*["'](?:[\w .-]*(?:{SECRET}|authorization|cookie)[\w .-]*|{in_quotes})\\*["'][ \t]*,[ \t]*"#), read::second, said),
             after("password", NAMES, &format!(r#"(?i)\\*["'](?:[\w .-]*(?:{SECRET}|authorization|cookie)[\w .-]*|{in_quotes})\\*["'][ \t]*,\s*"#), read::text, numbered),
@@ -181,6 +201,7 @@ fn forms() -> &'static [Vec<Form>; 2] {
             // The name in one attribute and the value in another, whichever comes first.
             after("password", &["value"], &format!(r#"(?i)<[^<>]*?{attribute}[^<>]*?\bvalue\s*=\s*"#), read::text, said),
             form("password", &["value"], &format!(r#"(?i)<[^<>]*?\bvalue\s*=\s*(\\+"[^"\n]*\\+"|"[^"\n]*"|'[^'\n]*')[^<>]*?{attribute}"#), said),
+            after("password", &["name", "key"], &format!(r#"(?i)<[^<>]*?{attribute}(?:[^<>]*[^<>/])?>"#), read::tagged, said),
             // The same in YAML, on two lines, and in an object that Node.js prints: `{{ name: 'password', value: 'x' }}`.
             after(
                 "password",
@@ -782,8 +803,43 @@ mod tests {
             ("{\"pgpass\":\"?\"}", "{\"pgpass\":~}"),
             ("{'sshpass': 'two ?', 'port': 1}", "{'sshpass': ~, 'port': 1}"),
             ("<password value=\"?\"/>", "<password value=~/>"),
+            // The name in an attribute, and the value between the tags.
+            ("<property name=\"connection.password\">?</property>", "<property name=\"connection.password\">~</property>"),
+            ("<Parameter name=\"DbPassword\" type=\"String\">two ?</Parameter>", "<Parameter name=\"DbPassword\" type=\"String\">~</Parameter>"),
+            ("<entry key='smtp.pass'>\n  ?\n</entry>", "<entry key='smtp.pass'>~</entry>"),
+            ("<string name=\"api_key\">?</string><string name=\"title\">Shop</string>", "<string name=\"api_key\">~</string><string name=\"title\">Shop</string>"),
+            ("<entry key=\"token\"><![CDATA[a<b ?]]></entry>", "<entry key=\"token\"><![CDATA[~]]></entry>"),
+            ("<entry key=\\\"token\\\">?<\\/entry>", "<entry key=\\\"token\\\">~<\\/entry>"),
+            // An object of PHP.
+            ("[password:protected] => ?\n[port] => 1", "[password:~ => ~\n[port] => 1"),
+            ("[pass:private] => ?", "[pass:~ => ~"),
+            ("[token:Db:private] => ?", "[token:~ => ~"),
+            ("[\"password\":protected]=>\n  string(7) \"?\"", "[\"password\":~\n  string(7) ~"),
+            ("[\"smtp_pass\":\"App\\Mail\":private]=>\n  string(7) \"?\"", "[\"smtp_pass\":~]=>\n  string(7) ~"),
+            // SQL, and what a database says of a row.
+            ("CREATE ROLE app WITH LOGIN PASSWORD '?' VALID", "CREATE ROLE app WITH LOGIN PASSWORD ~ VALID"),
+            ("ALTER USER app PASSWORD 'it''s ?';", "ALTER USER app PASSWORD ~;"),
+            ("DETAIL: Key (token)=(?) already exists.", "DETAIL: Key (token)=(~) already exists."),
+            ("Key (shop_id, lower(pass::text))=(7, a) ?) already exists.", "Key (shop_id, lower(pass:~) already exists."),
+            ("Key (token)=(?) already exists.] [insert into sessions (token) values (:1)]", "Key (token)=(~) already exists.] [insert into sessions (token) values (:1)]"),
+            ("create role app\n  with login password '?';", "create role app\n  with login password ~;"),
+            // Cut before the end of the tag.
+            ("<entry key=\"token\">?\n    at load (/srv/app/src/load.js:7:3)", "<entry key=\"token\">~\n    at load (/srv/app/src/load.js:7:3)"),
+            // With colors, as a terminal gets them.
+            ("password\u{1b}[39m: \u{1b}[32m'two ?'\u{1b}[39m, port: 1", "password: ~, port: 1"),
+            ("\u{1b}[1;33mDB_PASS\u{1b}[0m=?", "DB_PASS=~"),
+            ("password\\x1b[39m: \\x1b[32m'two ?'\\x1b[39m, port: 1", "password: ~, port: 1"),
         ] {
             is(&text.replace('?', &p), &clean.replace('~', gone));
+        }
+    }
+    /// Each cookie of a list that has a line for each.
+    #[test]
+    fn a_list_of_cookies() {
+        let p = ["hun", "ter2"].concat();
+        for name in ["'set-cookie'", "\"Set-Cookie\"", "cookies"] {
+            let text = format!("headers: {{\n  {name}: [\n    'sid={p}; Path=/',\n    'refresh={p}; Path=/',\n    'theme={p}'\n  ],\n  age: 1");
+            is(&text, &format!("headers: {{\n  {name}: [removed: authorization]\n  ],\n  age: 1"));
         }
     }
     /// What `docs/doors.md` says that it does not know. When one of these changes, so does the page.
@@ -861,6 +917,17 @@ mod tests {
             "TypeError: Cannot read properties of undefined (reading 'token')",
             "ReferenceError: password is not defined",
             "SyntaxError: Unexpected token '}' in JSON at position 1043",
+            "Unexpected token: |\n  12 | const a = b || c\n     |           ^\n    at parse (/srv/app/src/parse.js:12:9)",
+            "SyntaxError: Unexpected token: >\n  <Shop / >\n    at parse (/srv/app/src/parse.js:12:9)\n    at run (/srv/app/src/run.js:3:1)",
+            "Expected token: >\n  let x = y\n    at 3:14",
+            "<h2><a name=\"reset_password\">How to make another</a></h2><button name=\"reset_password\">Make another</button>",
+            "Element <input name=\"password\"> is not visible\n    at click (/srv/app/src/login.js:12:9)\n    at run (/srv/app/src/run.js:3:1)",
+            "<Field name=\"password\"> has to be in a form\n    at render (/srv/app/src/login.js:12:9)",
+            "alter user app: the password is too short",
+            "<label><input name=\"password\"> Your password</label> <p key=\"title\">Shop</p>",
+            "Key (id)=(48213) already exists. Key (shop_id, email)=(7, x) is not here",
+            "ERROR: password column of PASSWORD type is not known",
+            "[passed:protected] => 12 [name:private] => shop",
             "JsonWebTokenError: invalid token",
             "TokenExpiredError: jwt expired at 2026-12-30T10:20:30.987Z",
             "Invalid token:\n    at parse (/srv/app/src/parse.js:12:9)",
@@ -977,6 +1044,7 @@ mod tests {
             ("order 987654321 was not paid", "order [removed: phone] was not paid"),
             ("Unexpected token: punc (,)", "Unexpected token: [removed: password] (,)"),
             ("{\"password\":[\"is too short\"]}", "{\"password\":[removed: password]"),
+            ("<string name=\"forgot_password\">Forgot it?</string>", "<string name=\"forgot_password\">[removed: password]</string>"),
             ("credentials: username: bob", "credentials: [removed: password] bob"),
             ("/orders?page=2&token_type=bearer", "/orders?page=2&token_type=[removed: password]"),
             ("session_id: 48213 not found", "session_id: [removed: password] not found"),
@@ -1003,7 +1071,29 @@ mod tests {
             clean(&s.repeat(4000 / s.len()));
         }
         // A name inside the value of another, all the way, and longer than what comes in.
-        for s in ["pass:", "pass=\"", "pass=\\\"", "pass=b'", "pass: [ ", "pass=[\"a\",", "('pass','", "cookie: ", "pass: |\n ", "pass: # ", "pass='a'\"", "name: pass\n#", "sshpass -p"] {
+        for s in [
+            "pass:",
+            "pass=\"",
+            "pass=\\\"",
+            "pass=b'",
+            "pass: [ ",
+            "pass=[\"a\",",
+            "('pass','",
+            "cookie: ",
+            "pass: |\n ",
+            "pass: # ",
+            "pass='a'\"",
+            "name: pass\n#",
+            "sshpass -p",
+            "cookie: [\n'a',",
+            "[pass:private] =>",
+            "(pass)=(",
+            "<a name='pass'>",
+            "<x name='pass'>",
+            "alter user password ",
+            "\\x1b[0m",
+            "\u{1b}[0mpass",
+        ] {
             clean(&s.repeat(12_000 / s.len()));
         }
         assert!(start.elapsed().as_secs() < 15, "{:?}", start.elapsed());
