@@ -69,11 +69,13 @@ It knows:
 - private keys, passwords in an address, the signature of an address (`sig=`, `X-Amz-Signature=`), and the `Authorization`, `Cookie` and `X-…-Key` headers
 - the tokens that say what they are: GitHub, GitLab, OpenAI, Anthropic, Groq, xAI, Perplexity, Hugging Face, AWS, Azure, Google, Slack, Discord, Telegram, Teams, Stripe, Square, Mercado Pago, Asaas, Shopify, SendGrid, Mailgun, Twilio, Supabase, Notion, Linear, Figma, Atlassian, Sentry, Grafana, New Relic, Vault, Doppler, Databricks, PlanetScale, Docker, npm, PyPI, RubyGems, Pulumi, Postman, age and those of Boardlings
 - what comes after words like `password`, `token`, `access key` and `session id`, in the ways that programs print it: `password = x`, `"password": "x"`, `[password] => x`, `<password>x</password>`, `('password', 'x')`
-- a value apart from its name: `<property name="password" value="x"/>`, `<add key="DbPassword" value="x"/>`, `<password><![CDATA[x]]></password>`, and in YAML `- name: DB_PASSWORD` with `value: x` on the next line
+- a value apart from its name: `<property name="password" value="x"/>`, `<add key="DbPassword" value="x"/>`, `<password><![CDATA[x]]></password>`, and in YAML `- name: DB_PASSWORD` with `value: x` on the next line, also with a comment between them
+- the same with one name right after another, however many: `credentials:` with `password: x` on the next line, `Invalid credentials: password: x`, `secrets={'token': 'x'}`. What comes after the first name goes with the password, so a password such as `abc:x` or `abc=x` goes whole
+- a value that takes more than a word: in quotes, with quotes written inside them (`'it''s x'`, `"it\"s x"`), between three quotes, in a list of texts, or on the lines after `password: |` and `value: >-`
 - the same after `pass`, `passe` and `pw`, when they are the whole name or the end of it: `DB_PASS=x`, `smtp.pass: x`, `smtpPass: 'x'`, `--db-pass x`, `bindpw=x`, `ldappass=x`, `SSHPASS=x`, `PGPASS=x`. So `passed: 12` and `bypass: true` stay
 - the password given to `curl -u`, to `--user` and to `sshpass -p`, also with spaces, when it is in quotes
 - the one in the address of a database as Go writes it, `root:x@tcp(host)`, and in SQL: `WITH PASSWORD 'x'`, and `IDENTIFIED BY 'x'` in capital letters
-- `api.key=x`, `Passwort: x` and `NEO4J_AUTH=neo4j/x`
+- `api.key=x`, `{"pgpass":"x"}`, `Passwort: x` and `NEO4J_AUTH=neo4j/x`
 - e-mails, phones, credit cards, and the Brazilian CPF and CNPJ
 
 Also when they are written as `%40`, `\u0040`, `&#64;`, `&#64` or `&commat;`, or in Base64. A key that has no form of its own is only known by the name before it: the secret key of AWS, the account key of Azure, the auth token of Twilio, and the older tokens of Notion, Vault, Linear and Atlassian.
@@ -92,7 +94,9 @@ This also happens to a fingerprint that only looks private, such as `tests/pass:
 | `order 987654321`, nine digits that start with 9, like a Brazilian mobile phone without its area. Not when `bytes`, `ns`, `ms` or `rows` comes after it | `order [removed: phone]` |
 | Any code that passes the check of a CPF or a CNPJ. One in a hundred of those with 11 digits, or with 14 letters and numbers that end in two digits, does | `[removed: cpf]` or `[removed: cnpj]` |
 | `Unexpected token: punc (,)` | `Unexpected token: [removed: password] (,)` |
-| `{"password":["is too short"]}` | `{"password":[removed: password] too short"]}` |
+| `{"password":["is too short"]}` | `{"password":[removed: password]` |
+| `password="x"y z`: when a word touches the last quote, nobody can say where the password ends | `password=[removed: password]` |
+| `credentials: username: bob` | `credentials: [removed: password] bob` |
 | `/orders?page=2&token_type=bearer` | `/orders?page=2&token_type=[removed: password]` |
 | `session_id: 48213 not found` | `session_id: [removed: password] not found` |
 | `secret: projects/shop/db not found` | `secret: [removed: password] not found` |
@@ -107,7 +111,7 @@ This also happens to a fingerprint that only looks private, such as `tests/pass:
 | `Authorization: failed for the route /pay` | `Authorization: [removed: authorization]` |
 | `https://example.com:8080/npm/@scope/pkg` | `https://[removed: password]@scope/pkg` |
 
-**It knows forms, not meanings.** It does not take out the name of a person, a street, a password in the middle of a sentence, the rest of a password that has spaces and no quotes, one given to a command as `-pSecret`, one in the middle of a longer name such as `DB_PASS_OLD=x`, one after `chave:` alone (in Portuguese that is also the key of a table, so only names such as `chave de acesso` and `chave_api` count), a password in a comparison (`password == 'x'`), one given to PowerShell as `-Password x`, one in the lines after `password: |`, one after `pass1=` or after `api.key:`, one after `identified by` in small letters, one in a tag inside the tag with its name (`<setting name="password"><value>x</value></setting>`), one that YAML writes before its name, a security code or a PIN, an e-mail written with spaces, in hexadecimal, in Base64 twice over or in Base64 broken in lines, a phone with fewer digits than it should have, a token of a service it does not know, a number glued to another one by a dot, or a document of another country. Do not send what you would not want on the board.
+**It knows forms, not meanings.** It does not take out the name of a person, a street, a password in the middle of a sentence, the rest of a password that has spaces and no quotes, one given to a command as `-pSecret`, one in the middle of a longer name such as `DB_PASS_OLD=x`, one after `chave:` alone (in Portuguese that is also the key of a table, so only names such as `chave de acesso` and `chave_api` count), a password in a comparison (`password == 'x'`), one given to PowerShell as `-Password x`, one on the line after `password:` that is not further in than it, the second line of a list and those after it (`passwords:`, `- x`, `- y`), one under a name that it does not know inside one that it knows (`credentials: { shop: 'x' }`), one with another field between `name:` and `value:`, one after `pass1=` or after `api.key:`, one after `identified by` in small letters, one in a tag inside the tag with its name (`<setting name="password"><value>x</value></setting>`), one that YAML writes before its name, a security code or a PIN, an e-mail written with spaces, in hexadecimal, in Base64 twice over or in Base64 broken in lines, a phone with fewer digits than it should have, a token of a service it does not know, a number glued to another one by a dot, or a document of another country. Do not send what you would not want on the board.
 
 When a card that came through a door is deleted, its text also leaves the events and the file of the board.
 
