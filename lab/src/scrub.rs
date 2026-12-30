@@ -167,7 +167,7 @@ fn forms() -> &'static [Vec<Form>; 2] {
             after(
                 "password",
                 NAMES,
-                &format!(r#"(?i)(?:--[\w.-]*(?:{SECRET}|cookie|authorization)[\w.-]*|(?:^|[^\w-])--?(?:(?:[\w.-]*[_.-]|{GLUED}|{TOLD}|store|key)?{SHORT}|[\w.-]*_auth|[\w.-]*(?:redis|neo4j)-?auth)) +"#),
+                &format!(r#"(?i)(?:--[\w.-]*(?:{SECRET}|cookie|authorization|_auth|(?:redis|neo4j)-?auth)[\w.-]*|(?:^|[^\w-])--?(?:[\w.-]*[_.-]|{GLUED}|{TOLD}|store|key)?{SHORT}) +"#),
                 read::value,
                 said,
             ),
@@ -180,7 +180,7 @@ fn forms() -> &'static [Vec<Form>; 2] {
             form("password", &["identified"], r#"IDENTIFIED(?:[ \t]+WITH[ \t]+\S+)?[ \t]+BY[ \t]+(?:PASSWORD[ \t]+)?('(?:[^'\n]|'')*')"#, said),
             form("password", &["password"], r"(?i)\bwith[ \t]+(?:encrypted[ \t]+)?password[ \t]+('(?:[^'\n]|'')*')", said),
             // A pair: `('password', 'x')`. In a list the next word may be another name, so there it has to look like a value.
-            after("password", NAMES, &format!(r#"(?i)\([ \t]*(?:b|u)?\\*["'](?:[\w .-]*(?:{SECRET}|authorization|cookie)[\w .-]*|{in_quotes})\\*["'][ \t]*,[ \t]*"#), read::last, said),
+            after("password", NAMES, &format!(r#"(?i)\([ \t]*(?:b|u)?\\*["'](?:[\w .-]*(?:{SECRET}|authorization|cookie)[\w .-]*|{in_quotes})\\*["'][ \t]*,[ \t]*"#), read::second, said),
             after("password", NAMES, &format!(r#"(?i)\\*["'](?:[\w .-]*(?:{SECRET}|authorization|cookie)[\w .-]*|{in_quotes})\\*["'][ \t]*,\s*"#), read::text, numbered),
             after("password", &["value"], &format!(r#"(?i)\\*["'](?:name|key)\\*["'][ \t]*:[ \t]*\\*["'](?:[^"'\n]*(?:{SECRET}|authorization|cookie)[^"'\n]*|{in_pair})\\*["'][ \t]*,\s*\\*["']value\\*["'][ \t]*:[ \t]*"#), read::text, said),
             // The name in one attribute and the value in another, whichever comes first.
@@ -241,8 +241,9 @@ fn odd(v: &str) -> bool {
     v.contains(|c: char| c.is_ascii_digit() || c == '=') || (inside.contains(|c: char| c.is_ascii_uppercase()) && v.contains(|c: char| c.is_ascii_lowercase()))
 }
 fn numbered(v: &str) -> bool {
-    let start = v.trim_start_matches(['"', '\'']).to_lowercase();
-    v.contains(|c: char| c.is_ascii_digit()) || ["bearer ", "basic "].iter().any(|s| start.starts_with(s))
+    let start = v.trim_start_matches(['"', '\'']);
+    // A name is not as long as this.
+    v.len() > 400 || v.contains(|c: char| c.is_ascii_digit()) || ["bearer ", "basic "].iter().any(|s| start.get(..s.len()).is_some_and(|v| v.eq_ignore_ascii_case(s)))
 }
 
 /// What goes: from where, to where, and what it is.

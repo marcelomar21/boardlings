@@ -3,17 +3,19 @@
 use super::kind;
 use std::cell::Cell;
 
-/// A text, and the ends of the word and of the line that were seen last. A text with a thousand names in one line would take
+/// A text, and where the word and the line that were seen last end. A text with a thousand names in one line would take
 /// a thousand times longer without them.
 pub struct Page<'a> {
     pub text: &'a str,
     word: Cell<(usize, usize)>,
     line: Cell<(usize, usize)>,
+    /// The end of a line, and the last `)` in it.
+    closing: Cell<(usize, Option<usize>)>,
 }
 impl<'a> Page<'a> {
     pub fn of(text: &'a str) -> Self {
         // An end before its start: nothing was seen.
-        Self { text, word: Cell::new((1, 0)), line: Cell::new((1, 0)) }
+        Self { text, word: Cell::new((1, 0)), line: Cell::new((1, 0)), closing: Cell::new((0, None)) }
     }
     fn end(&self, seen: &Cell<(usize, usize)>, from: usize, is: fn(char) -> bool) -> usize {
         let (start, end) = seen.get();
@@ -29,6 +31,13 @@ impl<'a> Page<'a> {
     }
     fn line(&self, from: usize) -> usize {
         self.end(&self.line, from, |c| c == '\n')
+    }
+    fn closing(&self, from: usize) -> Option<usize> {
+        let end = self.line(from);
+        if self.closing.get().0 != end {
+            self.closing.set((end, self.text[from..end].rfind(')').map(|n| from + n)));
+        }
+        self.closing.get().1.filter(|n| *n >= from)
     }
 }
 /// From the place where the name ends: where what goes begins and ends.
@@ -87,10 +96,11 @@ pub fn header(p: &Page, from: usize) -> Option<(usize, usize)> {
 pub fn text(p: &Page, from: usize) -> Option<(usize, usize)> {
     quoted(p, from + letters(&p.text[from..])).map(|end| (from, end))
 }
-/// The second and last of a pair: `'x')`. When its quotes never close, the rest of the line.
-pub fn last(p: &Page, from: usize) -> Option<(usize, usize)> {
-    let closes = |end: usize| p.text[end..].trim_start_matches([' ', '\t']).starts_with(')');
-    text(p, from).filter(|(_, end)| *end == p.line(*end) || closes(*end))
+/// What comes second between parentheses, `'x')`, with all that follows it there: `'x', 'y')`.
+pub fn second(p: &Page, from: usize) -> Option<(usize, usize)> {
+    let (_, end) = text(p, from)?;
+    let closed = p.text[end..].trim_start_matches([' ', '\t']).starts_with(')') || end == p.line(end);
+    if closed { Some((from, end)) } else { p.closing(end).map(|end| (from, end)) }
 }
 
 /// How many letters say what kind of text comes in the quotes after them.

@@ -4,6 +4,7 @@ use super::clean;
 
 /// It cannot come from anything else in these texts.
 const LEFT: &str = "x1Y2z3Qq";
+#[rustfmt::skip]
 const NAMES: &[&str] = &[
     "password", "Password", "DB_PASSWORD", "DbPassword", "Passwort", "passwd", "passphrase", "passcode", "pwd", "senha", "contraseña", "contrasena", "secret", "secrets", "client_secret", "segredo", "token", "access_token",
     "api_key", "apiKey", "api-key", "app_key", "auth_key", "access_key", "AccountKey", "private_key", "signing_key", "encryption_key", "master_key", "chave_api", "chave_secreta", "credential", "credentials", "session_id",
@@ -13,6 +14,7 @@ const NAMES: &[&str] = &[
 /// What a password may have inside: the signs that also end a name, and other names.
 const VALUES: &[&str] = &["?", "abc:?", "abc=?", "?:abc", "?=abc", "pass:?", "token=?", "password:?", "a:b=c:?", "?/a+b==", "$?!", "a=>?", "{?}", "a,b;?"];
 /// How a value is written after its name.
+#[rustfmt::skip]
 const ALL: &[&str] = &[
     "?", "\"?\"", "'?'", "\\\"?\\\"", "\"two ? z\"", "'two ? z'", "\\\"two ? z\\\"", "\"two ? z", "'it''s ? z'", "\"it\"\"s ? z\"", "\"it\\\"s ? z\"", "'it\\'s ? z'", "'it'\\''s ? z'", "'two'\"? z\"", "\"\"\"two ? z\"\"\"",
     "'''two ? z'''", "\"\"two ? z\"\"", "b'two ? z'", "r\"two ? z\"", "\\\\\\\"two ? z\\\\\\\"", "[\"two ? z\"]", "['?']", "[ \"two\", \"? z\" ]", "`?`", "(?)", "<?>",
@@ -50,6 +52,7 @@ const WAYS: &[(&str, &[&str])] = &[
     ("[\"~\", ?]", QUOTED),
     ("[\"~\",\n  ?]", QUOTED),
     ("('~', ?)", QUOTED),
+    ("('~', ?, 50)", QUOTED),
     ("<~>?</~>", BARE),
     ("<~><![CDATA[?]]></~>", ALL),
     ("<a name=\"~\" value=?/>", TAG),
@@ -71,6 +74,7 @@ const WAYS: &[(&str, &[&str])] = &[
     ("WITH PASSWORD '?'", BARE),
 ];
 /// Another name before it, `~`, or two. `?` is all of the above.
+#[rustfmt::skip]
 const UNDER: &[&str] = &[
     "~:\n  ?", "~:\n    - ?", "a:\n  ~:\n    ^:\n      ?", "~: ?", "~=?", "Invalid ~: ?", "~: ^: ?", "~: ^: ~: ?", "~=^=?", "~: { ? }", "~={?}", "{\"~\": {?}}", "{\"~\":{\"^\":{?}}}", "[~] => Array\n(\n  ?\n)", "~: [?]", "[\"~\", ?]",
     "~: \"?\"", "~: '?'", "{\"~\":\"?\"}", "--~ ?", "<~>?</~>", "~: abc ?", "~: abc\n?", "? ~: abc", "- name: ~\n  value: ?", "- name: ^\n  ~: ?", "<a name=\"~\" value=\"?\">", "~: |\n  ?",
