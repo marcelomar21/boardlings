@@ -91,6 +91,7 @@ const WAYS: &[(&str, &[&str])] = &[
     ("WITH PASSWORD '?'", BARE),
     ("CREATE ROLE app WITH LOGIN PASSWORD '?'", BARE),
     ("ALTER USER app PASSWORD '?'", BARE),
+    ("alter user app with login password '?'", BARE),
     ("'set-cookie': [\n  'sid=one; Path=/',\n  'refresh=?'\n]", BARE),
 ];
 /// Another name before it, `~`, or two. `?` is all of the above.

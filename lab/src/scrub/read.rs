@@ -111,23 +111,30 @@ pub fn second(p: &Page, from: usize) -> Option<(usize, usize)> {
     }
 }
 
-/// What is between a tag that has the name in an attribute and its end: `<entry key="password">x</entry>`. Not what comes after a
-/// tag that has no end, such as `<input name="password">`, nor a place in a page, `<a name="session">`.
+/// What is between a tag that has the name in an attribute and its end: `<entry key="password">x</entry>`. Not what a page says to
+/// a person, `<button name="reset_password">`, nor what an error says of a tag: `<Field name="password"> is not in a form`.
 pub fn tagged(p: &Page, from: usize) -> Option<(usize, usize)> {
     let (before, rest) = (&p.text[..from], &p.text[from..]);
-    let tag = before[before.rfind('<')? + 1..].split(|c: char| c.is_whitespace() || c == '>').next().filter(|t| !t.eq_ignore_ascii_case("a"))?;
+    let tag = before[before.rfind('<')? + 1..].split(|c: char| c.is_whitespace() || c == '>').next()?;
+    if ["a", "button", "form", "input", "label", "meta", "select"].iter().any(|t| t.eq_ignore_ascii_case(tag)) {
+        return None;
+    }
     let start = from + rest.len() - rest.trim_start().len();
     if let Some(data) = p.text[start..].strip_prefix("<![CDATA[") {
         let start = p.text.len() - data.len();
         return Some((start, data.find("]]>").map_or(p.text.len(), |n| start + n)));
     }
-    let Some(end) = rest.find('<') else { return Some((from, p.text.len())) };
+    // The text may have been cut before the end of the tag.
+    let Some(end) = rest.find('<') else { return Some((from, p.line(start))).filter(|_| !rest.starts_with(' ')) };
     let closes = rest[end + 1..].trim_start_matches('\\').strip_prefix('/').is_some_and(|r| r.starts_with(tag));
     closes.then_some((from, from + end))
 }
-/// The values that a database shows between parentheses: `(id, token)=(7, x)`.
+/// The values that a database shows between parentheses: `(id, token)=(7, x)`. They may have a `)` inside, so it is what the
+/// database says next that ends them, or else the last `)` of the line.
 pub fn key(p: &Page, from: usize) -> Option<(usize, usize)> {
-    Some((from, p.closing(from).or_else(|| p.text[from..].find(')').map(|n| from + n)).unwrap_or_else(|| p.line(from))))
+    let line = &p.text[from..p.line(from)];
+    let next = [") already exists", ") is not present", ") is still referenced", ") conflicts with"].iter().filter_map(|w| line.find(w)).min();
+    Some((from, next.map(|n| from + n).or_else(|| p.closing(from)).or_else(|| p.text[from..].find(')').map(|n| from + n)).unwrap_or_else(|| p.line(from))))
 }
 
 /// What YAML may say of a value before it, `!vault |` and `&main x`, or a note, `# why`, with the value on the next line.
