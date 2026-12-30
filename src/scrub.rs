@@ -385,7 +385,7 @@ fn unwrap_words(text: &str) -> (String, i64) {
     let mut found = vec![];
     for w in word.find_iter(text) {
         let hides = decoded(w.as_str()).ok().flatten().is_some_and(|t| cut(&t).1 > 0)
-            || w.len() >= 16 && chunk.find_iter(w.as_str()).flat_map(|c| [c.as_str()].into_iter().chain(c.as_str().split('/').filter(|p| p.len() >= 16 && p.len() < c.len()))).filter_map(base64).any(|t| cut(&visible(&t)).1 > 0);
+            || w.len() >= 16 && chunk.find_iter(w.as_str()).flat_map(|c| [c.as_str()].into_iter().chain(c.as_str().split('/').filter(move |p| p.len() >= 16 && p.len() < c.len()))).filter_map(base64).any(|t| cut(&visible(&t)).1 > 0);
         if hides {
             found.push((w.start(), w.end(), "encoded"));
         }
