@@ -107,6 +107,12 @@ pub struct Card {
     /// Version 0.1.0 does not know it, so a card that it wrote or changed is left without one.
     #[serde(default, skip_serializing)]
     pub t3_project: Option<String>,
+    /// The fields that still have the words of the example, `title` and `note`: the page translates those, and only those.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub example: Vec<String>,
+    /// T3 Code sent no title, so the one here is ours.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untitled: bool,
 }
 impl Card {
     pub fn new(id: String, source: Source, title: String, column: Column) -> Self {
@@ -128,6 +134,8 @@ impl Card {
             updated_at: now,
             version: 1,
             t3_project: None,
+            example: vec![],
+            untitled: false,
         }
     }
     /// The same to someone looking at the board: when it was made or last touched does not count.
@@ -142,6 +150,37 @@ pub struct Agent {
     pub worker: Worker,
     pub card: Option<String>,
     pub seen_at: String,
+    /// Set when the step is a sentence of the board. Without it, the step is what the agent wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<Said>,
+}
+
+/// What the board writes in the step of an agent that left its card. The page translates by the code.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "code", rename_all = "snake_case")]
+pub enum Said {
+    Finished {
+        title: String,
+        /// The title is one of the example's.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        example: bool,
+    },
+    Silent,
+}
+impl Said {
+    fn sentence(&self) -> String {
+        match self {
+            Self::Finished { title, .. } => format!("Finished: {title}"),
+            Self::Silent => "No signal for 20 minutes".into(),
+        }
+    }
+}
+impl Agent {
+    /// The step becomes what the board says, or nothing.
+    fn tell(&mut self, said: Option<Said>) {
+        self.worker.step = said.as_ref().map(Said::sentence).unwrap_or_default();
+        self.said = said;
+    }
 }
 
 /// Who is making a change.
@@ -240,7 +279,7 @@ fn all<T: serde::de::DeserializeOwned>(t: &Connection, sql: &str, p: impl rusqli
 fn put_agent(t: &Transaction, evs: &mut Events, source: Source, a: &Agent) -> Res<()> {
     let old = agent(t, &a.worker.id)?;
     t.execute("INSERT INTO agents(id,source,data) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET data=?3", params![a.worker.id, source.key(), serde_json::to_string(a)?])?;
-    if old.is_none_or(|o| o.worker != a.worker || o.card != a.card) {
+    if old.is_none_or(|o| o.worker != a.worker || o.card != a.card || o.said != a.said) {
         event(t, evs, Some(source), "agent", json!({ "agent": a }))?;
     }
     Ok(())
@@ -268,12 +307,12 @@ fn save(t: &Transaction, evs: &mut Events, old: &Card, new: &mut Card) -> Res<()
     event(t, evs, Some(new.source), kind, json!({ "card": new, "before": { "column": old.column } }))
 }
 /// Takes whoever is on the card off it.
-fn detach(t: &Transaction, evs: &mut Events, c: &mut Card, state: State, step: &str) -> Res<()> {
+fn detach(t: &Transaction, evs: &mut Events, c: &mut Card, state: State, said: Option<Said>) -> Res<()> {
     let Some(w) = c.agent.take() else { return Ok(()) };
     if let Some(mut a) = agent(t, &w.id)? {
         a.card = None;
         a.worker.state = state;
-        a.worker.step = step.into();
+        a.tell(said);
         put_agent(t, evs, c.source_of_agent(&w), &a)?;
     }
     Ok(())
@@ -305,6 +344,8 @@ fn text(v: &Value, name: &str, max: usize) -> Res<String> {
 fn apply(c: &mut Card, body: &Value) -> Res<()> {
     let Some(o) = body.as_object() else { return fail(400, "bad_json", "Send a JSON object.") };
     for (k, v) in o {
+        // Written by someone now, even if the words are the same.
+        c.example.retain(|field| field != k);
         match k.as_str() {
             "title" => c.title = text(v, "The title", TITLE)?,
             "note" => c.note = text(v, "The note", NOTE)?,
@@ -458,8 +499,8 @@ impl Store {
                 c.done_at = (c.column == Column::Done).then(util::now);
                 c.reason = None;
                 if c.column != Column::Working {
-                    let step = if c.column == Column::Done { format!("Finished: {}", clip(&c.title, 80)) } else { String::new() };
-                    detach(t, evs, &mut c, State::Idle, &step)?;
+                    let said = (c.column == Column::Done).then(|| Said::Finished { title: clip(&c.title, 80), example: c.example.iter().any(|f| f == "title") });
+                    detach(t, evs, &mut c, State::Idle, said)?;
                 }
             }
             touch(t, &c)?;
@@ -477,7 +518,7 @@ impl Store {
                     return fail(403, "not_yours", "An agent can only delete the cards it made.");
                 }
             }
-            detach(t, evs, &mut c, State::Idle, "")?;
+            detach(t, evs, &mut c, State::Idle, None)?;
             touch(t, &c)?;
             t.execute("DELETE FROM cards WHERE id=?1", [id])?;
             event(t, evs, Some(c.source), "removed", json!({ "id": id }))
@@ -501,7 +542,7 @@ impl Store {
             }
             // An agent is in one place at a time.
             if let Some(other) = agent(t, &me.id)?.and_then(|a| a.card).filter(|c| c != id) {
-                stop(t, evs, &other, State::Idle, "")?;
+                stop(t, evs, &other, State::Idle, None)?;
             }
             let mut c = old.clone();
             c.agent = Some(me.clone());
@@ -510,7 +551,7 @@ impl Store {
             c.updated_at = util::now();
             touch(t, &c)?;
             save(t, evs, &old, &mut c)?;
-            put_agent(t, evs, Source::Agent, &Agent { worker: me, card: Some(id.into()), seen_at: util::now() })?;
+            put_agent(t, evs, Source::Agent, &Agent { worker: me, card: Some(id.into()), seen_at: util::now(), said: None })?;
             Ok(c)
         })
     }
@@ -524,7 +565,7 @@ impl Store {
                 }
             }
             touch(t, &c)?;
-            stop(t, evs, id, State::Idle, "")?;
+            stop(t, evs, id, State::Idle, None)?;
             card(t, id)
         })
     }
@@ -539,7 +580,8 @@ impl Store {
                     continue;
                 }
                 if let Some(c) = a.card.take() {
-                    stop(t, evs, &c, State::Away, "No signal for 20 minutes")?;
+                    stop(t, evs, &c, State::Away, Some(Said::Silent))?;
+                    a.tell(Some(Said::Silent));
                 }
                 if !known || quiet > GONE_S {
                     drop_agent(t, evs, Source::Agent, &a.worker.id)?;
@@ -570,7 +612,7 @@ impl Store {
                             t.execute("UPDATE cards SET data=json_set(data,'$.t3Project',?2) WHERE id=?1", params![c.id, c.t3_project])?;
                         }
                         if let Some(w) = c.agent.clone() {
-                            put_agent(t, evs, source, &Agent { worker: w, card: Some(c.id.clone()), seen_at: c.updated_at.clone() })?;
+                            put_agent(t, evs, source, &Agent { worker: w, card: Some(c.id.clone()), seen_at: c.updated_at.clone(), said: None })?;
                         }
                     }
                     None => arrive(t, evs, &c)?,
@@ -679,7 +721,7 @@ impl Store {
                     if a.card.as_deref().is_some_and(|c| matches!(find(t, c), Ok(None))) {
                         a.card = None;
                         a.worker.state = State::Idle;
-                        a.worker.step = String::new();
+                        a.tell(None);
                         put_agent(t, evs, Source::Agent, &a)?;
                     }
                 }
@@ -704,10 +746,10 @@ impl Store {
             c.done_at = (c.column == Column::Done).then(|| old.done_at.clone().unwrap_or_else(util::now));
             save(t, evs, &old, &mut c)?;
             match (&old.agent, c.agent) {
-                (_, Some(w)) => put_agent(t, evs, Source::Demo, &Agent { worker: w, card: Some(c.id), seen_at: c.updated_at }),
+                (_, Some(w)) => put_agent(t, evs, Source::Demo, &Agent { worker: w, card: Some(c.id), seen_at: c.updated_at, said: None }),
                 (Some(w), None) => {
                     let idle = Worker { state: State::Idle, step: String::new(), ..w.clone() };
-                    put_agent(t, evs, Source::Demo, &Agent { worker: idle, card: None, seen_at: c.updated_at })
+                    put_agent(t, evs, Source::Demo, &Agent { worker: idle, card: None, seen_at: c.updated_at, said: None })
                 }
                 _ => Ok(()),
             }
@@ -719,7 +761,7 @@ fn arrive(t: &Transaction, evs: &mut Events, c: &Card) -> Res<()> {
     put(t, c)?;
     event(t, evs, Some(c.source), "created", json!({ "card": c }))?;
     match &c.agent {
-        Some(w) => put_agent(t, evs, c.source, &Agent { worker: w.clone(), card: Some(c.id.clone()), seen_at: c.updated_at.clone() }),
+        Some(w) => put_agent(t, evs, c.source, &Agent { worker: w.clone(), card: Some(c.id.clone()), seen_at: c.updated_at.clone(), said: None }),
         None => Ok(()),
     }
 }
@@ -736,10 +778,10 @@ fn touch(t: &Transaction, c: &Card) -> Res<()> {
     }
     Ok(())
 }
-fn stop(t: &Transaction, evs: &mut Events, id: &str, state: State, step: &str) -> Res<()> {
+fn stop(t: &Transaction, evs: &mut Events, id: &str, state: State, said: Option<Said>) -> Res<()> {
     let Some(old) = find(t, id)? else { return Ok(()) };
     let mut c = old.clone();
-    detach(t, evs, &mut c, state, step)?;
+    detach(t, evs, &mut c, state, said)?;
     if c.column == Column::Working {
         c.column = Column::Next;
     }

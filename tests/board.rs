@@ -113,6 +113,10 @@ async fn agents_work_with_a_key() {
     b.send("PATCH", &format!("/api/cards/{}", second["id"].as_str().unwrap()), json!({ "column": "done" })).await;
     let s = b.state().await;
     assert_eq!((s["agents"][0]["state"].as_str(), s["agents"][0]["card"].is_null()), (Some("idle"), true));
+    assert_eq!((s["agents"][0]["step"].as_str(), &s["agents"][0]["said"]), (Some("Finished: two"), &json!({ "code": "finished", "title": "two" })));
+    // The same words from an agent at work are its own.
+    b.with_key(&key, "POST", &work, json!({ "step": "Finished: half of it" })).await;
+    assert!(b.state().await["agents"][0]["said"].is_null());
     // Only the person decides about T3 Code and the example.
     for p in ["/api/t3/find", "/api/t3/connect", "/api/t3/disconnect", "/api/demo"] {
         assert_eq!(b.with_key(&key, "POST", p, json!({ "on": true })).await.status, 403, "{p}");
@@ -131,6 +135,8 @@ async fn a_silent_agent_does_not_pretend() {
     s.sweep(util::now_s() + 21 * 60, &keys).unwrap();
     let b = s.board().unwrap();
     assert_eq!((b["agents"][0]["state"].as_str(), b["cards"][0]["column"].as_str()), (Some("away"), Some("next")));
+    // The sentence is ours, and the code is what the page translates.
+    assert_eq!((b["agents"][0]["step"].as_str(), &b["agents"][0]["said"]), (Some("No signal for 20 minutes"), &json!({ "code": "silent" })));
     s.sweep(util::now_s() + 25 * 3600, &keys).unwrap();
     assert_eq!(s.board().unwrap()["agents"], json!([]));
     // A revoked key takes its agent along at once.
@@ -138,6 +144,64 @@ async fn a_silent_agent_does_not_pretend() {
     s.sweep(util::now_s(), &[]).unwrap();
     let b = s.board().unwrap();
     assert!(b["agents"] == json!([]) && b["cards"][0]["agent"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_words_of_the_example_are_marked_as_its_own() {
+    let b = board(Setup { demo: true, ..Default::default() }).await;
+    let key = b.app.access.new_key("builder", false, "main").unwrap();
+    let both = json!(["title", "note"]);
+    assert!(b.state().await["cards"].as_array().unwrap().iter().all(|c| c["example"] == both));
+    let change = async |id: &str, body: Value| b.send("PATCH", &format!("/api/cards/{id}"), body).await.json()["example"].clone();
+    assert_eq!(change("demo-6", json!({ "column": "next" })).await, both);
+    // Another text of the example, or the same one, written by a person, is of the person.
+    assert_eq!(change("demo-7", json!({ "title": "Remove the old login screen" })).await, json!(["note"]));
+    assert_eq!(change("demo-7", json!({ "note": "Waiting for the full test run." })).await, Value::Null);
+    assert_eq!(change("demo-8", json!({ "title": "Write the release notes for version 2.4" })).await, json!(["note"]));
+
+    // Whoever finishes a card says whose title it was.
+    let mine = b.send("POST", "/api/cards", json!({ "title": "Export invoices as CSV" })).await.json();
+    assert_eq!(mine["example"], Value::Null);
+    let mine = mine["id"].as_str().unwrap();
+    for (id, title, example) in [(mine, "Export invoices as CSV", None), ("demo-6", "Export invoices as CSV", Some(true)), ("demo-7", "Remove the old login screen", None)] {
+        assert_eq!(b.with_key(&key, "POST", &format!("/api/cards/{id}/work"), json!({ "step": "Reading" })).await.status, 200, "{id}");
+        b.send("PATCH", &format!("/api/cards/{id}"), json!({ "column": "done" })).await;
+        let s = b.state().await;
+        let said = &s["agents"].as_array().unwrap().iter().find(|a| a["id"] == "agent-builder").unwrap()["said"];
+        assert_eq!((said["code"].as_str(), said["title"].as_str(), said["example"].as_bool()), (Some("finished"), Some(title), example), "{id}");
+    }
+}
+
+#[test]
+fn a_step_from_an_older_board_stays_with_its_agent() {
+    let d = Temp::new();
+    let f = d.0.join("board.db");
+    let me = Actor::Agent("builder".into());
+    let id = {
+        let s = Store::open(Some(&f)).unwrap();
+        let id = s.create(&Actor::You, &json!({ "title": "one" })).unwrap().id;
+        s.work(&me, &id, &json!("Reading")).unwrap();
+        s.edit(&id, &json!({ "column": "done" })).unwrap();
+        id
+    };
+    let c = rusqlite::Connection::open(&f).unwrap();
+    for step in ["Finished: metade", "No signal for 20 minutes"] {
+        c.execute("UPDATE agents SET data=json_set(json_remove(data,'$.said'),'$.step',?1)", [step]).unwrap();
+        let s = Store::open(Some(&f)).unwrap();
+        let a = s.board().unwrap()["agents"][0].clone();
+        assert_eq!((a["step"].as_str(), &a["card"], &a["said"]), (Some(step), &Value::Null, &Value::Null));
+    }
+    // What the board says is kept with the agent, and goes away with the next step.
+    let s = Store::open(Some(&f)).unwrap();
+    s.edit(&id, &json!({ "column": "next" })).unwrap();
+    s.work(&me, &id, &json!("Reading")).unwrap();
+    s.edit(&id, &json!({ "column": "done" })).unwrap();
+    drop(s);
+    let s = Store::open(Some(&f)).unwrap();
+    assert_eq!(s.board().unwrap()["agents"][0]["said"], json!({ "code": "finished", "title": "one" }));
+    s.edit(&id, &json!({ "column": "next" })).unwrap();
+    s.work(&me, &id, &json!("Finished: one")).unwrap();
+    assert_eq!(s.board().unwrap()["agents"][0]["said"], Value::Null);
 }
 
 #[tokio::test(flavor = "multi_thread")]

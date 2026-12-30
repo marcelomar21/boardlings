@@ -89,6 +89,46 @@ const en = {
   enterTitle: "Enter the access key", enterText: "This board asks for a key, so that only people who have it can open it.",
   enterLabel: "Access key", enterHint: "It was shown once in the terminal. Lost it? Start Boardlings with --new-access-key.", enterGo: "Open the board",
   enterEmpty: "Type the key.", enterWrong: "That key did not work.", enterSlow: "Too many tries. Wait a minute.",
+
+  untitled: "Untitled", stepFinished: "Finished: {title}", stepSilent: "No signal for 20 minutes",
+
+  errT3Connected: "T3 Code is already connected.", errT3Many: "Too many sign-ins are waiting. Finish one or wait ten minutes.",
+  errT3Missing: "T3 Code was not found on this computer. Open it and look again.", errT3Refused: "T3 Code did not accept the connection request. Try again.",
+  errFull: "The board is full. Delete some cards first.", errTooLong: "Too long. A title has up to 200 characters, a note 4,000, a project 80 and a link 2,000.",
+
+  // Notices about the T3 Code connection: "t3_" and the code in src/said.rs.
+  t3_stranger: "Another user of this computer answers at the address of T3 Code. Boardlings sent nothing there.",
+  t3_unproven: "Boardlings could not confirm in time that T3 Code runs as your user, so it sent nothing there. T3 Code may be busy, or another user of this computer may be using its address.",
+  t3_other_issuer: "The answer did not come from the T3 Code you connected. Try again.",
+  t3_denied: "The connection was not approved in T3 Code.",
+  t3_unfinished: "T3 Code did not finish the sign-in. Try again.",
+  t3_not_read_only: "Boardlings only accepts Read only access. Connect again and choose Read only. Boardlings gave the access back.",
+  t3_not_read_only_left: "Boardlings only accepts Read only access. Connect again and choose Read only. Revoke it in T3 Code, under Settings, Sharing & access.",
+  t3_not_kept: "Boardlings could not keep this connection. Boardlings gave the access back.",
+  t3_not_kept_left: "Boardlings could not keep this connection. Revoke it in T3 Code, under Settings, Sharing & access.",
+  t3_too_slow: "The approval took more than ten minutes. Try again.",
+  t3_revoke_there: "T3 Code could not be reached. Revoke Boardlings there, under Settings, Sharing & access.",
+  t3_ended: "T3 Code ended this connection. Connect again to keep watching.",
+  t3_ended_left: "T3 Code ended this connection. Connect again to keep watching. If Boardlings is still listed in T3 Code, revoke it there, under Settings, Sharing & access.",
+  t3_silent: "T3 Code is not answering. Boardlings keeps trying.",
+  t3_strange: "T3 Code answered in a way Boardlings does not understand. One of them may need an update.",
+  t3_done: "T3 Code is connected. You can close this tab and go back to the board.",
+  t3_old_link: "This sign-in link is not valid any more. Start again from the board.",
+  t3_failed: "Something went wrong. Start again from the board.",
+
+  // The example, word for word as in src/demo.rs. `example` finds a sentence here and answers with the one in the same place.
+  example: [
+    "Pick the welcome message for new accounts", "Two versions are ready. One is short, one shows an example.",
+    "Add a dark theme to the settings page", "Follow the system setting by default.",
+    "Fix the checkout test that fails on Mondays", "It compares dates in two time zones.",
+    "Make search ignore accents", "Typing \"cafe\" should also find \"café\".",
+    "Update the image library", "Waiting for the full test run.",
+    "Export invoices as CSV", "Shrink the home page images", "Write the release notes for version 2.4", "Remove the old login screen", "Show the delivery date on the order page",
+    "The short one, or the one with an example?", "Reproducing the failure", "Reading the search index", "Comparing the two time zones", "Waiting on the test run",
+    "Listing the colors in use", "Running the test 200 times", "Drawing the dark palette", "Reading the invoice format", "Tests passed, updating the lock file",
+    "Should \"ß\" match \"ss\"?", "Using the short one", "Measuring the page", "Adding the last rule", "Converting 14 images",
+    "The export stopped: disk full", "Reading what was merged", "Trying again with a smaller batch", "Writing the summary",
+  ],
 };
 
 const pt = {
@@ -181,6 +221,44 @@ const pt = {
   enterTitle: "Digite a chave de acesso", enterText: "Este painel pede uma chave: só quem tem a chave pode abrir.",
   enterLabel: "Chave de acesso", enterHint: "Ela apareceu uma vez no terminal. Perdeu? Abra o Boardlings com --new-access-key.", enterGo: "Abrir o painel",
   enterEmpty: "Digite a chave.", enterWrong: "Essa chave não funcionou.", enterSlow: "Tentativas demais. Espere um minuto.",
+
+  untitled: "Sem título", stepFinished: "Concluiu: {title}", stepSilent: "Sem sinal há 20 minutos",
+
+  errT3Connected: "O T3 Code já está conectado.", errT3Many: "Há aprovações demais esperando. Termine uma ou espere dez minutos.",
+  errT3Missing: "O T3 Code não foi encontrado neste computador. Abra-o e procure de novo.", errT3Refused: "O T3 Code não aceitou o pedido de conexão. Tente de novo.",
+  errFull: "O painel está cheio. Apague alguns cartões primeiro.", errTooLong: "Longo demais. O título vai até 200 caracteres, a nota até 4.000, o projeto até 80 e o link até 2.000.",
+
+  t3_stranger: "Outro usuário deste computador responde no endereço do T3 Code. O Boardlings não enviou nada para lá.",
+  t3_unproven: "O Boardlings não conseguiu confirmar a tempo que o T3 Code roda com o seu usuário, por isso não enviou nada para lá. O T3 Code pode estar ocupado, ou outro usuário deste computador pode estar usando o endereço dele.",
+  t3_other_issuer: "A resposta não veio do T3 Code que você conectou. Tente de novo.",
+  t3_denied: "A conexão não foi aprovada no T3 Code.",
+  t3_unfinished: "O T3 Code não concluiu a aprovação. Tente de novo.",
+  t3_not_read_only: "O Boardlings só aceita acesso “Read only”. Conecte de novo e escolha “Read only”. O Boardlings devolveu o acesso.",
+  t3_not_read_only_left: "O Boardlings só aceita acesso “Read only”. Conecte de novo e escolha “Read only”. Remova este acesso no T3 Code, em Settings → Sharing & access.",
+  t3_not_kept: "O Boardlings não conseguiu guardar esta conexão. O Boardlings devolveu o acesso.",
+  t3_not_kept_left: "O Boardlings não conseguiu guardar esta conexão. Remova este acesso no T3 Code, em Settings → Sharing & access.",
+  t3_too_slow: "A aprovação levou mais de dez minutos. Tente de novo.",
+  t3_revoke_there: "Não deu para falar com o T3 Code. Remova o Boardlings lá, em Settings → Sharing & access.",
+  t3_ended: "O T3 Code encerrou esta conexão. Conecte de novo para continuar acompanhando.",
+  t3_ended_left: "O T3 Code encerrou esta conexão. Conecte de novo para continuar acompanhando. Se o Boardlings ainda aparecer no T3 Code, remova-o lá, em Settings → Sharing & access.",
+  t3_silent: "O T3 Code não está respondendo. O Boardlings continua tentando.",
+  t3_strange: "O T3 Code respondeu de um jeito que o Boardlings não entende. Um dos dois pode precisar de atualização.",
+  t3_done: "O T3 Code está conectado. Pode fechar esta aba e voltar ao painel.",
+  t3_old_link: "Este link de aprovação não vale mais. Comece de novo pelo painel.",
+  t3_failed: "Algo deu errado. Comece de novo pelo painel.",
+
+  example: [
+    "Escolher a mensagem de boas-vindas das contas novas", "Há duas versões prontas. Uma é curta, a outra mostra um exemplo.",
+    "Criar um tema escuro na página de configurações", "Seguir a configuração do sistema por padrão.",
+    "Corrigir o teste do checkout que falha às segundas", "Ele compara datas em dois fusos horários.",
+    "Fazer a busca ignorar acentos", "Digitar \"cafe\" também deve achar \"café\".",
+    "Atualizar a biblioteca de imagens", "Esperando a rodada completa de testes.",
+    "Exportar as notas fiscais em CSV", "Reduzir as imagens da página inicial", "Escrever as notas da versão 2.4", "Remover a tela de login antiga", "Mostrar a data de entrega na página do pedido",
+    "A curta ou a que mostra um exemplo?", "Reproduzindo a falha", "Lendo o índice da busca", "Comparando os dois fusos horários", "Esperando os testes",
+    "Listando as cores em uso", "Rodando o teste 200 vezes", "Desenhando a paleta escura", "Lendo o formato da nota fiscal", "Os testes passaram, atualizando o arquivo de versões",
+    "\"ß\" deve encontrar \"ss\"?", "Usando a versão curta", "Medindo a página", "Acrescentando a última regra", "Convertendo 14 imagens",
+    "A exportação parou: disco cheio", "Lendo o que foi mesclado", "Tentando de novo com um lote menor", "Escrevendo o resumo",
+  ],
 };
 
 export const languages = { en, pt };
@@ -196,6 +274,9 @@ export function t(key, values = {}) {
   if (typeof text === "object") text = text[plurals.select(values.n)] || text.other;
   return text.replace(/\{(\w+)\}/g, (_, name) => String(values[name] ?? ""));
 }
+
+/** A sentence of the example, in the language of the page. Any other text stays as it is. */
+export function example(text) { const at = en.example.indexOf(text); return at < 0 ? text : table.example[at]; }
 
 /** Fills the fixed parts of a page: data-t for text, data-t-label for aria-label and title, data-t-hint for placeholder. */
 export function translate(root = document) {

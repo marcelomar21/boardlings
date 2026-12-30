@@ -19,6 +19,7 @@ Each space has a `store.rs` of its own. `spaces.rs` keeps them, and the guard in
 | `mcp.rs` | The six tools for agents |
 | `spaces.rs` | The open spaces, making and deleting one, catching up with what the command line did |
 | `access.rs` | Agent keys, the access key and sessions, stored as SHA-256 digests; the list of spaces and which T3 Code project goes where |
+| `said.rs` | The notices about the T3 Code connection, each with the code the page translates |
 | `client.rs` | HTTP to loopback only: no TLS, DNS, proxy or redirects |
 | `net.rs` | Accepting connections, with limits on headers, connections and stalled readers |
 | `demo.rs` | The made-up team shown on a new board |
