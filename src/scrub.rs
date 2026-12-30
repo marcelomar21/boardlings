@@ -100,6 +100,8 @@ struct Form {
 /// Where the name of a field says that its value is private.
 const SECRET: &str = r"pass(?:wor[dt]|wd|phrase|code)|pwd|senha|contrase(?:[ñÑ]|n\u{303}?)a|secret|segredo|token|(?:api|app|auth|access|account|private|signing|encryption|master)[ _-]?key|chave[ _-]?(?:(?:de|da|do)[ _-])?(?:acesso|api|secreta|privada)|credential|session[ _-]?id|phpsessid|connect\.sid|_session";
 const SECRETS: &[&str] = &["pass", "pw", "senha", "contrase", "secret", "segredo", "token", "key", "chave", "auth", "credential", "session", "phpsessid", "connect.sid"];
+/// The same, with the names of headers.
+const NAMES: &[&str] = &["pass", "pw", "senha", "contrase", "secret", "segredo", "token", "key", "chave", "auth", "credential", "session", "phpsessid", "connect.sid", "cookie"];
 /// Names so short that they are inside common words, such as `passed` and `compass`. They count as the whole name or the end of it.
 const SHORT: &str = "(?:passe?|pw)";
 /// What comes right before a short name when nothing is between them: `dbpass`, and the hump of `smtpPass`.
@@ -145,7 +147,7 @@ fn forms() -> &'static [Vec<Form>; 2] {
         let line = r"[ \t]*\n[ \t]*";
         let start = r"(?:^|[^A-Za-z0-9]|\\[nrt])";
         // The name of a field that ends in a short one. `inside`: what a name is made of there. `gap`: what is between its words.
-        let short = |inside: &str, gap: &str| format!("(?:{inside}*(?:{gap}|{GLUED}|{TOLD}))?{SHORT}|{inside}*{HUMP}");
+        let short = |inside: &str, gap: &str| format!("(?:{inside}*(?:{gap}|{GLUED}|{TOLD}))?{SHORT}|{inside}*{HUMP}|{inside}*(?:redis|neo4j)[ _.-]?auth|_auth");
         let named = format!(r"(?:(?:{SECRET})[\w.-]*|{start}(?:{SHORT}|_auth|(?:redis|neo4j)[_-]?auth)|{GLUED}{SHORT}|(?-i:SSHPASS|PGPASS)|{HUMP})");
         let (in_quotes, in_pair, in_tag) = (short(r"[\w .-]", "[ _.-]"), short(r#"[^"'\n]"#, r#"[^A-Za-z0-9"'\n]"#), short(r"[\w:.-]", "[:_.-]"));
         let comment = r"#(?:[^\n\\]|\\[^nr])*(?:\n|\\n)";
@@ -162,7 +164,7 @@ fn forms() -> &'static [Vec<Form>; 2] {
             after("authorization", &["authorization", "cookie", "x-"], &format!(r"(?i)(?:{header}){then}"), read::header, said),
             form("password", &["://"], r#"(?i)[a-z][a-z0-9+.-]*://([^\s/"'<>@:]*:[^\s"'<>]*|[^\s/"'<>@]+)@"#, said),
             after("password", SECRETS, &format!(r"(?i){named}{then}"), read::value, said),
-            after("password", SECRETS, &format!(r#"(?i)(?:--[\w-]*(?:{SECRET})[\w-]*|(?:^|[\s"'(])--?(?:[\w-]*-|{GLUED}|{TOLD}|store|key)?{SHORT}) +"#), read::value, said),
+            after("password", NAMES, &format!(r#"(?i)(?:--[\w.-]*(?:{SECRET}|cookie|authorization)[\w.-]*|(?:^|[^\w-])--?(?:(?:[\w.-]*[_.-]|{GLUED}|{TOLD}|store|key)?{SHORT}|[\w.-]*_auth|[\w.-]*(?:redis|neo4j)-?auth)) +"#), read::value, said),
             // With an `=`, or with quotes around both, to say what they are.
             after("password", &["sshpass", "pgpass", "api.key"], &format!(r#"(?i)(?:{TOLD}pass|api\.key)["']?[ \t]*=>?[ \t]*"#), read::value, said),
             after("password", &["sshpass", "pgpass", "api.key"], &format!(r#"(?i)\\*["'][\w.-]*(?:{TOLD}pass|api\.key)\\*["'][ \t]*:[ \t]*"#), read::text, said),
@@ -172,12 +174,12 @@ fn forms() -> &'static [Vec<Form>; 2] {
             form("password", &["identified"], r#"IDENTIFIED(?:[ \t]+WITH[ \t]+\S+)?[ \t]+BY[ \t]+(?:PASSWORD[ \t]+)?('(?:[^'\n]|'')*')"#, said),
             form("password", &["password"], r"(?i)\bwith[ \t]+(?:encrypted[ \t]+)?password[ \t]+('(?:[^'\n]|'')*')", said),
             // A pair: `('password', 'x')`. In a list the next word may be another name, so there it has to look like a value.
-            after("password", SECRETS, &format!(r#"(?i)\([ \t]*\\*["'](?:[\w .-]*(?:{SECRET})[\w .-]*|{in_quotes})\\*["'][ \t]*,[ \t]*"#), read::last, said),
+            after("password", NAMES, &format!(r#"(?i)\([ \t]*(?:b|u)?\\*["'](?:[\w .-]*(?:{SECRET}|authorization|cookie)[\w .-]*|{in_quotes})\\*["'][ \t]*,[ \t]*"#), read::last, said),
             after(
                 "password",
-                &["pass", "pw", "senha", "contrase", "secret", "segredo", "token", "key", "chave", "credential", "session", "connect.sid", "auth", "cookie"],
+                NAMES,
                 &format!(r#"(?i)\\*["'](?:[\w .-]*(?:{SECRET}|authorization|cookie)[\w .-]*|{in_quotes})\\*["'][ \t]*,\s*"#),
-                read::item,
+                read::text,
                 numbered,
             ),
             after("password", &["value"], &format!(r#"(?i)\\*["'](?:name|key)\\*["'][ \t]*:[ \t]*\\*["'](?:[^"'\n]*(?:{SECRET}|authorization|cookie)[^"'\n]*|{in_pair})\\*["'][ \t]*,\s*\\*["']value\\*["'][ \t]*:[ \t]*"#), read::text, said),
@@ -196,9 +198,9 @@ fn forms() -> &'static [Vec<Form>; 2] {
             form("password", &["</"], &format!(r"(?i)<(?:[\w:.-]*(?:{SECRET}|authorization)[\w:.-]*|{in_tag})(?:[ \t][^<>\n]*)?>([^<]+)</"), said),
             // The signature of an address is what opens it.
             form("password", &["sig=", "signature=", "hmac="], r#"(?i)[?&;](?:sig|signature|x-amz-signature|x-goog-signature|hmac)=([^&\s"'<>\\]{8,})"#, said),
-            form("password", &["-u", "--user"], &format!(r#"(?:^|[\s"'(])(?:-u|--user)[ =]+({})"#, login(r"[^\s:]")), said),
+            form("password", &["-u", "--user"], &format!(r#"(?:^|[^\w-])(?:-u|--user)[ =]+({})"#, login(r"[^\s:]")), said),
             // The same with nothing between them, or after other letters of curl that take no value: `-ubob:x`, `-sSu bob:x`.
-            form("password", &["curl"], &format!(r#"(?:^|[\s"'])-[sSfgikLlnNqvaGIO#0-9]*[uU][ =]*({})"#, login(r#"[^\s:"']"#)), said),
+            form("password", &["curl"], &format!(r#"(?:^|[^\w-])-[sSfgikLlnNqvaGIO#0-9]*[uU][ =]*({})"#, login(r#"[^\s:"']"#)), said),
             after("password", &["sshpass"], r#"\bsshpass[ \t]+(?:-[vV]+[ \t]+|-P[ \t]*(?:"[^"\n]*"|'[^'\n]*'|\S+)[ \t]+)*-p[ \t]*"#, read::value, said),
             form("authorization", &["bearer", "basic"], r#"(?i)\b(?:bearer|basic) +[\\"']*([A-Za-z0-9._~+/=-]{8,})"#, odd),
         ];

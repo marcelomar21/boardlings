@@ -32,8 +32,8 @@ pub fn value(t: &str, from: usize) -> Option<(usize, usize)> {
 /// How many letters say what kind of text comes in the quotes after them.
 fn letters(s: &str) -> usize {
     let n = s.bytes().take(3).take_while(|b| b.is_ascii_alphabetic() || b"@$".contains(b)).count();
-    let known = ["b", "r", "u", "f", "e", "n", "l", "br", "rb", "fr", "rf", "@", "$", "$@", "@$"].iter().any(|k| s[..n].eq_ignore_ascii_case(k));
-    if known && s[n..].starts_with(['"', '\'']) && inside(&s[n + 1..]) { n } else { 0 }
+    let mut known = ["b", "r", "u", "f", "e", "n", "l", "br", "rb", "fr", "rf", "@", "$", "$@", "@$"].iter().filter(|k| s[..n].eq_ignore_ascii_case(k));
+    known.next().filter(|_| s[n..].starts_with(['"', '\'']) && inside(&s[n + 1..])).map_or(0, |k| k.len())
 }
 /// Whether what comes after a quote is in it, and not after its end.
 fn inside(s: &str) -> bool {
@@ -70,11 +70,6 @@ pub fn header(t: &str, from: usize) -> Option<(usize, usize)> {
 pub fn text(t: &str, from: usize) -> Option<(usize, usize)> {
     let start = from + letters(&t[from..]);
     quoted(&t[start..]).map(|n| (from, start + n))
-}
-/// In quotes that close.
-pub fn item(t: &str, from: usize) -> Option<(usize, usize)> {
-    let start = from + letters(&t[from..]);
-    closed(&t[start..]).map(|n| (from, start + n))
 }
 /// The second and last of a pair: `'x')`. When its quotes never close, the rest of the line.
 pub fn last(t: &str, from: usize) -> Option<(usize, usize)> {
