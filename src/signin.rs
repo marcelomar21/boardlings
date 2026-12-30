@@ -3,7 +3,7 @@
 //! account may open is not here: that is the list in `people.rs`.
 use crate::access::SESSION_DAYS;
 use crate::client::{Answer, Line, Origin, Owner};
-use crate::http::{App, Input, Sees};
+use crate::http::{aside, App, Input, Sees};
 use crate::people::{By, Opened, Person};
 use crate::said::Entry;
 use crate::store::{Fail, Res};
@@ -479,8 +479,8 @@ pub(crate) async fn back(State(a): State<Arc<App>>, h: HeaderMap, Query(q): Quer
 }
 
 // ---- the list, for the owners ----
-fn list(a: &App, sees: &Sees) -> Res<Json<Value>> {
-    let (settlers, known) = (a.settlers()?, a.access.known()?);
+async fn list(a: &App, sees: &Sees) -> Res<Json<Value>> {
+    let (settlers, known) = (a.settlers()?, a.names().await?);
     let told = |p: Person| {
         let name = known.get(&p.id).and_then(|k| k.name.as_ref()).unwrap_or(&p.name);
         let mut v = json!({ "email": p.email, "name": name, "role": p.role(), "t3": p.t3, "spaces": p.spaces, "created": p.created, "linked": p.linked });
@@ -501,7 +501,7 @@ fn nobody() -> Fail {
     Fail(404, "nobody", "This person is not on the list.".into())
 }
 pub(crate) async fn people(State(a): State<Arc<App>>, Extension(sees): Extension<Sees>) -> Res<Json<Value>> {
-    list(&a, &sees)
+    list(&a, &sees).await
 }
 pub(crate) async fn set_person(State(a): State<Arc<App>>, Extension(sees): Extension<Sees>, Input(b): Input) -> Res<Json<Value>> {
     let bad = || Fail(422, "bad_field", "Send { \"email\": address, \"role\": \"owner\" or \"guest\", \"spaces\": [space], \"t3\": true or false }.".into());
@@ -517,17 +517,19 @@ pub(crate) async fn set_person(State(a): State<Arc<App>>, Extension(sees): Exten
     };
     let t3 = if b["t3"].is_null() { false } else { b["t3"].as_bool().ok_or_else(bad)? };
     a.access.set_person(b["email"].as_str().ok_or_else(bad)?, owner, t3, &spaces, by(&sees))?;
-    list(&a, &sees)
+    list(&a, &sees).await
 }
 pub(crate) async fn remove_person(State(a): State<Arc<App>>, Extension(sees): Extension<Sees>, Path(email): Path<String>) -> Res<Json<Value>> {
-    if !a.access.remove_person(&email, by(&sees))? {
+    // It compares the names once more, to leave the right one on the cards.
+    let (access, who) = (a.access.clone(), sees.clone());
+    if !aside(move || access.remove_person(&email, by(&who))).await? {
         return Err(nobody());
     }
-    list(&a, &sees)
+    list(&a, &sees).await
 }
 pub(crate) async fn release_person(State(a): State<Arc<App>>, Extension(sees): Extension<Sees>, Path(email): Path<String>) -> Res<Json<Value>> {
     if !a.access.release_person(&email, by(&sees))? {
         return Err(nobody());
     }
-    list(&a, &sees)
+    list(&a, &sees).await
 }

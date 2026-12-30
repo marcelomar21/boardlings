@@ -78,8 +78,13 @@ const ARTICLES: [&str; 9] = ["the", "a", "an", "o", "os", "as", "um", "uma", "yo
 pub const DOOR: [&str; 2] = ["Door ", "Porta "];
 /// The board writes these around a name and next to it, and nobody writes them inside one.
 const OURS: &str = "()[]{}<>·";
-/// The signs that names have.
-const SIGNS: &str = " .-'’\u{2bb}\u{2bc}";
+/// The signs that names have, and the one that a long name is cut with.
+const SIGNS: &str = " .-'’\u{2bb}\u{2bc}…";
+
+/// The class of the marks that go over the letter itself, as `\u{336}` does.
+const OVERLAY: u8 = 1;
+/// The sign for an l under a Lao letter, which goes with a vowel and a tone.
+const LAO_L: char = '\u{ebc}';
 
 fn bare(s: impl Iterator<Item = char>) -> String {
     s.nfkd().filter(|c| !is_combining_mark(*c)).collect()
@@ -109,6 +114,8 @@ fn read(c: char) -> String {
             'i' | '1' => to.push('l'),
             '0' => to.push('o'),
             'w' => to.push_str("vv"),
+            // As the table does with `m`, which it reads as `rn`.
+            'd' => to.push_str("cl"),
             'ß' => to.push_str("ss"),
             // Letters of living alphabets that the table compares with nothing. A person reads them as the nearest one.
             'ŋ' => to.push('n'),
@@ -132,7 +139,8 @@ fn reads(c: char) -> Cow<'static, str> {
 fn strange(c: char) -> bool {
     let fine = || match c.script() {
         Script::Latin => matches!(&*reads(c), s if !s.is_empty() && s.is_ascii()),
-        Script::Inherited => is_combining_mark(c),
+        // An accent, and not a line through the letter, which makes it another one.
+        Script::Inherited => is_combining_mark(c) && canonical_combining_class(c) != OVERLAY,
         _ => c.is_ascii_digit(),
     };
     // The two of `Mª` and `Nº` are not for names of files and programs, which is what that list is about, and people do write them.
@@ -224,9 +232,16 @@ pub fn own(name: &str) -> String {
                 return true;
             }
             // Two are what the Latin alphabet, the Arabic one and the Thai one need, and those of the classes 220 and 230 go one under or over the
-            // other in any alphabet. Others have vowels that count as accents, and find a place around the letter.
-            let stacks = matches!(c.script(), Script::Inherited | Script::Thai | Script::Lao) || matches!(canonical_combining_class(*c), 220 | 230);
-            let most = if stacks { 2 } else { 4 };
+            // other in any alphabet. Others have vowels that count as accents, and find a place around the letter. A Burmese letter may have
+            // three consonants in it, two parts of a vowel and a tone.
+            let most = match c.script() {
+                Script::Inherited | Script::Thai => 2,
+                _ if matches!(canonical_combining_class(*c), 220 | 230) => 2,
+                Script::Lao if *c == LAO_L || pile.contains(&LAO_L) => 3,
+                Script::Lao => 2,
+                Script::Myanmar => 6,
+                _ => 4,
+            };
             let stays = pile.len() < most && !pile.contains(c);
             if stays {
                 pile.push(*c);
@@ -282,6 +297,10 @@ mod tests {
             ("Milo", "Mi1o"),
             ("Carmo", "Carrno"),
             ("Wanda", "VVanda"),
+            ("Dora", "Clora"),
+            ("Nadia", "Nac1ia"),
+            ("Edu Prado", "EcIu Praclo"),
+            ("\u{501}ora", "Clora"),
             ("Søren", "Soren"),
             ("Weiß", "Weiss"),
             // The table knows these only before they are made plain.
@@ -340,6 +359,9 @@ mod tests {
             // A line through the letter, and a circle around it.
             "Bo\u{336} Lima",
             "Bo\u{20dd} Lima",
+            "Bo\u{335} Lima",
+            "Bo\u{338} Lima",
+            "B\u{338}o Lima",
         ] {
             assert!(Look::new(name).foreign, "{name:?}");
         }
@@ -362,6 +384,7 @@ mod tests {
             "Œuvrard",
             "Dona Maria",
             "Bo 2",
+            "Maria Antonieta da Conceição…",
         ] {
             assert!(!Look::new(name).foreign, "{name:?}");
         }
@@ -416,6 +439,17 @@ mod tests {
             ("\u{928}\u{941}\u{941}\u{941}\u{941}", "\u{928}\u{941}"),
             // Whole letters of Burmese and Hebrew, with three.
             ("\u{1019}\u{103c}\u{103d}\u{103e}", "\u{1019}\u{103c}\u{103d}\u{103e}"),
+            // With four, five and all six that a syllable may need: a town, a secret, to make less, and one that nobody says.
+            ("\u{1019}\u{103c}\u{102d}\u{102f}\u{1037}", "\u{1019}\u{103c}\u{102d}\u{102f}\u{1037}"),
+            ("\u{101c}\u{103b}\u{103e}\u{102d}\u{102f}\u{1037}", "\u{101c}\u{103b}\u{103e}\u{102d}\u{102f}\u{1037}"),
+            ("\u{101c}\u{103b}\u{103e}\u{1031}\u{102c}\u{1037}", "\u{101c}\u{103b}\u{103e}\u{1031}\u{102c}\u{1037}"),
+            ("\u{101c}\u{103b}\u{103d}\u{103e}\u{1031}\u{102c}\u{1038}", "\u{101c}\u{103b}\u{103d}\u{103e}\u{1031}\u{102c}\u{1038}"),
+            ("\u{1019}\u{102d}\u{102e}\u{102f}\u{1030}\u{1032}\u{1036}\u{103d}\u{103e}", "\u{1019}\u{102d}\u{102e}\u{102f}\u{1030}\u{1032}\u{1036}"),
+            // To play and a drink, in Lao: the l under the letter, a vowel and a tone. Without that l, two.
+            ("\u{eab}\u{ebc}\u{eb4}\u{ec9}\u{e99}", "\u{eab}\u{ebc}\u{eb4}\u{ec9}\u{e99}"),
+            ("\u{ec0}\u{eab}\u{ebc}\u{ebb}\u{ec9}\u{eb2}", "\u{ec0}\u{eab}\u{ebc}\u{ebb}\u{ec9}\u{eb2}"),
+            ("\u{e81}\u{eb4}\u{eb5}\u{ec9}\u{eca}", "\u{e81}\u{eb4}\u{eb5}"),
+            ("\u{eab}\u{ebc}\u{eb4}\u{eb5}\u{eb6}\u{ec9}", "\u{eab}\u{ebc}\u{eb4}\u{eb5}"),
             ("\u{5e9}\u{5c1}\u{5bc}\u{5b8}\u{5dc}", "\u{5e9}\u{5c1}\u{5bc}\u{5b8}\u{5dc}"),
         ] {
             assert_eq!(own(name).nfd().collect::<String>(), want.nfd().collect::<String>(), "{name:?}");

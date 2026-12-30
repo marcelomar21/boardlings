@@ -86,7 +86,8 @@ pub struct Known {
     mark: Option<String>,
 }
 /// Everybody by id, and the state of the file that it was made from.
-pub(crate) type Book = ((i64, i64), Arc<HashMap<String, Known>>);
+pub(crate) type Book = ((i64, i64), Names);
+pub type Names = Arc<HashMap<String, Known>>;
 /// What came of asking for a session.
 #[derive(Debug, PartialEq)]
 pub enum Opened {
@@ -209,7 +210,7 @@ impl List {
             .query_map([], |r| Ok(Row { id: r.get(0)?, email: r.get(1)?, name: r.get(2)?, mark: r.get(3)?, owner: r.get(4)?, had: vec![] }))?
             .map(|r| r.map(|r| Row { had: had.remove(&r.id).unwrap_or_default(), ..r }))
             .collect::<Result<_, _>>()?;
-        let mut taken: Vec<String> = c.prepare("SELECT name FROM keys UNION SELECT name FROM doors")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        let mut taken = taken(c)?;
         for door in c.prepare("SELECT name FROM doors")?.query_map([], |r| r.get::<_, String>(0))? {
             let door = door?;
             taken.extend(names::DOOR.map(|d| format!("{d}{door}")));
@@ -292,6 +293,10 @@ impl List {
             })
             .collect()
     }
+}
+/// What the agents and the doors are called.
+fn taken(c: &Connection) -> Res<Vec<String>> {
+    Ok(c.prepare("SELECT name FROM keys UNION SELECT name FROM doors")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?)
 }
 /// A name as a card shows it: one line, and nothing that nobody sees.
 fn plain(name: &str) -> Option<String> {
@@ -424,9 +429,7 @@ impl Access {
     pub fn open_session(&self, email: &str, provider: &str, account: &str, name: Option<&str>) -> Res<Opened> {
         let mut c = lock(&self.con);
         let t = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if read(&t, email)?.is_none() {
-            return Ok(Opened::NotListed);
-        }
+        let Some(before) = read(&t, email)? else { return Ok(Opened::NotListed) };
         // Only a digest: the board has to recognize the account, not to know it.
         let account = util::sha(&format!("{provider}\n{account}"));
         t.execute("INSERT OR IGNORE INTO people_accounts VALUES(?1,?2,?3)", [email, provider, &account])?;
@@ -446,11 +449,18 @@ impl Access {
         let s = util::random(32);
         t.execute("DELETE FROM people_sessions WHERE expires<?1", [util::now_s()])?;
         t.execute("INSERT INTO people_sessions VALUES(?1,?2,?3)", params![util::sha(&s), email, util::now_s() + SESSION_DAYS * 86400])?;
+        let now = read(&t, email)?;
         t.commit()?;
+        drop(c);
+        // The pages that are open have the other name on them.
+        if now.is_some_and(|now| now.name != before.name) {
+            self.people_changed();
+        }
         Ok(Opened::In(s))
     }
     /// Everybody who is or was on the list, by id, as the others know them. Worked out again only when something in the file changed.
-    pub fn known(&self) -> Res<Arc<HashMap<String, Known>>> {
+    /// Never from a thread that answers requests: see `App::names`.
+    pub fn known(&self) -> Res<Names> {
         // Always this lock before the one of the file, which is free again before the names are compared: with many people that takes a while.
         let mut kept = lock(&self.everybody);
         let (mark, list) = {
@@ -495,10 +505,11 @@ impl Access {
     fn people_changed(&self) {
         self.people.send_modify(|n| *n += 1);
     }
-    /// Notices what a `boardlings people` command did under a running board.
+    /// Notices what a `boardlings people` command did under a running board. Also a new agent or door, which may have the name of somebody.
     pub fn follow_people(&self) -> Res<()> {
-        let all: Vec<_> = self.people()?.into_iter().map(|p| json!([p.email, p.owner, p.t3, p.spaces])).collect();
-        let mark = json!(all).to_string();
+        let all: Vec<_> = self.people()?.into_iter().map(|p| json!([p.email, p.owner, p.t3, p.spaces, p.name])).collect();
+        let taken = taken(&lock(&self.con))?;
+        let mark = json!([all, taken]).to_string();
         let mut seen = lock(&self.people_seen);
         if *seen != mark {
             *seen = mark;
@@ -573,6 +584,16 @@ mod tests {
         for name in ["\u{418}\u{432}\u{430}\u{43d} \u{41f}\u{435}\u{442}\u{440}\u{43e}\u{432}", "\u{5c71}\u{7530}\u{82b1}\u{5b50}", "\u{645}\u{631}\u{64a}\u{645}"] {
             assert_eq!(known(&[(BO, "Bo Lima", true), (EVE, name, false)], &[]), ["Bo Lima".to_string(), format!("{name} (eve)")]);
         }
+    }
+    #[test]
+    fn a_long_name_is_cut_and_nothing_comes_after_it() {
+        let long = "Maria Antonieta Francisca Eduarda Carolina Benedita de Souza Prado";
+        let cut = "Maria Antonieta Francisca Eduarda Carolina Benedita de Souz…";
+        assert!(long.chars().count() > NAME && cut.chars().count() <= NAME);
+        assert_eq!(known(&[(EVE, long, false)], &[]), [cut]);
+        // Two that are the same up to there are told apart, and so is one that is of another alphabet.
+        assert_eq!(known(&[(BO, long, true), (EVE, &format!("{long} Reis"), false)], &[]), [cut.to_string(), format!("{cut} (eve)")]);
+        assert!(known(&[(EVE, &"\u{418}\u{432}\u{430}\u{43d} ".repeat(20), false)], &[])[0].ends_with("… (eve)"));
     }
     #[test]
     fn a_name_stays_of_whoever_had_it_first() {

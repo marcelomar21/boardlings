@@ -145,12 +145,12 @@ function openDoors(space) {
   openWith({ kind: "doors", dirty: v.dirty, ask: v.ask }, many() ? t("doorsOf", { name: spaceName(space) }) : t("doors"), v.el);
   drawer().querySelector(".drawer-top button").focus();
 }
-/** Something changed on the board. Text being typed is never replaced. */
-export function refresh() {
+/** Something changed on the board. Text being typed is never replaced. `again`: all of it was read once more, and somebody may have another name now. */
+export function refresh(again = false) {
   if (!view || !drawer().open) return;
   if (view.kind === "t3") { drawPlaces(); return drawT3(); }
   if (view.kind === "new") return view.form.rules();
-  if (view.kind === "archive") return view.drawer.refresh();
+  if (view.kind === "archive") return view.drawer.refresh(again);
   if (view.kind === "finish" && S.cards.get(view.id)?.column === "done") return view.dirty() ? view.late() : shut();
   if (view.kind === "resting") return view.list.draw();
   if (view.kind !== "card") return;
@@ -162,6 +162,10 @@ export function refresh() {
   }
   const sig = JSON.stringify(card);
   if (view.form) view.form.rules();
+  if (again && view.form) {
+    view.talk.refresh(card, true);
+    if (view.past) view.past.refresh(card, true);
+  }
   if (sig === view.sig) return;
   view.sig = sig;
   if (!view.form) {
@@ -170,8 +174,10 @@ export function refresh() {
     if (spot && !drawer().contains(document.activeElement)) drawer().querySelector(".drawer-body a")?.focus();
     return;
   }
-  view.talk.refresh(card);
-  if (view.past) view.past.refresh(card);
+  if (!again) {
+    view.talk.refresh(card);
+    if (view.past) view.past.refresh(card);
+  }
   if (!view.form.dirty()) view.form.refill(card);
   else if (card.version !== view.version) view.form.notice.textContent = t("changedElsewhere");
   view.version = card.version; // the person was told, so the next save goes on top of this version

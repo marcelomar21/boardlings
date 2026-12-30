@@ -51,7 +51,7 @@ async function load() {
     const first = !S.loaded;
     apply(await source.load());
     S.stale = false;
-    render(); refresh();
+    render(); refresh(true);
     if (first) showPick();
     if (first && isPhone() && (S.spaces.some((x) => x.demo && here({ space: x.id })) || !count("you")) && count("working")) show("working");
     if (!listening) { listening = true; source.listen({ change: receive, reload: load, status }); if (document.hidden) source.hidden(true); }

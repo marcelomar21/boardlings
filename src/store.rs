@@ -978,6 +978,19 @@ impl Store {
         self.change(|t, evs| event(t, evs, None, kind, more))
     }
 
+    /// The accounts of whoever did something here, as `App::sign` may name them: on a card, also in the archive, in a comment or in the history.
+    pub fn accounts(&self, t3: bool) -> Res<HashSet<String>> {
+        let c = lock(&self.con);
+        let mut q = c.prepare(
+            "WITH seen AS (SELECT id,authors FROM cards WHERE ?1 OR source<>'t3')
+             SELECT j.value FROM seen, json_tree(seen.authors) j WHERE j.key='id' AND j.type='text'
+             UNION SELECT account FROM comments WHERE account IS NOT NULL AND card IN (SELECT id FROM seen)
+             UNION SELECT account FROM history WHERE account IS NOT NULL AND card IN (SELECT id FROM seen)",
+        )?;
+        let all = q.query_map([t3], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        Ok(all)
+    }
+
     // ---- your cards and the agents' ----
     pub fn create(&self, who: &Actor, body: &Value) -> Res<Card> {
         self.change(|t, evs| {

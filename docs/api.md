@@ -27,7 +27,7 @@ A card also has `madeBy`, who made it, `changedBy`, who changed it last, `proved
 `role` is what the person is on this board: `owner`, `guest`, or `left` when they are not on the list any more. The board says it, as the list is now, so it is what to trust. **A name proves nothing:** `name` is what the account provider calls the person, and most providers let people choose that. So the board never gives a name alone when it could be of somebody else. The beginning of the address of that person comes after it, in brackets, as in `Ana Souza (bo.lima)`:
 
 - when a guest has the name of anybody else who is or was on the list, or a longer one with somebody's first and last name in it, such as `Ana Souza Jr`. An owner only gets brackets when another owner has the same name.
-- when the name of a guest has a letter or a digit that is not of the Latin alphabet, or a character that names are not written with, such as a letter in a circle. The name stays as it is, and what comes after it says whose it is. That does not depend on what the name looks like.
+- when the name of a guest has a letter or a digit that is not of the Latin alphabet, or a character that names are not written with, such as a letter in a circle or one with a line through it. The name stays as it is, and what comes after it says whose it is. That does not depend on what the name looks like.
 - when it is the name of an agent or of a door, or the whole name is what the board calls somebody, such as *You*, *Someone*, *Owner* or *The board*, in English or in Portuguese. `Dona Maria` is a name like any other.
 - when a guest comes in with another name than before. What they had written shows the new name too, always with the brackets from then on.
 
@@ -59,7 +59,7 @@ For owners:
 - `DELETE /api/people/:email` → the new list. Their sessions end in the same step, and their live lines close.
 - `DELETE /api/people/:email/account` unlinks the account → the new list. The next one that comes in with this address is the one that stays. Their sessions end too.
 
-When the rights of somebody change, their live lines get `reload`. A request that was already on its way gets the rights of the moment it is carried out, not of the moment it began.
+When the rights of somebody change, their live lines get `reload`. So do the lines of whoever has another person on the page, when that one gets another name or role: an owner has everybody, and a guest those who did something in the spaces that they open. About the others a guest hears nothing. A request that was already on its way gets the rights of the moment it is carried out, not of the moment it began.
 
 ## Spaces
 
@@ -71,7 +71,7 @@ Each space has its own cards, agents, events and example. The first one is `main
 
 `GET /api/board?space=all` → `{ seq: { <space>: n }, now, locked, spaces: [{ id, name, demo, broken }], list, cards[], agents[], t3, rules: { <space>: Rules }, leftOut: { <space>: LeftOut[] } }`. Each card and agent has one more field, `space`: ids are unique only inside a space. `name` is `null` until the main space gets one. `broken`: it did not open, so its cards are missing.
 
-`GET /api/live?space=all&since=main:12,studio:7` has the events of all, each with `space`, and the `id` in that same form. When the spaces themselves change it sends `reload`. Add `&list=` with the `list` of the board you read, and a change made in between brings `reload` too.
+`GET /api/live?space=all&since=main:12,studio:7` has the events of all, each with `space`, and the `id` in that same form. When the spaces themselves change it sends `reload`. Add `&list=` with the `list` of the board you read, and a change made in between brings `reload` too, also of a name on the page.
 
 ## Reading
 

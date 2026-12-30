@@ -1,5 +1,5 @@
 // The archive: cards that were done and put away. They are looked for here, read, and brought back.
-import { h, icon, memory, reconcile, isLink, linkIn, externalLink } from "/util.js";
+import { h, icon, memory, reconcile, redraw, isLink, linkIn, externalLink } from "/util.js";
 import { t, when, list } from "/strings.js";
 import { S, many, guest, spaceName, askName } from "/board.js";
 import { author, comments, history } from "/talk.js";
@@ -18,7 +18,8 @@ export function archive(first, act, { explain, words = "" }) {
   const search = h("input", { id: "archive-search", type: "search", maxlength: 80, autocomplete: "off", spellcheck: "false" });
   const found = h("p", { class: "quiet", role: "status" }), problem = h("p", { class: "problem", role: "alert" }), all = h("ul", { class: "stored" });
   const more = h("button", { type: "button", class: "button", hidden: true, on: { click: () => load({ next: true }) } }), foot = h("div", { class: "actions" });
-  let turn = 0, wait = null, soon = null, total = 0;
+  let turn = 0, wait = null, soon = null, total = 0, anew = false;
+  const shows = new WeakMap(); // for each row, how it shows its card as it is now
 
   /** Rows that were already there stay as they are: one of them may be open. `keep`: as many as are on the screen, not only the first page. */
   async function load({ next = false, keep = false } = {}) {
@@ -31,6 +32,7 @@ export function archive(first, act, { explain, words = "" }) {
         for (const card of page.cards) cards.set(card.id, card);
       }
       if (mine !== turn) return;
+      if (anew) { anew = false; for (const el of all.children) if (cards.has(el.dataset.id)) shows.get(el)(cards.get(el.dataset.id)); }
       const known = new Map([...all.children].map((row) => [row.dataset.id, row])), focused = document.activeElement, within = all.contains(focused);
       const rows = [...cards.values()].map((card) => known.get(card.id) || row(card));
       if (next) all.append(...rows); else reconcile(all, rows); // a row that stays is not touched, so it keeps the focus
@@ -61,16 +63,26 @@ export function archive(first, act, { explain, words = "" }) {
       no.focus();
     }, "danger push"));
     const fact = (name, value) => (value ? [h("dt", { text: name }), h("dd", { text: value })] : []);
+    let talk, past;
+    const facts = () => h("dl", { class: "facts" }, ...Object.entries(card.brief || {}).flatMap(([id, value]) => fact(askName(id, card.space), value)), ...fact(t("fieldProof"), !isLink(card.proof) && card.proof),
+      ...fact(t("fieldAssignee"), card.assignee), ...fact(t("fieldTags"), card.tags && list(card.tags)), ...fact(t("finished"), card.doneAt && when(card.doneAt)), ...fact(t("provedBy"), card.provedBy && author(card.provedBy)), ...fact(t("archivedBy"), card.archivedBy && author(card.archivedBy)));
+    // What was opened stays open, and a question about the card too.
+    shows.set(li, (now) => {
+      card = now;
+      if (!box.childElementCount) return;
+      redraw(box.querySelector(".facts"), ...facts().childNodes);
+      if (talk) talk.refresh(card, true);
+      past.refresh(card, true);
+    });
     function open() {
       usual();
+      talk = card.comments && comments(card, { read: () => act.comments(card), explain }); past = history(card, { read: () => act.history(card), explain });
       const link = externalLink(card.link, { class: "button" }, icon("out"), h("span", { text: t("openLink") }), h("span", { class: "sr", text: ", " + t("newTab") })), proof = proofOf(card, { class: "button" });
       box.replaceChildren(...[
         card.note && h("p", { class: "note", text: card.note }),
-        h("dl", { class: "facts" }, ...Object.entries(card.brief || {}).flatMap(([id, value]) => fact(askName(id, card.space), value)), ...fact(t("fieldProof"), !isLink(card.proof) && card.proof),
-          ...fact(t("fieldAssignee"), card.assignee), ...fact(t("fieldTags"), card.tags && list(card.tags)), ...fact(t("finished"), card.doneAt && when(card.doneAt)), ...fact(t("provedBy"), card.provedBy && author(card.provedBy)), ...fact(t("archivedBy"), card.archivedBy && author(card.archivedBy))),
+        facts(),
         (link || proof) && h("div", { class: "actions" }, ...[proof, link].filter(Boolean)),
-        card.comments && comments(card, { read: () => act.comments(card), explain }).el,
-        history(card, { read: () => act.history(card), explain }).el, actions, trouble,
+        talk && talk.el, past.el, actions, trouble,
       ].filter(Boolean));
     }
     return li;
@@ -93,7 +105,7 @@ export function archive(first, act, { explain, words = "" }) {
   search.value = words;
   rest(); load();
   return { el, search,
-    /** Something changed on the board. Many changes in a row are read once. */
-    refresh() { rest(); soon ??= setTimeout(() => { soon = null; if (el.isConnected) load({ keep: true }); }, 200); },
+    /** Something changed on the board. Many changes in a row are read once. `again`: somebody may have another name now. */
+    refresh(again) { rest(); anew ||= again; soon ??= setTimeout(() => { soon = null; if (el.isConnected) load({ keep: true }); }, 200); },
   };
 }

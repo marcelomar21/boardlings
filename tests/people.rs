@@ -1005,6 +1005,99 @@ async fn comments_the_history_the_proof_and_the_archive_say_who() {
     assert_eq!(talk(&bo).await, [json!({ "kind": "person", "name": "bo", "role": "left" })]);
 }
 
+/// The pages that are open read the board again when somebody on them has another name or role, and the other pages hear nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_name_gets_to_the_pages_that_have_the_old_one() {
+    let (b, _) = with_guest(Setup { background: true, ..Default::default() }).await;
+    // The list is looked at every second.
+    let look = || tokio::time::sleep(Duration::from_millis(1300));
+    let enters = |who: &str, name: &str| {
+        let r = b.app.access.open_session(who, "https://made-up.example", who, Some(name)).unwrap();
+        assert!(matches!(r, boardlings::people::Opened::In(_)), "{who}");
+    };
+    b.app.access.set_person(CY, false, false, &["main".into()], By::Terminal).unwrap();
+    enters(ANA, "Ana Souza");
+    enters(CY, "Cy Nunes");
+    let (ana, bo, cy) = (cookie(&b, ANA), cookie(&b, BO), cookie(&b, CY));
+    // Cy writes where Bo does not see it, and Ana where Bo does.
+    assert_eq!(b.at(&cy, "POST", "/api/cards", Some(json!({ "title": "Pick the paper" }))).await.status, 201);
+    let made = b.at(&ana, "POST", "/api/cards?space=studio", Some(json!({ "title": "Water the plants" }))).await.json();
+    let comments = format!("/api/cards/{}/comments?space=studio", made["id"].as_str().unwrap());
+    let read = async |who: &str| b.at(who, "GET", "/api/board?space=all", None).await.json();
+    look().await;
+
+    let (mut hers, mut his, mut own) = (line(&b, &ana, "all").await, line(&b, &bo, "all").await, line(&b, &bo, "studio").await);
+    let key = b.app.access.new_key("printer", false, "studio").unwrap();
+    let seq = b.with_key(&key, "GET", "/api/board", json!({})).await.json()["seq"].to_string();
+    let mut agent = Live::open_as(b.port, &format!("/api/live?since={seq}"), &format!("Host: {NAME}\r\nAuthorization: Bearer {key}\r\n")).await;
+    let before = read(&bo).await["list"].clone();
+    enters(CY, "Cy Reis");
+    hers.until("event: reload").await;
+    // Somebody Bo does not know of has the same name now. The others read the address after it, and Bo only ever reads `you`.
+    b.app.access.set_person("bo@example.org", false, false, &["main".into()], By::Terminal).unwrap();
+    look().await;
+    his.stays().await;
+    own.stays().await;
+    assert_eq!(read(&bo).await["list"], before, "not even a mark that changes");
+
+    enters(ANA, "Ana Prado");
+    for l in [&mut his, &mut own] {
+        l.until("event: reload").await;
+    }
+    let now = read(&bo).await;
+    assert_eq!(now["cards"][0]["madeBy"], json!({ "kind": "person", "name": "Ana Prado", "role": "owner" }));
+    assert_ne!(now["list"], before);
+
+    // Another role, and off the list, both from the terminal.
+    let terminal = boardlings::access::Access::open(Some(&b.dir.0.join(boardlings::paths::DATABASE))).unwrap();
+    for (role, change) in [("guest", true), ("left", false)] {
+        let mut his = line(&b, &bo, "all").await;
+        if change {
+            terminal.set_person(ANA, false, false, &["studio".into()], By::Terminal).unwrap();
+        } else {
+            terminal.remove_person(ANA, By::Terminal).unwrap();
+        }
+        his.until("event: reload").await;
+        assert_eq!(read(&bo).await["cards"][0]["madeBy"]["role"], role);
+    }
+
+    // Who only wrote a comment is on the page too.
+    b.app.access.set_person(CY, false, false, &["main".into(), "studio".into()], By::Terminal).unwrap();
+    assert_eq!(b.at(&cy, "POST", &comments, Some(json!({ "text": "All of them?" }))).await.status, 201);
+    look().await;
+    let mut his = line(&b, &bo, "all").await;
+    enters(CY, "Cy Lima");
+    his.until("event: reload").await;
+    // It is not the first name they had here, so the beginning of the address comes after it.
+    assert_eq!(b.at(&bo, "GET", &comments, None).await.json()["comments"][0]["who"]["name"], "Cy Lima (cy)");
+
+    // A page that was not listening meanwhile reads the board again when it is back, and one with nothing new on it goes on from where it was.
+    let was = read(&bo).await;
+    let back = format!("/api/live?space=all&since=studio:{}&list={}", was["seq"]["studio"], was["list"].as_str().unwrap());
+    enters(CY, "Cy Dias");
+    let mut his = Live::open_as(b.port, &back, &head(&bo)).await;
+    his.until("event: reload").await;
+    line(&b, &bo, "all").await.stays().await;
+
+    // An agent has no page.
+    b.at(&bo, "POST", "/api/cards", Some(json!({ "title": "The last one" }))).await;
+    let heard = agent.until("The last one").await;
+    assert!(heard.contains("All of them?") && !heard.contains("event: reload"), "{heard}");
+}
+
+/// An agent or a door that takes the name of a guest puts the address after it, on the open pages too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_agent_with_the_name_of_somebody_gets_to_the_open_pages() {
+    let (b, _) = with_guest(Setup { background: true, ..Default::default() }).await;
+    let (ana, bo) = (cookie(&b, ANA), cookie(&b, BO));
+    b.at(&bo, "POST", "/api/cards", Some(json!({ "title": "Water the plants" }))).await;
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let mut hers = line(&b, &ana, "all").await;
+    b.app.access.new_key("bo", false, "main").unwrap();
+    hers.until("event: reload").await;
+    assert_eq!(b.at(&ana, "GET", "/api/board?space=all", None).await.json()["cards"][0]["madeBy"]["name"], "bo (bo)");
+}
+
 /// A card that came through a door is of the door, also when it has the name of somebody.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_card_of_a_door_is_never_of_a_person() {

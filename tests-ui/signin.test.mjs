@@ -193,6 +193,77 @@ test("a card says \"you\" to whoever made it, and a name to the others", async (
   await ana.close(); await bo.close();
   b.command(["people", "remove", BO]);
 });
+test("another name gets to the open pages by itself, and nothing that was begun there is lost", async () => {
+  Object.assign(provider.names, { [ANA]: "Ana Souza", [BO]: "Bo Lima" });
+  b.command(["people", "add", BO, "--space", "studio"]);
+  const [ana, bo] = [await open(), await open({ language: "pt-BR", width: 390, height: 844, touch: true })];
+  const renamed = async (who, name) => { provider.names[who] = name; const again = await open(); await enterAs(again, who); await again.close(); };
+  const card = (p) => p.run(() => [...document.querySelectorAll(".card-open")].find((c) => c.textContent.includes("Hang the frames")).click());
+  const there = (p) => p.until("the card", () => [...document.querySelectorAll(".card")].some((c) => c.textContent.includes("Hang the frames")));
+  const who = (p, kind) => p.run((s) => [...document.querySelectorAll(s)].map((x) => x.textContent), kind);
+  const TALK = ".talk .said strong", PAST = ".fold:not(.talk) .said strong";
+  const says = (p, label, name) => p.until(label + ": " + name, ([label, name]) => [...document.querySelectorAll("#drawer .facts dt, .stored .facts dt")].find((x) => x.textContent === label)?.nextElementSibling.textContent === name, [label, name]);
+  await enterAs(ana, ANA); await enterAs(bo, BO);
+  await ana.click(".space-pick", "Studio");
+  await ana.click("#new");
+  await ana.type("#field-title", "Hang the frames");
+  await ana.key("Enter");
+  await there(bo);
+  await card(bo);
+  await bo.click(".talk > summary");
+  await bo.type("#field-comment", "In oak");
+  await bo.click(".talk form .button");
+  await bo.has(".talk li", "In oak");
+  await ana.until("the comment", () => [...document.querySelectorAll(".card")].some((c) => c.textContent.includes("Hang the frames") && c.querySelector(".talked")));
+  await ana.click(".card-open", "Hang the frames");
+  await ana.has(".talk li", "In oak");
+  await ana.type("#field-comment", "Light oak");
+  await ana.click(".talk form .button");
+  await bo.has(".talk li", "Light oak");
+  for (const [p, about, past] of [[ana, "About this card", "History"], [bo, "Sobre este cartão", "Histórico"]]) {
+    await p.click(".fold > summary", about);
+    await p.click(".fold > summary", past);
+    await p.until("the history", (s) => document.querySelectorAll(s).length === 1, PAST);
+    await p.run(() => { window.sameTab = true; });
+  }
+  await says(bo, "Criado por", "Ana Souza · Dono");
+  // Bo is writing, and Ana was asked whether to delete a comment.
+  await bo.type("#field-comment", "Not sent yet");
+  await ana.click(".talk .said li button");
+  await ana.has(".talk .question", "Delete this comment?");
+
+  await renamed(ANA, "Ana Prado");
+  await says(bo, "Criado por", "Ana Prado · Dono");
+  await bo.until("the comment and the history", ([a, b]) => [a, b].every((s) => [...document.querySelectorAll(s)].some((x) => x.textContent === "Ana Prado · Dono")), [TALK, PAST]);
+  assert.deepEqual([await who(bo, TALK), await who(bo, PAST)], [["Você", "Ana Prado · Dono"], ["Ana Prado · Dono"]]);
+  assert.deepEqual(await bo.run(() => [document.querySelector("#field-comment").value, window.sameTab]), ["Not sent yet", true]);
+  assert.ok(await fits(bo));
+
+  await renamed(BO, "Bo Reis");
+  await ana.until("the comment", (s) => document.querySelector(s).textContent === "Bo Reis (bo) · Guest", TALK);
+  assert.deepEqual(await who(ana, ".talk .question"), ["Delete this comment? It cannot be undone."], "the question is still there");
+  await ana.click(".talk .said .button", "Keep it");
+  assert.deepEqual(await ana.run(() => [document.querySelector(".talk .said strong").textContent, document.querySelector(".talk .said button").getAttribute("aria-label"), window.sameTab]), ["Bo Reis (bo) · Guest", "Delete the comment by Bo Reis (bo) · Guest", true]);
+  await ana.key("Escape");
+
+  // In the archive too, where a card that was opened stays open.
+  const id = await ana.run(async () => { const all = await (await fetch("/api/board?space=studio")).json(); return all.cards.find((x) => x.title === "Hang the frames").id; });
+  const did = await bo.run(async (id) => { const send = (method, more, body) => fetch("/api/cards/" + id + more + "?space=studio", { method, headers: { "X-Boardlings": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) }); return [(await send("PATCH", "", { column: "done" })).status, (await send("POST", "/archive", {})).status]; }, id);
+  assert.deepEqual(did, [200, 200]);
+  await ana.until("it is away", () => ![...document.querySelectorAll(".card h3")].some((x) => x.textContent === "Hang the frames"));
+  await ana.rest();
+  await ana.click(".stored-open");
+  await ana.click(".stored summary", "Hang the frames");
+  await says(ana, "Put away by", "Bo Reis (bo) · Guest");
+  await renamed(BO, "Bo Dias");
+  await says(ana, "Put away by", "Bo Dias (bo) · Guest");
+  assert.ok(await ana.run(() => window.sameTab && document.querySelector(".stored details").open));
+  await renamed(ANA, "Ana Souza");
+  clean(ana); clean(bo);
+  await ana.close(); await bo.close();
+  delete provider.names[BO];
+  b.command(["people", "remove", BO]);
+});
 test("a guest sees whose a card is, and what only the owners change is not there", async () => {
   // On this board Bo is the person of the garden, and somebody else is the one of the studio.
   const own = await signedBoard(provider, { fill: async (b) => {

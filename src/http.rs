@@ -2,11 +2,11 @@
 use crate::access::{Access, Row, MAIN, SESSION_DAYS};
 use crate::door;
 use crate::mcp;
-use crate::people::{guest_may, owner_only, sign_in_first, Person};
+use crate::people::{guest_may, owner_only, sign_in_first, Names, Person};
 use crate::said::Notice;
 use crate::signin::{self, SignIn};
 use crate::spaces::{no_space, Space, Spaces};
-use crate::store::{Actor, Card, Fail, News, Res, Source, ACCOUNT, BY};
+use crate::store::{fail, Actor, Card, Fail, News, Res, Source, ACCOUNT, BY};
 use crate::t3::T3;
 use crate::util::lock;
 use axum::body::Body;
@@ -19,7 +19,7 @@ use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use include_dir::{include_dir, Dir};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
@@ -123,6 +123,10 @@ pub struct App {
     pub(crate) arriving: door::Arriving,
     wrong: Mutex<Vec<Instant>>,
 }
+/// Does what may take a while on a thread of its own. The ones that answer requests are few, and the others would all wait.
+pub(crate) async fn aside<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
+    tokio::task::spawn_blocking(f).await.unwrap_or_else(|_| fail(503, "busy", "Something went wrong. Try again."))
+}
 impl App {
     pub fn new(spaces: Arc<Spaces>, access: Arc<Access>, t3: Arc<T3>, hosts: Hosts, locked: bool) -> Self {
         Self {
@@ -148,46 +152,52 @@ impl App {
         self.access.end_every_session(None)?;
         Ok(Self { signin: Some(signin), key_door: spare_key, locked: true, ..self })
     }
-    pub fn board(&self, s: &Space, sees: &Sees) -> Res<Value> {
+    pub async fn board(&self, s: &Space, sees: &Sees) -> Res<Value> {
         let mut b = s.store.view(sees.t3)?;
         b["demo"] = json!(s.demo.on());
         b["locked"] = json!(self.locked);
         b["t3"] = if sees.t3 { json!(self.t3.status(Some(&s.id))) } else { Value::Null };
         b["rules"] = self.rules(s, sees, b["rules"].take());
         sees.trim(&mut b);
-        self.sign(&mut b, sees);
+        let mut b = self.signed(sees, b).await;
         self.tell_who(&mut b, sees);
         Ok(b)
     }
     /// One card, as the answer to whoever changed it.
-    pub fn card(&self, sees: &Sees, c: &Card) -> Value {
-        self.signed(sees, json!({ "card": c }))["card"].take()
+    pub async fn card(&self, sees: &Sees, c: &Card) -> Value {
+        self.signed(sees, json!({ "card": c })).await["card"].take()
     }
     /// The same, for the routes. Without accounts it is the card itself, with its fields in the order they have always had.
-    fn shown(&self, sees: &Sees, mut c: Card) -> Json<Shown> {
+    async fn shown(&self, sees: &Sees, mut c: Card) -> Json<Shown> {
         if self.signin.is_some() {
-            return Json(Shown::Signed(self.card(sees, &c)));
+            return Json(Shown::Signed(self.card(sees, &c).await));
         }
         (c.made_by, c.changed_by, c.proved_by, c.archived_by) = (None, None, None, None);
         Json(Shown::Plain(Box::new(c)))
     }
-    pub fn signed(&self, sees: &Sees, mut v: Value) -> Value {
-        self.sign(&mut v, sees);
+    /// Everybody by id, as the others know them. Comparing the names of many people takes a while.
+    pub(crate) async fn names(&self) -> Res<Names> {
+        let access = self.access.clone();
+        aside(move || access.known()).await
+    }
+    pub async fn signed(&self, sees: &Sees, mut v: Value) -> Value {
+        // Nobody waits for the names to say that they did it themselves.
+        let names = if self.signin.is_some() && names_others(&v, sees) { self.names().await.unwrap_or_default() } else { Names::default() };
+        self.sign(&mut v, sees, &names);
         v
     }
     /// Says who did each thing in `v`: who made, changed, proved and put away a card, who wrote a comment and who is in a line of the history.
     /// `you` to that person, and to the others a name and what they are here. The name is one that the person chose, and the board puts more
     /// after it when it could be of somebody else: see `Known`. Somebody is only ever named to whoever sees something they did, and only so.
     /// Without accounts nobody is told apart, so all of it is as it was before them.
-    fn sign(&self, v: &mut Value, sees: &Sees) {
+    fn sign(&self, v: &mut Value, sees: &Sees, names: &Names) {
         let me = sees.person.as_ref().map(|p| p.id.as_str());
-        let mut known = None;
-        let mut person = |id: &str| -> Option<Value> {
+        let person = |id: &str| -> Option<Value> {
             if me == Some(id) {
                 return Some(json!({ "kind": "you" }));
             }
             // A name that cannot be read now is as good as not known. An id never takes its place.
-            let k = known.get_or_insert_with(|| self.access.known().unwrap_or_default()).get(id)?;
+            let k = names.get(id)?;
             let mut who = json!({ "kind": "person", "role": k.role });
             if let Some(name) = &k.name {
                 who["name"] = json!(name);
@@ -215,12 +225,45 @@ impl App {
                     let account = x.remove(ACCOUNT);
                     if self.signin.is_some() && x.get("who").is_some_and(|w| w["kind"] == "you") {
                         // From before accounts, or with the access key: it was a person, and that is all that is known.
-                        let who = account.as_ref().and_then(Value::as_str).and_then(&mut person);
+                        let who = account.as_ref().and_then(Value::as_str).and_then(person);
                         x.insert("who".into(), who.unwrap_or(json!({ "kind": "person" })));
                     }
                 }
             }
         }
+    }
+    /// Who has a name on the page of this caller, now: those who did something in what it opens. For an owner, everybody. `None`: there are no
+    /// accounts, or it is an agent, which has no page.
+    async fn on_page(&self, sees: &Sees) -> Res<Option<OnPage>> {
+        if self.signin.is_none() || sees.space.is_some() {
+            return Ok(None);
+        }
+        let (access, spaces, sees) = (self.access.clone(), self.spaces.clone(), sees.clone());
+        aside(move || {
+            let all = access.known()?;
+            let theirs = match sees.person.as_ref().filter(|p| !p.owner) {
+                None => all.clone(),
+                Some(p) => {
+                    let mut there = HashSet::new();
+                    for id in &p.spaces {
+                        // One that does not open shows nobody.
+                        there.extend(spaces.get(id).and_then(|s| s.store.accounts(sees.t3)).unwrap_or_default());
+                    }
+                    // Of themselves they only read `you`.
+                    Arc::new(all.iter().filter(|(id, _)| **id != p.id && there.contains(*id)).map(|(id, k)| (id.clone(), k.clone())).collect())
+                }
+            };
+            Ok(Some(OnPage { all, theirs }))
+        })
+        .await
+    }
+    /// Has somebody on this page another name or role than `before`? What changed about the others is not news to a guest, not even that it did.
+    async fn renamed(&self, sees: &Sees, before: &mut OnPage) -> bool {
+        // When it cannot be read, the next change finds this one too.
+        let Ok(Some(now)) = self.on_page(sees).await else { return false };
+        let other = now.theirs.iter().any(|(id, k)| before.all.get(id).is_some_and(|b| b != k));
+        *before = now;
+        other
     }
     /// The rules of a space. A guest also hears whether they are the person that the space belongs to.
     fn rules(&self, s: &Space, sees: &Sees, mut rules: Value) -> Value {
@@ -256,7 +299,7 @@ impl App {
         }
     }
     /// Every space in one answer, each card and agent with the space it is in. Only for people, and to a guest only the spaces they open.
-    fn boards(&self, scope: &Scope, sees: &Sees) -> Res<Value> {
+    async fn boards(&self, scope: &Scope, sees: &Sees) -> Res<Value> {
         let (mut seq, mut rules, mut left, mut cards, mut agents, mut demos, mut bad) = (serde_json::Map::new(), serde_json::Map::new(), serde_json::Map::new(), vec![], vec![], vec![], scope.bad.clone());
         for s in &scope.spaces {
             // One that broke does not hide the others, and the page says which one is missing.
@@ -278,7 +321,7 @@ impl App {
             }
         }
         let rows = sees.only(self.spaces.list()?);
-        let mark = mark(&rows);
+        let mark = page_mark(mark(&rows), self.on_page(sees).await?.as_ref());
         let list: Vec<Value> = rows.into_iter().map(|r| json!({ "demo": demos.contains(&r.id), "broken": bad.contains(&r.id), "id": r.id, "name": r.name })).collect();
         let mut t3 = if sees.t3 { json!(self.t3.status(None)) } else { Value::Null };
         if sees.guest() && sees.t3 {
@@ -287,7 +330,7 @@ impl App {
         }
         let mut b = json!({ "seq": seq, "now": crate::util::now(), "locked": self.locked, "spaces": list, "list": mark, "rules": rules, "leftOut": left, "cards": cards, "agents": agents, "t3": t3 });
         sees.trim(&mut b);
-        self.sign(&mut b, sees);
+        let mut b = self.signed(sees, b).await;
         self.tell_who(&mut b, sees);
         Ok(b)
     }
@@ -384,6 +427,17 @@ impl App {
     fn still(&self, h: &HeaderMap, sees: &Sees) -> Option<bool> {
         self.caller(h).ok().map(|(_, now)| now.person == sees.person)
     }
+}
+/// Those whose names are on a page, and everybody.
+struct OnPage {
+    all: Names,
+    theirs: Names,
+}
+/// Is there anybody in it, of those that `App::sign` names, but whoever is looking?
+fn names_others(v: &Value, sees: &Sees) -> bool {
+    let me = sees.person.as_ref().map(|p| p.id.as_str());
+    let other = |x: &Value| BY.iter().filter_map(|k| x[*k]["id"].as_str()).chain(x[ACCOUNT].as_str()).any(|id| me != Some(id));
+    v.as_object().into_iter().flatten().any(|(_, all)| all.as_array().map_or_else(|| other(all), |l| l.iter().any(other)))
 }
 #[derive(serde::Serialize)]
 #[serde(untagged)]
@@ -510,15 +564,15 @@ impl<T: Send + Sync> axum::extract::FromRequest<T> for Input {
 
 // ---- API ----
 async fn board(State(a): S, Extension(scope): In, Extension(sees): E) -> Res<Json<Value>> {
-    if scope.all { a.boards(&scope, &sees) } else { a.board(scope.one()?, &sees) }.map(Json)
+    if scope.all { a.boards(&scope, &sees).await } else { a.board(scope.one()?, &sees).await }.map(Json)
 }
 async fn create(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Input(b): Input) -> Res<Response> {
-    Ok((StatusCode::CREATED, a.shown(&sees, scope.one()?.store.create(&who, &b)?)).into_response())
+    Ok((StatusCode::CREATED, a.shown(&sees, scope.one()?.store.create(&who, &b)?).await).into_response())
 }
 async fn edit(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok(a.shown(&sees, s.store.edit(&who, &id, &b)?).into_response())
+    Ok(a.shown(&sees, s.store.edit(&who, &id, &b)?).await.into_response())
 }
 async fn remove(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
     let s = scope.one()?;
@@ -529,22 +583,22 @@ async fn remove(Extension(scope): In, Extension(who): Extension<Actor>, Extensio
 async fn work(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok(a.shown(&sees, s.store.work(&who, &id, &b["step"])?).into_response())
+    Ok(a.shown(&sees, s.store.work(&who, &id, &b["step"])?).await.into_response())
 }
 async fn stop_work(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Response> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok(a.shown(&sees, s.store.stop_work(&who, &id)?).into_response())
+    Ok(a.shown(&sees, s.store.stop_work(&who, &id)?).await.into_response())
 }
 async fn comments(State(a): S, Extension(scope): In, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok(Json(a.signed(&sees, json!({ "comments": s.store.comments(&id)? }))))
+    Ok(Json(a.signed(&sees, json!({ "comments": s.store.comments(&id)? })).await))
 }
 async fn comment(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok((StatusCode::CREATED, Json(a.signed(&sees, json!({ "comment": s.store.comment(&who, &id, &b)? }))["comment"].take())).into_response())
+    Ok((StatusCode::CREATED, Json(a.signed(&sees, json!({ "comment": s.store.comment(&who, &id, &b)? })).await["comment"].take())).into_response())
 }
 async fn delete_comment(Extension(scope): In, Extension(sees): E, Path((id, n)): Path<(String, i64)>) -> Res<Json<Value>> {
     let s = scope.one()?;
@@ -556,11 +610,11 @@ async fn delete_comment(Extension(scope): In, Extension(sees): E, Path((id, n)):
 async fn history(State(a): S, Extension(scope): In, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok(Json(a.signed(&sees, json!({ "history": s.store.history(&id)? }))))
+    Ok(Json(a.signed(&sees, json!({ "history": s.store.history(&id)? })).await))
 }
 async fn archived(State(a): S, Extension(scope): In, Extension(sees): E, Query(q): Q) -> Res<Json<Value>> {
     let after = q.get("after").map_or(Ok(0), |a| a.parse()).map_err(|_| Fail(422, "bad_field", "after is a number.".into()))?;
-    Ok(Json(a.signed(&sees, scope.one()?.store.archived(q.get("search").map_or("", String::as_str), after)?)))
+    Ok(Json(a.signed(&sees, scope.one()?.store.archived(q.get("search").map_or("", String::as_str), after)?).await))
 }
 async fn archive_done(Extension(scope): In, Extension(who): Extension<Actor>) -> Res<Json<Value>> {
     Ok(Json(json!({ "archived": scope.one()?.store.archive_done(&who)? })))
@@ -568,15 +622,15 @@ async fn archive_done(Extension(scope): In, Extension(who): Extension<Actor>) ->
 async fn archive(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok(Json(a.card(&sees, &s.store.archive(&who, &id)?)))
+    Ok(Json(a.card(&sees, &s.store.archive(&who, &id)?).await))
 }
 async fn unarchive(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok(Json(a.card(&sees, &s.store.unarchive(&who, &id)?)))
+    Ok(Json(a.card(&sees, &s.store.unarchive(&who, &id)?).await))
 }
 async fn queue(State(a): S, Extension(scope): In, Extension(sees): E) -> Res<Json<Value>> {
-    Ok(Json(a.signed(&sees, json!({ "now": crate::util::now(), "cards": scope.one()?.store.queue()? }))))
+    Ok(Json(a.signed(&sees, json!({ "now": crate::util::now(), "cards": scope.one()?.store.queue()? })).await))
 }
 async fn take(State(a): S, Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Input(b): Input) -> Res<Json<Value>> {
     let s = scope.one()?;
@@ -587,7 +641,7 @@ async fn take(State(a): S, Extension(scope): In, Extension(who): Extension<Actor
     if let Some(id) = id {
         reach(s, &sees, id)?;
     }
-    Ok(Json(a.signed(&sees, json!({ "card": s.store.take(&who, id, &b["step"])? }))))
+    Ok(Json(a.signed(&sees, json!({ "card": s.store.take(&who, id, &b["step"])? })).await))
 }
 async fn rules(State(a): S, Extension(scope): In, Extension(sees): E) -> Res<Json<Value>> {
     let s = scope.one()?;
@@ -660,7 +714,7 @@ async fn mcp_door(State(a): S, Extension(scope): In, Extension(who): Extension<A
     if !matches!(who, Actor::Agent(_)) {
         return Err(no_key());
     }
-    Ok(match mcp::answer(&a, scope.one()?, &who, &sees, &m) {
+    Ok(match mcp::answer(&a, scope.one()?, &who, &sees, &m).await {
         Some(v) => Json(v).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
     })
@@ -670,6 +724,13 @@ async fn mcp_door(State(a): S, Extension(scope): In, Extension(who): Extension<A
 fn mark(rows: &[Row]) -> String {
     let all: Vec<_> = rows.iter().map(|r| (&r.id, &r.name)).collect();
     crate::util::sha(&json!(all).to_string())[..12].into()
+}
+/// And with the names that are on the page: one may have changed while it was not listening. Without accounts it is the list alone.
+fn page_mark(list: String, on_page: Option<&OnPage>) -> String {
+    let Some(names) = on_page else { return list };
+    let mut names: Vec<_> = names.theirs.iter().map(|(id, k)| (id, &k.name, k.role)).collect();
+    names.sort_unstable();
+    crate::util::sha(&json!([list, names]).to_string())[..12].into()
 }
 /// Where each space was when the page last read it: `12`, or `main:12,studio:7` for all of them.
 /// `None`: the spaces are not the same any more, or the number makes no sense.
@@ -692,8 +753,9 @@ async fn live(State(a): S, Extension(scope): In, Extension(sees): E, h: HeaderMa
     let known = sees.clone();
     let list = move || spaces.list().map(|l| mark(&known.only(l)));
     let listed = list()?;
+    let mut on_page = a.on_page(&sees).await?;
     if let Some(read) = q.get("list").filter(|_| scope.all) {
-        changed |= *read != listed;
+        changed |= *read != page_mark(listed.clone(), on_page.as_ref());
     }
     // Now that the line listens: what changed since the guard looked would not be news to it.
     changed |= !a.still(&h, &sees).ok_or_else(sign_in_first)?;
@@ -724,10 +786,9 @@ async fn live(State(a): S, Extension(scope): In, Extension(sees): E, h: HeaderMa
     let (ids, all): (Vec<String>, bool) = (scope.spaces.iter().map(|s| s.id.clone()).collect(), scope.all);
     // The line must not keep a deleted space open.
     drop(scope);
-    let (who, app) = (sees.clone(), a.clone());
+    let who = sees.clone();
     let change = move |at: &[i64], n: usize, mut v: Value| {
         who.trim(&mut v);
-        app.sign(&mut v, &who);
         let id = if all {
             v["space"] = json!(ids[n]);
             ids.iter().zip(at).map(|(id, s)| format!("{id}:{s}")).collect::<Vec<_>>().join(",")
@@ -746,7 +807,8 @@ async fn live(State(a): S, Extension(scope): In, Extension(sees): E, h: HeaderMa
             for m in l {
                 at[n] = m.body["seq"].as_i64().unwrap_or(at[n]);
                 if sees.hears(&m) {
-                    yield Ok(change(&at, n, m.body));
+                    let said = a.signed(&sees, m.body).await;
+                    yield Ok(change(&at, n, said));
                 }
             }
         }
@@ -755,7 +817,12 @@ async fn live(State(a): S, Extension(scope): In, Extension(sees): E, h: HeaderMa
             tokio::select! {
                 biased;
                 // Whoever lost access with the board open stops receiving, and whoever got other rights reads the board again.
-                _ = people.changed() => match a.still(&h, &sees) { Some(true) => {}, Some(false) => { yield reload(); return } None => return },
+                // So does whoever has a name before them that is another one now.
+                _ = people.changed() => match a.still(&h, &sees) {
+                    Some(true) => if let Some(before) = &mut on_page { if a.renamed(&sees, before).await { yield reload(); return } },
+                    Some(false) => { yield reload(); return }
+                    None => return,
+                },
                 _ = check.tick() => if a.caller(&h).is_err() { return },
                 // The page of the person shows the spaces themselves.
                 r = changes.changed(), if all => {
@@ -771,7 +838,8 @@ async fn live(State(a): S, Extension(scope): In, Extension(sees): E, h: HeaderMa
                         if s > at[n] {
                             at[n] = s;
                             if sees.hears(&m) {
-                                yield Ok(change(&at, n, m.body));
+                                let said = a.signed(&sees, m.body).await;
+                                yield Ok(change(&at, n, said));
                             }
                         }
                     }
@@ -1171,4 +1239,48 @@ pub fn background(a: &Arc<App>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::people::By;
+    fn with_accounts() -> App {
+        let access = Arc::new(Access::open(None).unwrap());
+        let spaces = Arc::new(Spaces::open(None, access.clone(), false, false).unwrap());
+        let (rest, public, owner) = (Duration::from_secs(30), "board.example".to_string(), crate::client::owner);
+        let config = crate::t3::Config { token: None, candidates: vec![], cli: None, port: 0, every: rest, look_again: rest, machines: rest, slowest: rest, public: Some(public.clone()), owner };
+        let t3 = Arc::new(T3::new(config, spaces.clone(), access.clone()).unwrap());
+        let signin = signin::Config { issuer: "https://accounts.example".into(), client: "board".into(), secret: "made-up".into(), public: public.clone(), owner };
+        App::new(spaces, access, t3, Hosts { port: 0, extra: None, public: Some(public) }, true).with_sign_in(SignIn::new(signin).unwrap(), false).unwrap()
+    }
+    /// All the answers have only one thread here, so nothing at all would move if the comparing were on it.
+    #[tokio::test]
+    async fn the_others_go_on_while_the_names_are_compared() {
+        let a = Arc::new(with_accounts());
+        let [ana, bo] = ["ana@example.com", "bo@example.com"].map(|who| a.access.set_person(who, true, false, &[], By::Terminal).unwrap());
+        let card = json!({ "card": { "madeBy": { "kind": "person", "id": ana.id } } });
+        let sees = |p: &Person| Sees { t3: true, space: None, person: Some(p.clone()) };
+        // Holds up the comparing for a second.
+        let (holds, held) = std::sync::mpsc::channel();
+        let b = a.clone();
+        let slow = std::thread::spawn(move || {
+            let _looks = lock(&b.access.looks.0);
+            holds.send(()).unwrap();
+            std::thread::sleep(Duration::from_secs(1));
+        });
+        held.recv().unwrap();
+        let start = Instant::now();
+        let (b, his, asked) = (a.clone(), sees(&bo), card.clone());
+        let named = tokio::spawn(async move { b.signed(&his, asked).await });
+        let (b, hers) = (a.clone(), sees(&ana));
+        let listed = tokio::spawn(async move { b.on_page(&hers).await.unwrap().unwrap().theirs.len() });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Who made it themselves does not need a name, and does not wait for one either.
+        assert_eq!(a.signed(&sees(&ana), card).await["card"]["madeBy"], json!({ "kind": "you" }));
+        assert!(!named.is_finished() && !listed.is_finished() && start.elapsed() < Duration::from_millis(700), "{:?}", start.elapsed());
+        assert_eq!(named.await.unwrap()["card"]["madeBy"], json!({ "kind": "person", "name": "ana", "role": "owner" }));
+        assert_eq!(listed.await.unwrap(), 2);
+        slow.join().unwrap();
+    }
 }
