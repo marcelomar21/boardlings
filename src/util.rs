@@ -16,6 +16,9 @@ pub fn now() -> String {
 pub fn now_s() -> i64 {
     OffsetDateTime::now_utc().unix_timestamp()
 }
+pub fn now_ms() -> i64 {
+    (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+}
 pub fn seconds_of(iso: &str) -> Option<i64> {
     OffsetDateTime::parse(iso, &Rfc3339).ok().map(|t| t.unix_timestamp())
 }

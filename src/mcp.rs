@@ -1,5 +1,6 @@
 //! MCP for agents (Streamable HTTP, no session). The key says who is calling.
-use crate::http::{App, Sees};
+use crate::http::{reach, App, Sees};
+use crate::spaces::Space;
 use crate::store::{Actor, Column, Fail, Res};
 use serde_json::{json, Value};
 
@@ -32,7 +33,7 @@ fn tools() -> Value {
         tool("work_stop", "Stop working on a card without finishing it.", json!({ "id": id }), &["id"], false)
     ])
 }
-fn run(a: &App, who: &Actor, sees: Sees, name: &str, args: &Value) -> Res<Value> {
+fn run(a: &App, space: &Space, who: &Actor, sees: &Sees, name: &str, args: &Value) -> Res<Value> {
     let bad = |m: String| Err(Fail(422, "bad_arguments", m));
     let list = tools();
     let Some(tool) = list.as_array().into_iter().flatten().find(|t| t["name"] == name) else { return bad("This tool does not exist.".into()) };
@@ -47,7 +48,7 @@ fn run(a: &App, who: &Actor, sees: Sees, name: &str, args: &Value) -> Res<Value>
     }
     let id = args["id"].as_str().unwrap_or("");
     if sent.contains_key("id") {
-        a.reach(sees, id)?;
+        reach(space, sees, id)?;
     }
     let mut fields = args.clone();
     if let Some(o) = fields.as_object_mut() {
@@ -60,7 +61,7 @@ fn run(a: &App, who: &Actor, sees: Sees, name: &str, args: &Value) -> Res<Value>
                 c => Some(serde_json::from_value::<Column>(c.clone()).or_else(|_| bad("The column is you, next, working, waiting or done.".into()).map(|_: Value| Column::You))?),
             };
             let search = args["search"].as_str().unwrap_or("").to_lowercase();
-            let mut b = a.board(sees)?;
+            let mut b = a.board(space, sees)?;
             if let Some(cards) = b["cards"].as_array_mut() {
                 cards.retain(|c| {
                     let there = column.map_or(c["column"] != "done", |w| c["column"] == json!(w));
@@ -69,19 +70,19 @@ fn run(a: &App, who: &Actor, sees: Sees, name: &str, args: &Value) -> Res<Value>
             }
             return Ok(json!({ "now": b["now"], "cards": b["cards"], "agents": b["agents"] }));
         }
-        "card_add" => a.store.create(who, &fields)?,
-        "card_update" => a.store.edit(id, &fields)?,
+        "card_add" => space.store.create(who, &fields)?,
+        "card_update" => space.store.edit(id, &fields)?,
         "card_done" => {
             fields["column"] = json!("done");
-            a.store.edit(id, &fields)?
+            space.store.edit(id, &fields)?
         }
-        "work_start" => a.store.work(who, id, &args["step"])?,
-        _ => a.store.stop_work(who, id)?,
+        "work_start" => space.store.work(who, id, &args["step"])?,
+        _ => space.store.stop_work(who, id)?,
     };
     Ok(json!(c))
 }
 /// `None` for a notification, which has no answer.
-pub fn answer(a: &App, who: &Actor, sees: Sees, m: &Value) -> Option<Value> {
+pub fn answer(a: &App, space: &Space, who: &Actor, sees: &Sees, m: &Value) -> Option<Value> {
     let error = |id: &Value, code: i64, message: &str| Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }));
     let Some(id) = m.get("id") else { return if m["method"].is_string() { None } else { error(&Value::Null, -32600, "Send one JSON-RPC message.") } };
     let ok = |r: Value| Some(json!({ "jsonrpc": "2.0", "id": id, "result": r }));
@@ -93,7 +94,7 @@ pub fn answer(a: &App, who: &Actor, sees: Sees, m: &Value) -> Option<Value> {
         }
         "ping" => ok(json!({})),
         "tools/list" => ok(json!({ "tools": tools() })),
-        "tools/call" => ok(match run(a, who, sees, m["params"]["name"].as_str().unwrap_or(""), &m["params"]["arguments"]) {
+        "tools/call" => ok(match run(a, space, who, sees, m["params"]["name"].as_str().unwrap_or(""), &m["params"]["arguments"]) {
             Ok(v) => json!({ "content": [{ "type": "text", "text": v.to_string() }], "structuredContent": v, "isError": false }),
             Err(Fail(_, code, text)) => json!({ "content": [{ "type": "text", "text": format!("{text} ({code})") }], "isError": true }),
         }),

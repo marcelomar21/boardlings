@@ -71,6 +71,14 @@ jobs:
         run: |
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
+      - name: The first published version, to go from it and back to it
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL --proto '=https' -o "$RUNNER_TEMP/old.tar.gz" https://github.com/marcelomar21/boardlings/releases/download/v0.1.0/boardlings-linux-x64.tar.gz
+          echo "1a0272593eb1f6a270bf1e8b58238bfacc55a71092562006607609f52a59e2b1  $RUNNER_TEMP/old.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/old"
+          tar -xzf "$RUNNER_TEMP/old.tar.gz" -C "$RUNNER_TEMP/old"
+          echo "BOARDLINGS_OLD=$RUNNER_TEMP/old/boardlings" >>"$GITHUB_ENV"
       - run: cargo test --locked --no-fail-fast
       - name: Page tests
         if: runner.os == 'Linux' && hashFiles('tests-ui/run.mjs') != ''

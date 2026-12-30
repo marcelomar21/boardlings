@@ -1,5 +1,5 @@
 // The only file that talks to the server. The contract is docs/api.md.
-//   load()                              the whole board
+//   load()                              every space, in one answer
 //   listen({ change, reload, status })  live events, with reconnection
 //   ask(method, path, body)             reads and writes; rejects with a RequestError
 
@@ -7,8 +7,21 @@ export class RequestError extends Error {
   constructor(status, code, message) { super(message || code || "Request failed"); this.status = status; this.code = code || null; this.said = message || null; }
 }
 
+/** Two spaces may use the same id: the example does. On the page an id has its space in front, and `own` is the one the server knows. */
+const inSpace = (space, id) => space + "/" + id;
+const tagAgent = (agent, space) => ({ ...agent, id: inSpace(space, agent.id), own: agent.id, space, card: agent.card && inSpace(space, agent.card) });
+const tagCard = (card, space) => ({ ...card, id: inSpace(space, card.id), own: card.id, space, agent: card.agent && tagAgent(card.agent, space) });
+/** The card a write answers with: the request already knew the space. */
+export const cardIn = tagCard;
+function tagEvent(event) {
+  const { space, card, agent, id } = event;
+  if (!space) return event;
+  return { ...event, ...(card && { card: tagCard(card, space) }), ...(agent && { agent: tagAgent(agent, space) }), ...(id != null && { id: inSpace(space, id) }) };
+}
+export const inTheSpace = (path, space) => path + "?space=" + encodeURIComponent(space);
+
 export class Source {
-  constructor() { this.stream = null; this.seq = null; this.drops = 0; this.timer = null; this.turn = Promise.resolve(); this.reading = 0; this.held = []; this.open = null; this.reopen = null; this.leaving = null; this.resting = false; }
+  constructor() { this.stream = null; this.seq = {}; /* the last number of each space */ this.list = ""; /* which spaces there were */ this.drops = 0; this.timer = null; this.turn = Promise.resolve(); this.reading = 0; this.held = []; this.open = null; this.reopen = null; this.leaving = null; this.resting = false; }
 
   async ask(method, path, body) {
     const read = method === "GET";
@@ -29,19 +42,19 @@ export class Source {
   /** One read at a time. Events that arrive meanwhile wait, and go in only if they are newer than the snapshot. */
   load() {
     this.reading++;
-    const read = this.turn.then(async () => { const board = await this.ask("GET", "/api/board"); this.seq = board.seq; return board; });
+    const read = this.turn.then(async () => { const board = await this.ask("GET", "/api/board?space=all"); this.seq = { ...board.seq }; this.list = board.list; return { ...board, cards: (board.cards || []).map((x) => tagCard(x, x.space)), agents: (board.agents || []).map((x) => tagAgent(x, x.space)) }; });
     this.turn = read.catch(() => {}).then(() => { setTimeout(() => { if (!--this.reading) this.release(); }, 0); }); // after the page applies the snapshot
     return read;
   }
-  release() { for (const event of this.held.splice(0)) if (!(event.seq <= this.seq)) this.deliver(event); }
-  deliver(event) { if (event.seq != null) this.seq = event.seq; this.on.change(event); }
+  release() { for (const event of this.held.splice(0)) if (!(event.seq <= this.seq[event.space])) this.deliver(event); }
+  deliver(event) { if (event.seq != null) this.seq[event.space] = event.seq; this.on.change(tagEvent(event)); }
 
   /** One connection at a time. After a drop it waits 1, 2, 4… up to 30 s; the count resets after 20 s of steady line. */
   listen(on) {
     this.on = on;
     const open = this.open = () => {
       this.timer = null;
-      const stream = (this.stream = new EventSource("/api/live?since=" + encodeURIComponent(this.seq ?? "")));
+      const stream = (this.stream = new EventSource("/api/live?space=all&since=" + encodeURIComponent(Object.entries(this.seq).map((x) => x.join(":")).join(",")) + (this.list ? "&list=" + this.list : "")));
       let steady = null;
       const drop = () => { clearTimeout(steady); stream.close(); return this.stream === stream; };
       stream.onopen = () => { on.status("live"); steady = setTimeout(() => { this.drops = 0; }, 20000); };

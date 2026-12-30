@@ -1,0 +1,20 @@
+-- What the published 0.1.0 leaves in board.db, as text: three made-up cards and one key. The digest of the key is put in by the test.
+CREATE TABLE cards(ord INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, source TEXT NOT NULL, data TEXT NOT NULL, maker TEXT);
+INSERT INTO cards VALUES(11,'rhn4dnoqvi72kzlo','you','{"id":"rhn4dnoqvi72kzlo","source":"you","title":"Water the plants","note":"Twice a week.","column":"next","project":"garden","link":null,"pulls":[],"agent":null,"reason":null,"readOnly":false,"createdAt":"2026-12-29T23:38:00.33Z","updatedAt":"2026-12-29T23:38:00.33Z","doneAt":null,"version":1}',NULL);
+INSERT INTO cards VALUES(12,'h5c7okpguvh2y23q','you','{"id":"h5c7okpguvh2y23q","source":"you","title":"Pick the paper","note":"","column":"you","project":null,"link":null,"pulls":[],"agent":null,"reason":null,"readOnly":false,"createdAt":"2026-12-29T23:38:00.344Z","updatedAt":"2026-12-29T23:38:00.344Z","doneAt":null,"version":1}',NULL);
+INSERT INTO cards VALUES(13,'zbgpwqiktoybc3dm','agent','{"id":"zbgpwqiktoybc3dm","source":"agent","title":"Sort the seeds","note":"","column":"next","project":null,"link":null,"pulls":[],"agent":null,"reason":null,"readOnly":false,"createdAt":"2026-12-29T23:38:00.391Z","updatedAt":"2026-12-29T23:38:00.391Z","doneAt":null,"version":1}','builder');
+CREATE TABLE agents(id TEXT PRIMARY KEY, source TEXT NOT NULL, data TEXT NOT NULL);
+CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT, body TEXT NOT NULL);
+INSERT INTO events VALUES(15,NULL,'{"at":"2026-12-29T23:38:00.303Z","type":"reset"}');
+INSERT INTO events VALUES(16,'you','{"at":"2026-12-29T23:38:00.33Z","card":{"agent":null,"column":"next","createdAt":"2026-12-29T23:38:00.33Z","doneAt":null,"id":"rhn4dnoqvi72kzlo","link":null,"note":"Twice a week.","project":"garden","pulls":[],"readOnly":false,"reason":null,"source":"you","title":"Water the plants","updatedAt":"2026-12-29T23:38:00.33Z","version":1},"type":"created"}');
+INSERT INTO events VALUES(17,'you','{"at":"2026-12-29T23:38:00.344Z","card":{"agent":null,"column":"you","createdAt":"2026-12-29T23:38:00.344Z","doneAt":null,"id":"h5c7okpguvh2y23q","link":null,"note":"","project":null,"pulls":[],"readOnly":false,"reason":null,"source":"you","title":"Pick the paper","updatedAt":"2026-12-29T23:38:00.344Z","version":1},"type":"created"}');
+INSERT INTO events VALUES(18,'agent','{"at":"2026-12-29T23:38:00.391Z","card":{"agent":null,"column":"next","createdAt":"2026-12-29T23:38:00.391Z","doneAt":null,"id":"zbgpwqiktoybc3dm","link":null,"note":"","project":null,"pulls":[],"readOnly":false,"reason":null,"source":"agent","title":"Sort the seeds","updatedAt":"2026-12-29T23:38:00.391Z","version":1},"type":"created"}');
+CREATE TABLE touched(id TEXT PRIMARY KEY);
+CREATE TABLE settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);
+INSERT INTO settings VALUES('demo','off');
+CREATE TABLE keys(hash TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, created TEXT NOT NULL, t3 INTEGER NOT NULL DEFAULT 0);
+INSERT INTO keys VALUES('digest','builder','2026-12-29T23:38:00.354Z',0);
+CREATE TABLE sessions(hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+CREATE TABLE access_key(one INTEGER PRIMARY KEY CHECK(one=1), hash TEXT NOT NULL);
+INSERT INTO sqlite_sequence VALUES('cards',13);
+INSERT INTO sqlite_sequence VALUES('events',18);

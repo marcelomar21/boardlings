@@ -4,9 +4,9 @@
 
 **Um painel vivo para os seus agentes de código.** Cada conversa em andamento no [T3 Code](https://github.com/pingdotgg/t3code) vira um cartão, com um bonequinho trabalhando nele. Você vê de relance quem trabalha, quem espera e quem precisa de você.
 
-[![O painel em movimento, com agentes inventados: os bonequinhos levam os cartões de uma coluna para outra, e um espera resposta](docs/media/demo.webp)](docs/media/demo.mp4)
+![O painel em movimento, com agentes inventados: os bonequinhos levam os cartões de uma coluna para outra, e um espera resposta](docs/media/demo.webp)
 
-[Veja o vídeo inteiro](docs/media/demo.mp4) (20 segundos, sem som).
+[Baixe o vídeo](https://github.com/marcelomar21/boardlings/raw/main/docs/media/demo.mp4) (MP4, 20 segundos, sem som).
 
 Ele roda no seu computador. Sem conta, sem nuvem, sem telemetria.
 
@@ -50,6 +50,20 @@ boardlings key new meu-agente
 
 Aponte o agente para `http://127.0.0.1:4747/mcp`, com a chave no cabeçalho `Authorization: Bearer <chave>`. Se a porta 4747 estiver ocupada, o painel usa a próxima livre: `boardlings status` mostra qual. O agente vê e muda os cartões do painel, menos os que vieram do T3 Code: para isso, crie a chave com `--with-t3`. Os detalhes estão em [docs/api.md](docs/api.md) (em inglês).
 
+## Mais de um espaço
+
+Separe casa e trabalho: cada espaço é um painel próprio, com cartões, agentes e arquivo próprios.
+
+```sh
+boardlings space new "Studio"                 # mostra o id: studio
+boardlings key new meu-agente --space studio  # este agente só abre esse espaço
+boardlings space list
+boardlings space rename studio "Gráfica"
+boardlings space delete studio                # pergunta antes; cartões e chaves vão junto
+```
+
+Com dois ou mais, eles aparecem no topo do painel, com quantos cartões estão com você em cada um. **Tudo** junta os espaços, só para você: um agente nunca vê outro espaço, nem sabe que ele existe. Os cartões que você já tinha ficam no espaço principal. Em **T3 Code** você escolhe para onde vai cada projeto; os outros vão para o principal.
+
 ## Privacidade
 
 - O painel só escuta em `127.0.0.1`: outros computadores não chegam a ele. Outras contas deste mesmo computador chegam: se ele é compartilhado, pare o painel e abra com `boardlings --require-key`.
@@ -84,6 +98,8 @@ Pare o Boardlings primeiro e escolha um:
 boardlings uninstall          # mantém seus cartões
 boardlings uninstall --purge  # apaga seus cartões também
 ```
+
+A versão 0.1.0 não conhece os espaços: se você voltar a ela, o `--purge` dela deixa os arquivos `space-*.db` na pasta que mostrar. Apague-os você.
 
 Os dois apagam o programa e as linhas que o instalador pôs no arquivo do seu shell. No Windows, `%LOCALAPPDATA%\Boardlings\bin` continua no PATH: tire nas variáveis de ambiente da sua conta.
 

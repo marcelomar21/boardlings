@@ -25,6 +25,7 @@ cargo run -- demo                     # an example board; nothing is saved
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+node tests-ui/run.mjs                 # the page, in a Chromium found on your computer
 sh scripts/test-install.sh            # only if you changed install.sh
 ```
 

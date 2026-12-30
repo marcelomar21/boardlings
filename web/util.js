@@ -70,6 +70,11 @@ export function externalLink(url, props, ...children) {
   return href ? h("a", { ...props, href, target: "_blank", rel: "noopener noreferrer" }, ...children) : null;
 }
 
+/** What the browser remembers between visits. In private mode it may refuse: then nothing is remembered. */
+export const memory = {
+  get(key) { try { return localStorage.getItem("boardlings-" + key); } catch { return null; } },
+  set(key, value) { try { localStorage.setItem("boardlings-" + key, value); } catch { /* see above */ } },
+};
 export const plain = (s) => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 export const byId = (id) => document.getElementById(id);
 

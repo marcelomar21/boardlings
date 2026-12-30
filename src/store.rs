@@ -1,6 +1,6 @@
 //! The domain: every change goes through here, becomes a numbered event and only then reaches the page.
 use crate::util::{self, clip, lock};
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -103,6 +103,10 @@ pub struct Card {
     pub updated_at: String,
     pub done_at: Option<String>,
     pub version: i64,
+    /// The T3 Code project it came from, by id. It decides the space, and only `put` writes it: it never leaves the server.
+    /// Version 0.1.0 does not know it, so a card that it wrote or changed is left without one.
+    #[serde(default, skip_serializing)]
+    pub t3_project: Option<String>,
 }
 impl Card {
     pub fn new(id: String, source: Source, title: String, column: Column) -> Self {
@@ -123,11 +127,12 @@ impl Card {
             done_at: (column == Column::Done).then(|| now.clone()),
             updated_at: now,
             version: 1,
+            t3_project: None,
         }
     }
     /// The same to someone looking at the board: when it was made or last touched does not count.
     fn looks_like(&self, o: &Card) -> bool {
-        Card { created_at: o.created_at.clone(), updated_at: o.updated_at.clone(), version: o.version, ..self.clone() } == *o
+        Card { created_at: o.created_at.clone(), updated_at: o.updated_at.clone(), version: o.version, t3_project: o.t3_project.clone(), ..self.clone() } == *o
     }
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -213,7 +218,11 @@ fn card(t: &Connection, id: &str) -> Res<Card> {
     find(t, id)?.ok_or(Fail(404, "not_found", "This card does not exist.".into()))
 }
 fn put(t: &Transaction, c: &Card) -> Res<()> {
-    t.execute("INSERT INTO cards(id,source,data) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET data=?3", params![c.id, c.source.key(), serde_json::to_string(c)?])?;
+    let mut data = serde_json::to_value(c)?;
+    if let Some(p) = &c.t3_project {
+        data["t3Project"] = json!(p);
+    }
+    t.execute("INSERT INTO cards(id,source,data) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET data=?3", params![c.id, c.source.key(), data.to_string()])?;
     Ok(())
 }
 fn agent(t: &Connection, id: &str) -> Res<Option<Agent>> {
@@ -324,10 +333,16 @@ fn writable(c: &Card) -> Res<()> {
 impl Store {
     /// `None` keeps the board in memory only.
     pub fn open(path: Option<&Path>) -> rusqlite::Result<Self> {
-        let c = match path {
+        Self::ready(match path {
             Some(p) => Connection::open(p)?,
             None => Connection::open_in_memory()?,
-        };
+        })
+    }
+    /// Never makes the file: one that is missing is an error, not an empty board.
+    pub fn open_existing(path: &Path) -> rusqlite::Result<Self> {
+        Self::ready(Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?)
+    }
+    fn ready(c: Connection) -> rusqlite::Result<Self> {
         c.execute_batch(
             "PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;
              CREATE TABLE IF NOT EXISTS cards(ord INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, source TEXT NOT NULL, data TEXT NOT NULL);
@@ -339,6 +354,11 @@ impl Store {
         // The agent that made the card. Empty for the others, and for cards from before this column.
         add_column(&c, "cards", "maker", "TEXT")?;
         Ok(Self { con: Mutex::new(c), live: broadcast::channel(256).0 })
+    }
+    /// A space made by hand starts empty, and its events do not start at 1: see `spaces::first_number`.
+    pub fn begin(&self) -> Res<()> {
+        lock(&self.con).execute("INSERT INTO sqlite_sequence(name,seq) VALUES('events',?1)", [crate::spaces::first_number()])?;
+        self.set("demo", "off")
     }
     /// A change happens whole or not at all, and is announced only once stored. The announcement leaves with the lock
     /// still held, so the channel follows the order of the numbers.
@@ -543,16 +563,19 @@ impl Store {
             let mut busy = HashSet::new();
             for mut c in cards {
                 match old.remove(&c.id) {
-                    Some(o) => save(t, evs, &o, &mut c)?,
-                    None => {
-                        put(t, &c)?;
-                        event(t, evs, Some(source), "created", json!({ "card": c }))?;
+                    Some(o) => {
+                        save(t, evs, &o, &mut c)?;
+                        // Not in what `save` compares: nobody sees it.
+                        if c.t3_project != o.t3_project {
+                            t.execute("UPDATE cards SET data=json_set(data,'$.t3Project',?2) WHERE id=?1", params![c.id, c.t3_project])?;
+                        }
+                        if let Some(w) = c.agent.clone() {
+                            put_agent(t, evs, source, &Agent { worker: w, card: Some(c.id.clone()), seen_at: c.updated_at.clone() })?;
+                        }
                     }
+                    None => arrive(t, evs, &c)?,
                 }
-                if let Some(w) = c.agent {
-                    busy.insert(w.id.clone());
-                    put_agent(t, evs, source, &Agent { worker: w, card: Some(c.id), seen_at: c.updated_at })?;
-                }
+                busy.extend(c.agent.map(|w| w.id));
             }
             for id in old.into_keys() {
                 t.execute("DELETE FROM cards WHERE id=?1", [&id])?;
@@ -568,6 +591,72 @@ impl Store {
             }
             Ok(())
         })
+    }
+    // ---- conversations that change spaces ----
+    // The old space keeps no trace: a `removed` event would name the card, and older events quote it. Those of the other
+    // conversations go too, and an open page reads the board again.
+    /// Lets go of the cards that are in another space now, by id.
+    pub fn let_go(&self, ids: &HashSet<String>) -> Res<()> {
+        let mut any = false;
+        self.change(|t, evs| {
+            let mut q = t.prepare("SELECT id FROM cards WHERE source='t3' UNION SELECT coalesce(body->>'$.card.id', body->>'$.agent.id', body->>'$.id') FROM events WHERE source='t3'")?;
+            let here = q.query_map([], |r| r.get::<_, Option<String>>(0))?.collect::<Result<Vec<_>, _>>()?;
+            for id in here.iter().flatten().filter(|id| ids.contains(*id)) {
+                any = true;
+                t.execute("DELETE FROM cards WHERE id=?1", [id])?;
+                t.execute("DELETE FROM agents WHERE id=?1", [id])?;
+            }
+            if any {
+                forget_t3_events(t, evs)?;
+            }
+            Ok(())
+        })?;
+        if any {
+            self.settle()?;
+        }
+        Ok(())
+    }
+    /// Takes out the cards of a T3 Code project, to give them to another space.
+    pub fn take_project(&self, project: &str) -> Res<Vec<Card>> {
+        let cards = self.change(|t, evs| {
+            let cards: Vec<Card> = all(t, "SELECT data FROM cards WHERE source='t3' AND data->>'$.t3Project'=?1 ORDER BY ord", [project])?;
+            for c in &cards {
+                t.execute("DELETE FROM cards WHERE id=?1", [&c.id])?;
+                t.execute("DELETE FROM agents WHERE id=?1", [&c.id])?;
+            }
+            // Even with no card left: the events do not say the project of a conversation that is gone.
+            forget_t3_events(t, evs)?;
+            Ok(cards)
+        })?;
+        self.settle()?;
+        Ok(cards)
+    }
+    pub fn adopt(&self, cards: &[Card]) -> Res<()> {
+        self.change(|t, evs| {
+            for c in cards.iter() {
+                if find(t, &c.id)?.is_none() {
+                    arrive(t, evs, c)?;
+                }
+            }
+            if evs.len() > BULK {
+                evs.clear();
+                event(t, evs, None, "reset", Value::Null)?;
+            }
+            Ok(())
+        })
+    }
+    /// Lets go of the T3 Code cards without a known project, which may belong to another space, and of every T3 Code event.
+    pub fn forget_strays(&self) -> Res<()> {
+        self.change(|t, evs| {
+            t.execute("DELETE FROM cards WHERE source='t3' AND data->>'$.t3Project' IS NULL", [])?;
+            t.execute("DELETE FROM agents WHERE source='t3' AND id NOT IN (SELECT id FROM cards)", [])?;
+            forget_t3_events(t, evs)
+        })?;
+        self.settle()
+    }
+    /// The write-ahead log would keep the old pages around.
+    fn settle(&self) -> Res<()> {
+        Ok(lock(&self.con).query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?)
     }
     /// The place being mirrored went quiet: its agents stop moving, the cards stay.
     pub fn mirror_away(&self, source: Source) -> Res<()> {
@@ -600,9 +689,7 @@ impl Store {
             }
             Ok(())
         })?;
-        // The write-ahead log would keep the old pages around.
-        lock(&self.con).query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-        Ok(())
+        self.settle()
     }
     /// Changes one example card from the script, unless someone already played with it.
     pub fn play(&self, id: &str, f: impl FnOnce(&mut Card)) -> Res<()> {
@@ -626,6 +713,21 @@ impl Store {
             }
         })
     }
+}
+/// Puts a card that comes from another place on the board, with whoever is on it.
+fn arrive(t: &Transaction, evs: &mut Events, c: &Card) -> Res<()> {
+    put(t, c)?;
+    event(t, evs, Some(c.source), "created", json!({ "card": c }))?;
+    match &c.agent {
+        Some(w) => put_agent(t, evs, c.source, &Agent { worker: w.clone(), card: Some(c.id.clone()), seen_at: c.updated_at.clone() }),
+        None => Ok(()),
+    }
+}
+fn forget_t3_events(t: &Transaction, evs: &mut Events) -> Res<()> {
+    if t.execute("DELETE FROM events WHERE source='t3'", [])? > 0 {
+        event(t, evs, None, "reset", Value::Null)?;
+    }
+    Ok(())
 }
 /// The example script leaves alone a card that a person or a real agent changed.
 fn touch(t: &Transaction, c: &Card) -> Res<()> {

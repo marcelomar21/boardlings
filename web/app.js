@@ -1,9 +1,9 @@
 // Start here: ties the server, the board and the panel together, and carries out what the person asks.
-import { Source, RequestError } from "/data.js";
-import { S, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName } from "/board.js";
+import { Source, RequestError, cardIn, inTheSpace } from "/data.js";
+import { S, current, here, showPick, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName } from "/board.js";
 import { mountPanel, openCard, openNew, openT3, refresh, explain } from "/panel.js";
 import { t, translate } from "/strings.js";
-import { h, byId } from "/util.js";
+import { h, byId, memory } from "/util.js";
 import * as gestures from "/choreography.js";
 import { toggle as toggleTheme } from "/theme.js";
 
@@ -25,7 +25,10 @@ async function leave() {
 function apply(board) {
   S.cards = new Map((board.cards || []).map((card) => [card.id, card]));
   S.agents = new Map((board.agents || []).map((agent) => [agent.id, agent]));
-  S.demo = !!board.demo;
+  S.spaces = board.spaces || [];
+  const wanted = S.loaded ? S.space : memory.get("space"), there = S.spaces.some((x) => x.id === wanted);
+  if (S.loaded && wanted !== null && !there) toast(t("spaceGone"));
+  S.space = there ? wanted : null;
   S.locked = !!board.locked;
   if (board.t3) S.t3 = board.t3;
   S.skew = (Date.parse(board.now) || Date.now()) - Date.now();
@@ -37,11 +40,12 @@ async function load() {
     apply(await source.load());
     S.stale = false;
     render(); refresh();
-    if (first && isPhone() && (S.demo || !count("you")) && count("working")) show("working");
+    if (first) showPick();
+    if (first && isPhone() && (S.spaces.some((x) => x.demo && here({ space: x.id })) || !count("you")) && count("working")) show("working");
     if (!listening) { listening = true; source.listen({ change: receive, reload: load, status }); if (document.hidden) source.hidden(true); }
   } catch (error) { failed(error); }
 }
-const count = (column) => [...S.cards.values()].filter((card) => card.column === column).length;
+const count = (column) => [...S.cards.values()].filter((card) => card.column === column && here(card)).length;
 function failed(error) {
   if (error.status === 401) return status("locked");
   if (!(error instanceof RequestError)) console.error(error);
@@ -97,6 +101,7 @@ function place(card, type, dropped) {
     }
     gesture(card.id, steps);
   }
+  if (!here(card)) return; // the number next to its space says enough
   const words = { title: card.title, column: columnName(card.column) };
   if (!old) say(t("sayCreated", words));
   else if (type === "sent_back") say(t("saySentBack", words));
@@ -105,7 +110,7 @@ function place(card, type, dropped) {
 function receive(event) {
   if (event.type === "reset") return load();
   const gone = event.id ?? (event.card || event.agent || {}).id;
-  if (event.type === "removed") { if (S.cards.delete(gone)) { say(t("sayRemoved")); render(); } }
+  if (event.type === "removed") { const card = S.cards.get(gone); if (S.cards.delete(gone)) { if (here(card)) say(t("sayRemoved")); render(); } }
   else if (event.type === "agent_gone") { S.agents.delete(gone); render(); }
   else {
     if (event.agent) S.agents.set(event.agent.id, event.agent);
@@ -116,22 +121,31 @@ function receive(event) {
 }
 
 // ---------- what the person does ----------
-const path = (id) => "/api/cards/" + encodeURIComponent(id);
+const path = ({ own, space }) => inTheSpace("/api/cards/" + encodeURIComponent(own), space);
 const actions = {
   open: openCard, t3: openT3, reload: load,
-  async create(values) { const card = await source.ask("POST", "/api/cards", clean(values)); place(card, "created"); return card; },
+  /** `null` shows every space. */
+  space(id) { S.space = id; memory.set("space", id ?? "all"); render(); showPick(); },
+  async create({ space, ...values }) {
+    const card = cardIn(await source.ask("POST", inTheSpace("/api/cards", space), clean(values)), space);
+    memory.set("last-space", space);
+    place(card, "created");
+    return card;
+  },
   async edit(id, changes, version) {
-    try { const card = await source.ask("PATCH", path(id), { ...changes, version }); place(card, "edited"); return card; }
+    const card = S.cards.get(id);
+    if (!card) throw new RequestError(404);
+    try { const now = cardIn(await source.ask("PATCH", path(card), { ...changes, version }), card.space); place(now, "edited"); return now; }
     catch (error) { if (error.status === 409 || error.status === 404) await load(); throw error; }
   },
-  async remove(id) { await source.ask("DELETE", path(id)); S.cards.delete(id); render(); },
+  async remove(id) { const card = S.cards.get(id); if (card) await source.ask("DELETE", path(card)); S.cards.delete(id); render(); },
   /** Shows at once, and goes back if the server refuses. */
   async move(id, column, dropped) {
     const card = S.cards.get(id);
     if (!card || card.readOnly || card.column === column) return false;
     const guess = { ...card, column, doneAt: column === "done" ? new Date(Date.now() + S.skew).toISOString() : null };
     place(guess, "moved", dropped);
-    try { place(await source.ask("PATCH", path(id), { column, version: card.version }), "moved"); return true; }
+    try { place(cardIn(await source.ask("PATCH", path(card), { column, version: card.version }), card.space), "moved"); return true; }
     catch (error) {
       if (S.cards.get(id) === guess) place(card, "moved");
       if (error.status === 401) status("locked");
@@ -146,12 +160,14 @@ const actions = {
     const back = card.column === "done" ? "next" : card.column, done = card.column !== "done";
     if (await actions.move(id, done ? "done" : "next") && done) toast(t("completed", { title: card.title.slice(0, 60) }), { action: { name: t("undo"), run: () => actions.move(id, back) } });
   },
-  async demo(on) { try { await source.ask("POST", "/api/demo", { on }); await load(); byId("board").focus(); } catch (error) { toast(explain(error), { bad: true }); } },
+  async demo(on) { try { await source.ask("POST", inTheSpace("/api/demo", current()), { on }); await load(); byId("board").focus(); } catch (error) { toast(explain(error), { bad: true }); } },
   async t3Find(origin) {
     const before = S.t3, answer = await source.ask("POST", "/api/t3/find", origin ? { origin } : {});
     if (S.t3 === before) S.t3 = answer; // an event that came meanwhile is newer than this answer
     render();
   },
+  async t3Projects() { return (await source.ask("GET", "/api/t3/projects")).projects; },
+  async t3Send(id, space) { return (await source.ask("POST", "/api/t3/projects", { id, space })).projects; },
   async t3Connect() { return source.ask("POST", "/api/t3/connect"); },
   async t3Disconnect() { const answer = await source.ask("POST", "/api/t3/disconnect"); await load(); return answer; },
 };

@@ -1,4 +1,4 @@
-use boardlings::{access::Access, client, client::Origin, demo::Demo, http, net, paths, shell, store::Fail, store::Source, store::Store, t3, util};
+use boardlings::{access::Access, access::MAIN, client, client::Origin, http, net, paths, shell, spaces, spaces::Spaces, store::Fail, t3, util};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -13,9 +13,14 @@ Works with T3 Code. Not affiliated with or endorsed by T3 Code.
   boardlings demo               open an example board; nothing is saved
   boardlings status             what is running and what is connected
   boardlings disconnect         disconnect T3 Code and delete its cards
-  boardlings key new <name>     create a key for an agent; --with-t3 lets it see the T3 Code cards
+  boardlings key new <name>     create a key for an agent; --with-t3 lets it see the T3 Code cards,
+                                --space <id> puts it in another space
   boardlings key list           list the keys
   boardlings key revoke <name>  end a key
+  boardlings space new <name>   create a space: a board apart, with its own cards and agents
+  boardlings space list         list the spaces and their ids
+  boardlings space rename <id> <name>
+  boardlings space delete <id>  delete a space, its cards and its keys; asks first
   boardlings uninstall          delete the program; --purge also deletes your data
 
 Options for boardlings and boardlings demo:
@@ -48,6 +53,7 @@ struct Options {
     new_key: bool,
     purge: bool,
     with_t3: bool,
+    space: Option<String>,
     words: Vec<String>,
 }
 fn read(args: impl Iterator<Item = String>) -> Out<Options> {
@@ -68,6 +74,7 @@ fn read(args: impl Iterator<Item = String>) -> Out<Options> {
             "--new-access-key" => o.new_key = true,
             "--purge" => o.purge = true,
             "--with-t3" => o.with_t3 = true,
+            "--space" => o.space = Some(value("the id of a space")?),
             "--help" | "-h" => o.words = vec!["help".into()],
             "--version" | "-V" => o.words = vec!["version".into()],
             n if n.starts_with('-') => return Err(format!("Unknown option: {n}. See boardlings --help.")),
@@ -97,7 +104,10 @@ async fn main() -> ExitCode {
 async fn run(o: Options) -> Out<()> {
     let words: Vec<&str> = o.words.iter().map(String::as_str).collect();
     let serves = matches!(words.as_slice(), [] | ["demo"]);
-    if !serves && (o.host.is_some() || o.public.is_some() || o.port.is_some() || o.no_open || o.require_key || o.new_key) || (o.purge && words != ["uninstall"]) || (o.with_t3 && !matches!(words.as_slice(), ["key", "new", _])) {
+    if !serves && (o.host.is_some() || o.public.is_some() || o.port.is_some() || o.no_open || o.require_key || o.new_key)
+        || (o.purge && words != ["uninstall"])
+        || ((o.with_t3 || o.space.is_some()) && !matches!(words.as_slice(), ["key", "new", _]))
+    {
         return Err("This option does not go with this command. See boardlings --help.".into());
     }
     match words.as_slice() {
@@ -106,15 +116,21 @@ async fn run(o: Options) -> Out<()> {
         ["status"] => status(),
         ["disconnect"] => disconnect().await,
         ["key", "new", name] => {
-            let key = access()?.new_key(name, o.with_t3).map_err(say)?;
+            let (access, space) = (access()?, o.space.as_deref().unwrap_or(MAIN));
+            let key = access.new_key(name, o.with_t3, space).map_err(say)?;
             println!("{key}");
+            let spaces = access.spaces().map_err(say)?;
+            if let Some(s) = spaces.iter().find(|s| s.id == space).filter(|_| spaces.len() > 1) {
+                eprintln!("This agent opens only the space {}.", s.title());
+            }
             eprintln!("{}", if o.with_t3 { "This agent sees the whole board, with the T3 Code conversations." } else { "This agent does not see the T3 Code cards. To allow it, make a key with --with-t3." });
             eprintln!("Keep this key now: it is not shown again.\nMCP address: <board address>/mcp, with the header Authorization: Bearer <key>");
             Ok(())
         }
         ["key", "list"] => {
             for k in access()?.keys().map_err(say)? {
-                println!("{}  created {}{}", k.name, k.created, if k.t3 { "  sees T3 Code" } else { "" });
+                let space = if k.space == MAIN { String::new() } else { format!("  space {}", k.space) };
+                println!("{}  created {}{space}{}", k.name, k.created, if k.t3 { "  sees T3 Code" } else { "" });
             }
             Ok(())
         }
@@ -125,6 +141,24 @@ async fn run(o: Options) -> Out<()> {
             println!("The key {name} no longer works.");
             Ok(())
         }
+        ["space", "new", name] => {
+            let id = spaces::create(&folder()?, &access()?, name).map_err(say)?;
+            println!("Created the space {}. Its id is {id}.", name.trim());
+            println!("Create a key for an agent in it with: boardlings key new <name> --space {id}");
+            Ok(())
+        }
+        ["space", "list"] => {
+            for s in access()?.spaces().map_err(say)? {
+                println!("{}  {}", s.id, s.title());
+            }
+            Ok(())
+        }
+        ["space", "rename", id, name] => {
+            access()?.rename_space(id, name).map_err(say)?;
+            println!("The space {id} is now called {}.", name.trim());
+            Ok(())
+        }
+        ["space", "delete", id] => delete_space(id).await,
         ["uninstall"] => uninstall(o.purge).await,
         ["help"] => {
             println!("{HELP}");
@@ -146,6 +180,33 @@ fn access() -> Out<Access> {
     Access::open(Some(&folder()?.join(paths::DATABASE))).map_err(|e| format!("Could not open the database: {e}"))
 }
 
+async fn delete_space(id: &str) -> Out<()> {
+    let (d, access) = (folder()?, access()?);
+    let s = access.spaces().map_err(say)?.into_iter().find(|s| s.id == id).ok_or("There is no space with this id. See boardlings space list.")?;
+    if id == MAIN {
+        return Err("This is the main space. It cannot be deleted.".into());
+    }
+    let keys = access.keys().map_err(say)?.iter().filter(|k| k.space == id).count();
+    let cards = boardlings::store::Store::open_existing(&d.join(paths::space_file(id))).ok().and_then(|s| s.count(None).ok()).map_or("its cards".into(), |n| format!("its {n} cards"));
+    eprintln!("This deletes the space {}, {cards} and its {keys} agent keys. It cannot be undone.\nIts T3 Code projects go back to the main space.\nType {id} to delete it:", s.title());
+    let mut said = String::new();
+    std::io::stdin().read_line(&mut said).map_err(io("Could not read the answer"))?;
+    if said.trim() != id {
+        return Err("Nothing was deleted.".into());
+    }
+    access.delete_space(id).map_err(say)?;
+    println!("Deleted the space {}.", s.title());
+    // Windows does not delete a file that a running board has open. The board lets go of it in a second.
+    for _ in 0..25 {
+        if spaces::clean(&d, &access).map_err(say)? {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    println!("Its file is still in use. Boardlings deletes it the next time it starts.");
+    Ok(())
+}
+
 fn status() -> Out<()> {
     let d = paths::data_dir()?;
     match paths::running(&d) {
@@ -159,7 +220,12 @@ fn status() -> Out<()> {
     }
     // Looking must not create anything.
     if d.join(paths::DATABASE).exists() {
-        let names: Vec<String> = access()?.keys().map_err(say)?.into_iter().map(|k| if k.t3 { format!("{} (sees T3 Code)", k.name) } else { k.name }).collect();
+        let access = access()?;
+        let spaces = access.spaces().map_err(say)?;
+        if spaces.len() > 1 {
+            println!("Spaces: {}", spaces.iter().map(|s| format!("{} ({})", s.title(), s.id)).collect::<Vec<_>>().join(", "));
+        }
+        let names: Vec<String> = access.keys().map_err(say)?.into_iter().map(|k| if k.t3 { format!("{} (sees T3 Code)", k.name) } else { k.name }).collect();
         println!("Agent keys: {}", if names.is_empty() { "none".into() } else { names.join(", ") });
     }
     println!("Data: {}", d.display());
@@ -170,7 +236,7 @@ async fn disconnect() -> Out<()> {
     let r = t3::disconnect_file(&d.join(paths::TOKEN)).await.map_err(io("Could not delete the token file"))?;
     if d.join(paths::DATABASE).exists() {
         // A running board notices that the file is gone and clears its screen by itself.
-        Store::open(Some(&d.join(paths::DATABASE))).map_err(|e| format!("Could not open the database: {e}"))?.purge(Source::T3).map_err(say)?;
+        spaces::forget_t3(&d, &access()?).map_err(say)?;
     }
     println!(
         "{}",
@@ -195,8 +261,12 @@ async fn uninstall(purge: bool) -> Out<()> {
         if t3::disconnect_file(&d.join(paths::TOKEN)).await.map_err(io("Could not delete the token file"))? == Some(false) {
             println!("T3 Code did not answer: revoke Boardlings there, under Settings, Sharing & access.");
         }
-        for f in paths::FILES {
-            paths::remove(&d.join(f)).map_err(io("Could not delete your data"))?;
+        let gone = io("Could not delete your data");
+        for f in std::fs::read_dir(&d).map_err(&gone)? {
+            let f = f.map_err(&gone)?;
+            if f.file_name().to_str().is_some_and(paths::ours) {
+                paths::remove(&f.path()).map_err(&gone)?;
+            }
         }
         // Only when empty: anything else in there is not ours.
         match std::fs::remove_dir(&d) {
@@ -327,18 +397,17 @@ async fn serve(o: Options, example: bool) -> Out<()> {
 
     let file = folder.as_ref().map(|d| d.join(paths::DATABASE));
     let db = |e: boardlings::store::Fail| e.2;
-    let store = Arc::new(Store::open(file.as_deref()).map_err(|e| format!("Could not open the database: {e}"))?);
-    let access = Access::open(file.as_deref()).map_err(|e| format!("Could not open the database: {e}"))?;
+    let access = Arc::new(Access::open(file.as_deref()).map_err(|e| format!("Could not open the database: {e}"))?);
     let token = folder.as_ref().map(|d| d.join(paths::TOKEN));
     let connected = token.as_ref().is_some_and(|t| t3::stored(t).is_some());
-    let demo = Arc::new(Demo::new(store.clone(), example, connected).map_err(db)?);
+    let spaces = Arc::new(Spaces::open(folder.clone(), access.clone(), example, connected).map_err(db)?);
     let (candidates, cli) = match std::env::var("BOARDLINGS_T3_ORIGIN").ok().filter(|v| !v.trim().is_empty()) {
         Some(v) => (vec![Origin::parse(&v).ok_or("BOARDLINGS_T3_ORIGIN has to be an address on this computer, such as http://localhost:3773.")?], None),
         None => (["http://localhost:3773", "http://127.0.0.1:3773"].iter().filter_map(|o| Origin::parse(o)).collect(), Some("t3".into())),
     };
-    let t3 = Arc::new(t3::T3::new(t3::Config { token, candidates, cli, port, every: Duration::from_secs(3), look_again: Duration::from_secs(30), owner: client::owner }, store.clone(), demo.clone()).map_err(db)?);
+    let t3 = Arc::new(t3::T3::new(t3::Config { token, candidates, cli, port, every: Duration::from_secs(3), look_again: Duration::from_secs(30), owner: client::owner }, spaces.clone(), access.clone()).map_err(db)?);
     let key = if o.new_key || (locked && !access.has_access_key().map_err(db)?) { Some(access.new_access_key().map_err(db)?) } else { None };
-    let app = Arc::new(http::App::new(store, access, t3, demo, http::Hosts { port, extra: extra.clone(), public: o.public.clone() }, locked));
+    let app = Arc::new(http::App::new(spaces, access, t3, http::Hosts { port, extra: extra.clone(), public: o.public.clone() }, locked));
     let routes = http::routes(app.clone());
     let servers: Vec<_> = listeners.into_iter().map(|l| tokio::spawn(net::serve(l, routes.clone(), net::STALLED))).collect();
     http::background(&app);
@@ -431,6 +500,13 @@ mod tests {
     fn purge_knows_every_file() {
         for f in [paths::DATABASE, paths::TOKEN] {
             assert!(paths::FILES.contains(&f) && Path::new(f).components().count() == 1);
+        }
+        let file = paths::space_file("studio-2");
+        for ours in [paths::DATABASE.into(), file.clone(), format!("{file}-wal"), format!("{file}-shm")] {
+            assert!(paths::ours(&ours), "{ours}");
+        }
+        for not in ["space-.db", "space-Studio.db", "space-studio.db.bak", "my-space-studio.db", "space-a/../b.db", "yours.txt"] {
+            assert!(!paths::ours(not), "{not}");
         }
     }
 }

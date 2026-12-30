@@ -7,8 +7,18 @@ pub const DATABASE: &str = "board.db";
 pub const TOKEN: &str = "t3-token.json";
 const LOCK: &str = "boardlings.lock";
 const RUNNING: &str = "running.json";
-/// Everything we ever write in the folder: `uninstall --purge` removes these and nothing else.
+/// The file of a space other than the main one, which is in `DATABASE`. Ids have only small letters, numbers and dashes.
+pub fn space_file(id: &str) -> String {
+    format!("space-{id}.db")
+}
+/// Everything we ever write in the folder, besides the files of the spaces.
 pub const FILES: &[&str] = &[DATABASE, "board.db-wal", "board.db-shm", TOKEN, "t3-token.json.new", RUNNING, "running.json.new", LOCK];
+
+/// Is this file ours? `uninstall --purge` removes those and nothing else.
+pub fn ours(name: &str) -> bool {
+    let space = ["", "-wal", "-shm"].iter().find_map(|end| name.strip_prefix("space-")?.strip_suffix(&format!(".db{end}")));
+    FILES.contains(&name) || space.is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
+}
 
 fn var(k: &str) -> Option<PathBuf> {
     std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from)
@@ -36,15 +46,23 @@ pub fn prepare(d: &Path) -> io::Result<()> {
         std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))?;
     }
     let _ = new;
-    // SQLite gives its side files the mode of the database, so making it private once is enough.
+    create_private(&d.join(DATABASE)).map(|_| ())
+}
+/// Makes an empty file readable only by its owner. `false`: it was there, and stays as it is.
+/// SQLite gives its side files the mode of the database, so making it private once is enough.
+pub fn create_private(path: &Path) -> io::Result<bool> {
     let mut o = OpenOptions::new();
-    o.create(true).append(true);
+    o.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         o.mode(0o600);
     }
-    o.open(d.join(DATABASE)).map(|_| ())
+    match o.open(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 /// Writes a whole file or nothing, readable only by its owner from the first byte.
 pub fn write_private(path: &Path, content: &str) -> io::Result<()> {

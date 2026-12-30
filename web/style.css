@@ -14,6 +14,14 @@
 .t3-state { color: var(--muted); font-weight: 500; }
 .t3-button[data-state="lost"] .t3-state, .t3-button[data-state="expired"] .t3-state, .t3-button[data-state="connecting"] .t3-state { color: var(--accent); }
 
+/* Only with more than one space. They stay on one line, and the line scrolls sideways when they do not fit. */
+.spaces { display: flex; gap: 4px; margin: -4px 20px 10px; padding: 4px; overflow-x: auto; scrollbar-width: none; }
+.space-pick { flex: none; display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 14px; border: 0; border-radius: 999px; background: none; color: var(--muted); font-size: 13.5px; font-weight: 600; line-height: 1.25; }
+.space-pick:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
+.space-pick[aria-pressed="true"] { background: var(--surface); box-shadow: inset 0 0 0 1.5px var(--ink); color: var(--ink); }
+.space-name { max-width: 24ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.space-needs { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); font-variant-numeric: tabular-nums; }
+
 .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 24px 14px; padding: 10px 12px 10px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
 .bar p { flex: 1 1 300px; text-wrap: pretty; }
 
@@ -60,6 +68,7 @@
 .card-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; min-width: 0; }
 .card-top { display: flex; flex-wrap: wrap; gap: 0 8px; font-size: 12.5px; color: var(--muted); }
 .card-top time { white-space: nowrap; }
+.space { align-self: flex-start; padding: 0 6px; border: 1px solid var(--edge); border-radius: 6px; color: var(--ink); font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project { font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Where columns are narrow the piece shares its height only with the small print; the title gets the whole width below. */
 @media (min-width: 1000px) {
@@ -126,6 +135,10 @@
 .t3-status h3 { font-size: 17px; line-height: 1.35; }
 .t3-status .hint { margin-top: 4px; overflow-wrap: anywhere; }
 #t3-now[data-state="lost"] .t3-status > .icon, #t3-now[data-state="expired"] .t3-status > .icon { color: var(--accent); }
+.places { display: grid; gap: 8px; }
+.places h3 { font-size: 15px; }
+.place { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: center; }
+.place label { margin: 0; overflow-wrap: anywhere; }
 .look .row { display: flex; gap: 8px; }
 .look .row .button { flex: none; min-height: 40px; }
 .look .hint { margin-top: 6px; }
@@ -151,6 +164,7 @@
 @media (max-width: 1319px) {
   .top { padding-inline: 16px; }
   .bar { margin-inline: 16px; }
+  .spaces { margin-inline: 12px; }
   .body { grid-template-columns: minmax(0, 1fr); padding-inline: 16px; }
   .agents { position: static; max-height: none; padding: 8px 10px; }
   .agents h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -170,6 +184,7 @@
   .live > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .live[data-line="retry"] > span, .live[data-line="error"] > span { position: fixed; z-index: 46; left: 50%; bottom: calc(74px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); width: auto; height: auto; clip-path: none; padding: 6px 14px; border-radius: 999px; background: var(--ink); color: var(--bg); }
   .t3-state { display: none; }
+  .space-pick { min-height: 44px; }
   .bar { padding: 14px 16px; }
   .body { padding-bottom: 16px; }
   body { padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
@@ -200,4 +215,4 @@
   #new span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   #new { width: 44px; padding: 0; flex: none; }
 }
-@media (forced-colors: active) { .card, .column, .agent { border: 1px solid; } }
+@media (forced-colors: active) { .card, .column, .agent, .space-pick { border: 1px solid; } .space-pick[aria-pressed="true"] { border-width: 3px; } }
