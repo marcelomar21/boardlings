@@ -353,7 +353,7 @@ fn cards(t: &Connection, rest: &str, p: impl rusqlite::Params) -> Res<Vec<Card>>
             if c.column != Column::Done {
                 c.more.proof = None;
             }
-            if !matches!(c.column, Column::Next | Column::Working) {
+            if matches!(c.column, Column::You | Column::Done) {
                 c.more.said = false;
             }
         }
@@ -600,9 +600,10 @@ fn apply(c: &mut Card, body: &Value, rules: &Rules) -> Res<()> {
     }
     Ok(())
 }
-/// Settles the column after `apply`. `from`: where everyone saw the card, `None` for a new one.
+/// Settles the column after `apply`, and refuses what an agent may not do. `old`: the card before, `None` for a new one.
 /// What the caller says wins. A card that waits for somebody is waiting, and the name goes when the wait is over.
-fn settle_column(c: &mut Card, who: &Actor, from: Option<Column>, body: &Value, rules: &Rules) -> Res<()> {
+fn settle_column(c: &mut Card, who: &Actor, old: Option<&Card>, body: &Value, rules: &Rules) -> Res<()> {
+    let from = old.map(|o| rules.shown(o).column); // where everyone saw it
     let sent: Option<Column> = match &body["column"] {
         Value::Null => None,
         v => Some(serde_json::from_value(v.clone()).map_err(|_| Fail(422, "bad_column", "The column is you, next, working, waiting or done.".into()))?),
@@ -615,8 +616,8 @@ fn settle_column(c: &mut Card, who: &Actor, from: Option<Column>, body: &Value, 
         Some(column) if Some(column) == from => {}
         Some(column) => {
             c.column = column;
-            // The word of the person is above the rule. The one of an agent is not.
-            c.more.said = column == Column::Next && from.is_some() && *who == Actor::You;
+            // The word of the person is above the rule. An agent cannot say it, but works on without undoing it.
+            c.more.said = if *who == Actor::You { column == Column::Next && old.is_some() } else { c.more.said && column != Column::You };
             // Put where a rule puts it anyway: it leaves when the rule stops holding.
             if column == Column::You {
                 c.column = Column::Next;
@@ -630,6 +631,17 @@ fn settle_column(c: &mut Card, who: &Actor, from: Option<Column>, body: &Value, 
     if c.column != Column::Waiting {
         c.more.waiting_for = None;
     }
+    // It was said about this tag and this person in charge. When they change, the rule holds again.
+    c.more.said &= rules.only_you(c) && !matches!(c.column, Column::You | Column::Done);
+    if let Actor::Agent(_) = who {
+        match old {
+            Some(old) => rules.agent_may(old, c, sent)?,
+            // A new one is never turned away. It is kept for the person, and not as something started or finished.
+            None if matches!(c.column, Column::Working | Column::Done) && rules.open_to_agents(c).is_err() => (c.column, c.more.proof) = (Column::Next, None),
+            None => {}
+        }
+    }
+    // After the above, so an agent is not asked for the proof of a card it cannot finish.
     if c.column != Column::Done {
         if !body["proof"].is_null() && c.more.proof.is_some() {
             return fail(422, "bad_proof", "proof goes with the column done.");
@@ -638,8 +650,6 @@ fn settle_column(c: &mut Card, who: &Actor, from: Option<Column>, body: &Value, 
     } else if rules.proof && c.more.proof.is_none() && c.source != Source::Demo && (from != Some(Column::Done) || !body["proof"].is_null()) {
         return fail(422, "needs_proof", "This space asks for proof when a card is done. Send it in proof: a link, or a sentence that says how it was checked.");
     }
-    // It was said about this tag and this person in charge. When they change, the rule holds again.
-    c.more.said &= rules.only_you(c) && matches!(c.column, Column::Next | Column::Working);
     Ok(())
 }
 fn writable(c: &Card) -> Res<()> {
@@ -829,7 +839,7 @@ impl Store {
             let rules = rules_of(t)?;
             let mut c = old.clone();
             apply(&mut c, body, &rules)?;
-            settle_column(&mut c, who, Some(rules.shown(&old).column), body, &rules)?;
+            settle_column(&mut c, who, Some(&old), body, &rules)?;
             c.updated_at = util::now();
             if c.column != old.column {
                 c.done_at = (c.column == Column::Done).then(util::now);
@@ -855,6 +865,8 @@ impl Store {
                 if maker.as_ref() != Some(name) {
                     return fail(403, "not_yours", "An agent can only delete the cards it made.");
                 }
+                // Deleting it to make it again without the tag would be a way around the person.
+                rules_of(t)?.open_to_agents(&c)?;
             }
             detach(t, evs, &mut c, State::Idle, None)?;
             touch(t, &c)?;
@@ -1228,6 +1240,7 @@ fn start(t: &Transaction, evs: &mut Events, who: &Actor, me: Worker, old: Card) 
     if old.agent.as_ref().is_some_and(|a| a.id != me.id) {
         return fail(409, "taken", "Another agent is on this card.");
     }
+    rules_of(t)?.open_to_agents(&old)?;
     // An agent is in one place at a time.
     if let Some(other) = agent(t, &me.id)?.and_then(|a| a.card).filter(|c| *c != old.id) {
         stop(t, evs, Some(who), &other, State::Idle, None)?;

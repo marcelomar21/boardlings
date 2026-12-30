@@ -41,10 +41,10 @@ fn tools(rules: &Rules) -> Value {
     json!([
         tool("board_read", "Read the board. Without a column it leaves out what is done.", json!({ "column": columns, "search": s("Only cards with this text") }), &[], true),
         tool("card_add", "Add a card.", fields, &["title"], false),
-        tool("card_update", "Change a card. Send only what changes. Cards that mirror T3 Code cannot be changed.", change, &["id"], false),
+        tool("card_update", "Change a card. Send only what changes. Cards that mirror T3 Code cannot be changed. A card with why: only_you stays with the person: you can comment on it.", change, &["id"], false),
         tool(
             "card_done",
-            if rules.proof { "Mark a card as done. This space asks for proof." } else { "Mark a card as done." },
+            if rules.proof { "Mark a card as done. This space asks for proof. Refused for a draft, and for a card that only the person settles." } else { "Mark a card as done. Refused for a draft, and for a card that only the person settles." },
             json!({ "id": id, "note": s("Replaces the note: say how it was checked"), "proof": s("What shows that it is done: a link or a sentence of up to 500 characters") }),
             if rules.proof { &["id", "proof"] } else { &["id"] },
             false
@@ -60,7 +60,7 @@ fn tools(rules: &Rules) -> Value {
         ),
         tool(
             "work_start",
-            "Say that you are working on a card, and on which step. Call it again at each new step: after 20 minutes without a call the board takes you off the card.",
+            "Say that you are working on a card, and on which step. Call it again at each new step: after 20 minutes without a call the board takes you off the card. Refused for a draft, and for a card that only the person settles.",
             json!({ "id": id, "step": s("What you are doing now, up to 120 characters") }),
             &["id", "step"],
             false
@@ -139,6 +139,9 @@ fn found(c: &Value, search: &str) -> bool {
 }
 /// Says, in words, what keeps a card out of the queue.
 fn held(space: &Space, v: &Value) -> Option<String> {
+    if v["why"] == "only_you" {
+        return Some("Saved. Only the person can settle this card, so it stays with them. No agent can start it or finish it.".into());
+    }
     let missing: Vec<&str> = v["missing"].as_array()?.iter().filter_map(Value::as_str).collect();
     let asks = space.store.rules().ok()?.asks();
     let all: Vec<String> = asks.iter().filter(|a| missing.contains(&a.id.as_str())).map(|a| format!("- brief.{}: {}.{}", a.id, a.name(), a.example().map(|e| format!(" For example: {e}")).unwrap_or_default())).collect();

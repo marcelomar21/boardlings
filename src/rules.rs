@@ -92,29 +92,67 @@ impl Rules {
         let (Some(owner), Some(tag), Some(who)) = (&self.owner, &self.person_tag, &c.more.assignee) else { return false };
         same(owner, who) && c.more.tags.iter().any(|t| same(t, tag))
     }
-    fn missing(&self, c: &Card) -> Vec<String> {
+    /// The same, unless the person passed it on to the agents.
+    fn held(&self, c: &Card) -> bool {
+        self.only_you(c) && !c.more.said
+    }
+    fn missing(&self, c: &Card) -> Vec<Ask> {
         if c.more.audience != Some(Audience::Agent) {
             return vec![];
         }
-        self.asks().into_iter().filter(|a| !c.more.brief.contains_key(&a.id)).map(|a| a.id).collect()
+        self.asks().into_iter().filter(|a| !c.more.brief.contains_key(&a.id)).collect()
     }
     /// The card as everyone sees it.
-    pub fn shown(&self, c: &Card) -> Card {
-        let mut c = c.clone();
-        let said = std::mem::take(&mut c.more.said);
-        if c.read_only {
-            return c;
-        }
-        if matches!(c.column, Column::You | Column::Next) {
-            c.missing = self.missing(&c);
-        }
-        if matches!(c.column, Column::You | Column::Next) && self.only_you(&c) && !said {
-            c.why = Some(Why::OnlyYou);
-        }
-        if c.why.is_some() || !c.missing.is_empty() {
-            c.column = Column::You;
+    pub fn shown(&self, stored: &Card) -> Card {
+        let mut c = stored.clone();
+        c.more.said = false;
+        if !c.read_only && matches!(c.column, Column::You | Column::Next) {
+            c.missing = self.missing(stored).into_iter().map(|a| a.id).collect();
+            c.why = self.held(stored).then_some(Why::OnlyYou);
+            if c.why.is_some() || !c.missing.is_empty() {
+                c.column = Column::You;
+            }
         }
         c
+    }
+
+    // ---- what an agent may do ----
+    // These take the card as it is stored, and hold in every column: also for one that waits, one that an earlier version
+    // moved, and one that became the person's while an agent was on it.
+    /// Refuses a card that an agent can neither start nor finish.
+    pub fn open_to_agents(&self, c: &Card) -> Res<()> {
+        if self.held(c) {
+            return fail(409, "only_you", "Only the person can settle this card. You can comment on it, but not start it, finish it or change what makes it theirs.");
+        }
+        let missing: Vec<String> = self.missing(c).iter().map(|a| format!("brief.{} ({})", a.id, a.name())).collect();
+        if !missing.is_empty() {
+            return Err(Fail(409, "draft", format!("This card is a draft. Before an agent starts or finishes it, it has to say: {}.", missing.join(", "))));
+        }
+        Ok(())
+    }
+    /// Refuses a change by an agent that would take a card away from the person, or out of being a draft by any way but
+    /// answering. `sent`: the column it asked for. What shows that such a card is done is not an agent's to say either.
+    pub fn agent_may(&self, old: &Card, new: &Card, sent: Option<Column>) -> Res<()> {
+        let (was, is) = (old.more.audience, new.more.audience);
+        if was.is_some() && is.is_none() {
+            return fail(409, "for_stays", "An agent cannot take away who the card is for.");
+        }
+        if was != is && is == Some(Audience::Agent) && (was.is_some() || old.source != Source::Agent) {
+            return fail(409, "for_person", "Only the person can say that this card is for an agent.");
+        }
+        let (from, to) = (self.shown(old).column, self.shown(new).column);
+        let as_proven = new.more.proof == old.more.proof;
+        let back = |c: Column| c == from || c == Column::You;
+        let still_theirs = as_proven && self.held(new) && back(to) && sent.is_none_or(back);
+        if self.held(old) && !still_theirs {
+            return self.open_to_agents(old);
+        }
+        // Once it says everything it goes to `next` by itself.
+        let only_answered = as_proven && is == was && (back(to) || to == Column::Next);
+        if !self.missing(old).is_empty() && !only_answered {
+            return self.open_to_agents(old);
+        }
+        Ok(())
     }
 }
 /// Can an agent take this card, as `shown` left it? What a person wrote down for themselves never can.

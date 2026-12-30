@@ -66,7 +66,7 @@ boardlings space set main --owner Ana --person-tag needs-ana
 boardlings space set main --proof on
 ```
 
-With the second one, a card tagged `needs-ana` and with Ana in charge goes to **Needs you**, and stays out of the queue.
+With the second one, a card tagged `needs-ana` and with Ana in charge goes to **Needs you**, and stays out of the queue. An agent cannot start it, finish it or take the tag off. Move it to **Up next** yourself to pass it on.
 
 ## More than one space
 

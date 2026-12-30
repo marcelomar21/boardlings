@@ -77,7 +77,10 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
     }));
     if (at) { const again = document.getElementById(at[0]); again?.focus(); again?.setSelectionRange(at[1], at[1]); }
   }
-  const lacking = () => (forAgent() ? asksOf(where()).filter((x) => !answers.get(x.id)?.value.trim()) : []);
+  // As the server counts it: a card that never said who it is for lacks nothing, also when an agent made it.
+  let from = {}; // the card as the form shows it
+  const asked = () => forAgent() && (fresh || from.for === "agent" || audience(from) === "you");
+  const lacking = () => (asked() ? asksOf(where()).filter((x) => !answers.get(x.id)?.value.trim()) : []);
 
   // ---- the parts that open when wanted ----
   const summary = h("span", { class: "hint" }), more = h("details", { class: "fold extra" }, h("summary", {}, t("more"), summary));
@@ -91,14 +94,15 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
   function follow() {
     drawAsks();
     const agent = forAgent(), lacks = lacking(), over = column.value === "done";
-    asks.hidden = !agent && !(card && [...answers.values()].some((x) => x.value.trim()));
+    // An answer already written stays in sight, and goes with the card, whoever it is for.
+    asks.hidden = !agent && ![...answers.values()].some((x) => x.value.trim()) && !asks.contains(document.activeElement);
     columnField.hidden = fresh && agent;
     waitField.hidden = columnField.hidden || column.value !== "waiting";
     proofField.hidden = columnField.hidden || !over || !(proves() || proof.value.trim() || card?.proof);
     for (const mark of asks.querySelectorAll(".mark")) {
       const lack = lacks.some((x) => x.id === mark.dataset.ask), key = lack ? "missingMark" : "readyMark";
       if (mark.dataset.key !== key) { mark.dataset.key = key; mark.dataset.lack = String(lack); mark.replaceChildren(icon(lack ? "draft" : "done"), h("span", { text: t(key) })); }
-      mark.hidden = !agent || over;
+      mark.hidden = !asked() || over;
     }
     status.hidden = !agent || over || !["you", "next"].includes(column.value);
     status.dataset.lack = String(!!lacks.length);
@@ -108,7 +112,8 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
   }
 
   // ---- values, as the API takes them ----
-  function fill(from) {
+  function fill(next) {
+    from = next;
     for (const key in controls) controls[key].value = key === "tags" ? (from.tags || []).join(", ") : from[key] || "";
     if (space && !space.value) space.value = last?.id || "";
     setFor(audience(from));
@@ -120,12 +125,13 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
   const read = () => ({
     title: words(title.value), note: note.value.trim(), column: fresh && forAgent() ? "next" : column.value, project: project.value.trim() || null, link: link.value.trim() || null,
     for: forAgent() ? "agent" : "you", due: due.value || null, nextStep: words(nextStep.value) || null, waitingFor: (!waitField.hidden && words(waitingFor.value)) || null, assignee: words(assignee.value) || null, proof: (!proofField.hidden && words(proof.value)) || null,
-    tags: split(tags.value), brief: Object.fromEntries([...answers].filter(([, x]) => !fresh || (forAgent() && x.value.trim())).map(([id, x]) => [id, x.value.trim()])), ...(space && { space: space.value }),
+    tags: split(tags.value), brief: Object.fromEntries([...answers].filter(([, x]) => !fresh || x.value.trim()).map(([id, x]) => [id, x.value.trim()])), ...(space && { space: space.value }),
   });
   const blank = { title: "", column: "next", for: memory.get("last-for") || "you", space: last?.id };
   const kept = fresh ? takeText() : null;
   fill(card || { ...blank, ...kept });
-  let start = JSON.stringify(read());
+  let start = read(); // what the form had when it opened, or was last filled
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
   const empty = (v) => ![v.title, v.note, v.nextStep, v.assignee, v.due, v.project, v.link, v.waitingFor, v.proof, ...v.tags, ...Object.values(v.brief)].some(Boolean);
   /** Everything as typed, also what is hidden now, so a change of mind loses nothing. */
@@ -170,21 +176,18 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
     !fresh && field("nextStep", "fieldNextStep", nextStep, { optional: true }), field("note", "fieldNote", note, { optional: true }), columnField, waitField, proofField, more,
     known("projects", all.map((x) => x.project)), known("people", [S.rules[where()]?.owner, ...all.flatMap((x) => [x.assignee, x.waitingFor])]), status, notice, foot);
   title.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); form.requestSubmit(); } });
-  const dirty = () => JSON.stringify(read()) !== start;
+  const dirty = () => !same(read(), start);
   follow();
   return {
     form, title, notice, dirty,
-    refill(from) { fill(from); start = JSON.stringify(read()); },
+    refill(next) { fill(next); start = read(); },
     /** What is on the screen is what is stored: nothing to ask before closing. */
-    settle() { start = JSON.stringify(read()); },
-    /** Only what differs from the card, so a change made meanwhile in another field stays. */
-    changes(now) {
-      const values = read(), before = { ...now, for: audience(now) }, differs = (a, b) => JSON.stringify(a || "") !== JSON.stringify(b || "");
-      const brief = Object.fromEntries(Object.entries(values.brief).filter(([id, value]) => (now.brief?.[id] || "") !== value));
-      const changed = Object.fromEntries(Object.entries(values).filter(([key, value]) => !["brief", "tags"].includes(key) && differs(before[key], value)));
-      if (values.tags.join() !== (now.tags || []).join()) changed.tags = values.tags;
-      if (Object.keys(brief).length) changed.brief = brief;
-      return changed;
+    settle() { start = read(); },
+    /** Only what the person changed since the form opened, so what anyone else changed meanwhile stays. */
+    changes() {
+      const values = read(), brief = Object.fromEntries(Object.entries(values.brief).filter(([id, value]) => (start.brief[id] || "") !== value));
+      const changed = Object.fromEntries(Object.entries(values).filter(([key, value]) => key !== "brief" && !same(value, start[key])));
+      return Object.keys(brief).length ? { ...changed, brief } : changed;
     },
     /** The space may ask for something else now. */
     rules: follow,

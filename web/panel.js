@@ -65,7 +65,7 @@ export function openCard(id) {
   const talk = comments(card, { ...said(card), write: (text) => act.comment(card, text), erase: (n) => act.uncomment(card, n) });
   const past = card.source !== "demo" && history(card, said(card, "history")); // the example has none
   const f = cardForm(card, async () => {
-    const current = S.cards.get(id) || card, changed = f.changes(current);
+    const current = S.cards.get(id) || card, changed = f.changes();
     // A comment that was typed and not sent yet keeps the card open.
     const over = () => { f.settle(); if (!talk.dirty()) return shut(); f.refill(S.cards.get(id) || card); talk.focus(); };
     if (!Object.keys(changed).length) return over();
