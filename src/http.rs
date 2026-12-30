@@ -146,7 +146,7 @@ impl App {
     }
     /// Every space in one answer, each card and agent with the space it is in. Only for people, and to a guest only the spaces they open.
     fn boards(&self, scope: &Scope, sees: &Sees) -> Res<Value> {
-        let (mut seq, mut cards, mut agents, mut demos, mut bad) = (serde_json::Map::new(), vec![], vec![], vec![], scope.bad.clone());
+        let (mut seq, mut rules, mut cards, mut agents, mut demos, mut bad) = (serde_json::Map::new(), serde_json::Map::new(), vec![], vec![], vec![], scope.bad.clone());
         for s in &scope.spaces {
             // One that broke does not hide the others, and the page says which one is missing.
             let Ok(mut b) = s.store.view(sees.t3) else {
@@ -154,6 +154,7 @@ impl App {
                 continue;
             };
             seq.insert(s.id.clone(), b["seq"].take());
+            rules.insert(s.id.clone(), b["rules"].take());
             for (from, to) in [("cards", &mut cards), ("agents", &mut agents)] {
                 for mut x in b[from].as_array_mut().map(std::mem::take).unwrap_or_default() {
                     x["space"] = json!(s.id);
@@ -172,7 +173,7 @@ impl App {
             // The total would tell of conversations in spaces that this person does not open.
             t3["threads"] = json!(scope.spaces.iter().map(|s| self.t3.status(Some(&s.id)).threads).sum::<usize>());
         }
-        let mut b = json!({ "seq": seq, "now": crate::util::now(), "locked": self.locked, "spaces": list, "list": mark, "cards": cards, "agents": agents, "t3": t3 });
+        let mut b = json!({ "seq": seq, "now": crate::util::now(), "locked": self.locked, "spaces": list, "list": mark, "rules": rules, "cards": cards, "agents": agents, "t3": t3 });
         sees.trim(&mut b);
         self.tell_who(&mut b, sees);
         Ok(b)
@@ -387,10 +388,10 @@ async fn board(State(a): S, Extension(scope): In, Extension(sees): E) -> Res<Jso
 async fn create(Extension(scope): In, Extension(who): Extension<Actor>, Input(b): Input) -> Res<Response> {
     Ok((StatusCode::CREATED, Json(scope.one()?.store.create(&who, &b)?)).into_response())
 }
-async fn edit(Extension(scope): In, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
+async fn edit(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok(Json(s.store.edit(&id, &b)?).into_response())
+    Ok(Json(s.store.edit(&who, &id, &b)?).into_response())
 }
 async fn remove(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
     let s = scope.one()?;
@@ -407,6 +408,58 @@ async fn stop_work(Extension(scope): In, Extension(who): Extension<Actor>, Exten
     let s = scope.one()?;
     reach(s, &sees, &id)?;
     Ok(Json(s.store.stop_work(&who, &id)?).into_response())
+}
+async fn comments(Extension(scope): In, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
+    let s = scope.one()?;
+    reach(s, &sees, &id)?;
+    Ok(Json(json!({ "comments": s.store.comments(&id)? })))
+}
+async fn comment(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
+    let s = scope.one()?;
+    reach(s, &sees, &id)?;
+    Ok((StatusCode::CREATED, Json(s.store.comment(&who, &id, &b)?)).into_response())
+}
+async fn delete_comment(Extension(scope): In, Path((id, n)): Path<(String, i64)>) -> Res<Json<Value>> {
+    scope.one()?.store.delete_comment(&id, n)?;
+    Ok(Json(json!({ "ok": true })))
+}
+async fn history(Extension(scope): In, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
+    let s = scope.one()?;
+    reach(s, &sees, &id)?;
+    Ok(Json(json!({ "history": s.store.history(&id)? })))
+}
+async fn archived(Extension(scope): In, Query(q): Q) -> Res<Json<Value>> {
+    let after = q.get("after").map_or(Ok(0), |a| a.parse()).map_err(|_| Fail(422, "bad_field", "after is a number.".into()))?;
+    Ok(Json(scope.one()?.store.archived(q.get("search").map_or("", String::as_str), after)?))
+}
+async fn archive_done(Extension(scope): In, Extension(who): Extension<Actor>) -> Res<Json<Value>> {
+    Ok(Json(json!({ "archived": scope.one()?.store.archive_done(&who)? })))
+}
+async fn archive(Extension(scope): In, Extension(who): Extension<Actor>, Path(id): Path<String>) -> Res<Json<Value>> {
+    Ok(Json(json!(scope.one()?.store.archive(&who, &id)?)))
+}
+async fn unarchive(Extension(scope): In, Extension(who): Extension<Actor>, Path(id): Path<String>) -> Res<Json<Value>> {
+    Ok(Json(json!(scope.one()?.store.unarchive(&who, &id)?)))
+}
+async fn queue(Extension(scope): In) -> Res<Json<Value>> {
+    Ok(Json(json!({ "now": crate::util::now(), "cards": scope.one()?.store.queue()? })))
+}
+async fn take(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Input(b): Input) -> Res<Json<Value>> {
+    let s = scope.one()?;
+    if !b["id"].is_null() && !b["id"].is_string() {
+        return Err(Fail(422, "bad_field", "The id has to be text.".into()));
+    }
+    let id = b["id"].as_str();
+    if let Some(id) = id {
+        reach(s, &sees, id)?;
+    }
+    Ok(Json(json!({ "card": s.store.take(&who, id, &b["step"])? })))
+}
+async fn rules(Extension(scope): In) -> Res<Json<Value>> {
+    Ok(Json(scope.one()?.store.rules()?.json()))
+}
+async fn change_rules(Extension(scope): In, Input(b): Input) -> Res<Json<Value>> {
+    Ok(Json(scope.one()?.store.change_rules(&b)?.json()))
 }
 async fn demo(Extension(scope): In, Input(b): Input) -> Res<Json<Value>> {
     let Some(on) = b["on"].as_bool() else { return Err(Fail(422, "bad_field", "Send { \"on\": true } or { \"on\": false }.".into())) };
@@ -715,6 +768,10 @@ fn trusted(a: &App, m: &Method, path: &str, h: &HeaderMap) -> Res<()> {
     }
     Ok(())
 }
+/// What only the person changes: the rules, the archive, and what others wrote.
+fn persons(path: &str) -> bool {
+    ["/api/rules", "/api/archive"].contains(&path) || path.starts_with("/api/cards/") && (path.ends_with("/archive") || path.contains("/comments/"))
+}
 /// What a request gets, once it is known who asks: `None` for the name of the board alone, which has no space.
 type Rights = (Actor, Sees, Option<Scope>);
 /// Who is asking, and may they? As the list, the keys and the spaces are at this moment.
@@ -733,7 +790,8 @@ fn admit(a: &App, m: &Method, uri: &Uri, h: &HeaderMap) -> Res<Rights> {
     } else {
         None
     };
-    if who != Actor::You && (people || path.starts_with("/api/t3") || ["/api/demo", "/api/leave"].contains(&path)) {
+    let writes = ![Method::GET, Method::HEAD].contains(m);
+    if who != Actor::You && (people || path.starts_with("/api/t3") || ["/api/demo", "/api/leave"].contains(&path) || (writes && persons(path))) {
         return Err(Fail(403, "person_only", "Only the person can do this, on the board.".into()));
     }
     if sees.guest() && (path.starts_with("/api/") && !guest_may(m, path) || path == "/t3/callback") {
@@ -864,6 +922,14 @@ pub fn routes(a: Arc<App>) -> Router {
         .route("/api/cards", post(create))
         .route("/api/cards/{id}", patch(edit).delete(remove))
         .route("/api/cards/{id}/work", post(work).delete(stop_work))
+        .route("/api/cards/{id}/comments", get(comments).post(comment))
+        .route("/api/cards/{id}/comments/{n}", delete(delete_comment))
+        .route("/api/cards/{id}/history", get(history))
+        .route("/api/cards/{id}/archive", post(archive).delete(unarchive))
+        .route("/api/archive", get(archived).post(archive_done))
+        .route("/api/queue", get(queue))
+        .route("/api/queue/take", post(take))
+        .route("/api/rules", get(rules).patch(change_rules))
         .route("/api/demo", post(demo))
         .route("/api/leave", post(leave))
         .route("/api/people", get(signin::people).post(signin::set_person))

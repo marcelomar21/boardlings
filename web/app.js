@@ -1,7 +1,8 @@
 // Start here: ties the server, the board and the panel together, and carries out what the person asks.
 import { Source, RequestError, cardIn, inTheSpace } from "/data.js";
-import { S, current, here, guest, showPick, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName } from "/board.js";
-import { mountPanel, openCard, openNew, openT3, refresh, explain } from "/panel.js";
+import { S, current, here, guest, showPick, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName, missingNames } from "/board.js";
+import { mountPanel, openCard, openNew, openT3, openSettings, openFinish, openArchive, openResting, refresh, explain } from "/panel.js";
+import { forgetText } from "/form.js";
 import { counts } from "/machines.js";
 import { mountPeople } from "/people.js";
 import { t } from "/strings.js";
@@ -20,6 +21,7 @@ async function leave(everywhere) {
     if (!out) return toast(t("signOutFailed"), { bad: true });
   }
   source.stop();
+  forgetText(); // whoever uses this browser next does not get to read it
   // Whoever comes next may have another account, and the provider would go on with this one without asking.
   location.replace(S.signIn ? "/enter#other" : "/enter");
 }
@@ -31,6 +33,8 @@ function apply(board) {
   S.spaces = board.spaces || [];
   S.me = board.me || null;
   S.signIn = !!board.signIn;
+  S.rules = board.rules || {};
+  S.stored++;
   const wanted = S.loaded ? S.space : memory.get("space"), there = S.spaces.some((x) => x.id === wanted);
   if (S.loaded && wanted !== null && !there) toast(t(guest() ? "spaceClosed" : "spaceGone"));
   S.space = there ? wanted : guest() ? S.spaces[0]?.id ?? null : null;
@@ -86,7 +90,9 @@ async function gesture(id, steps) {
 function place(card, type, dropped) {
   const old = S.cards.get(card.id);
   if (old && old.version > card.version) return;
-  const from = old && (dropped || seen(cardEl(card.id))), moved = !!old && old.column !== card.column;
+  const rested = old?.column === "resting"; // it was in the drawer, so it comes out from there, and nobody sent it back
+  if (rested && type === "sent_back") type = "moved";
+  const from = old && (dropped || seen(rested ? byId("resting") : cardEl(card.id))), moved = !!old && old.column !== card.column;
   const arrives = card.column === "working" && card.agent && !(old && old.agent && old.agent.id === card.agent.id);
   const free = !gestures.still() && !S.acting.has(card.id), acts = free && (!old || moved || type === "sent_back" || arrives);
   if (acts) S.acting.add(card.id);
@@ -108,27 +114,33 @@ function place(card, type, dropped) {
   }
   if (!here(card)) return; // the number next to its space says enough
   const words = { title: card.title, column: columnName(card.column) };
-  if (!old) say(t("sayCreated", words));
+  if (type === "commented") return;
+  if (!old) say(t(type === "unarchived" ? "sayBrought" : "sayCreated", words));
   else if (type === "sent_back") say(t("saySentBack", words));
   else if (moved) say(t(card.column === "done" ? "sayDone" : "sayMoved", words));
 }
 function receive(event) {
   if (event.type === "reset") return load();
   const gone = event.id ?? (event.card || event.agent || {}).id;
-  if (event.type === "removed") { const card = S.cards.get(gone); if (S.cards.delete(gone)) { if (here(card)) say(t("sayRemoved")); render(); } }
+  if (["archived", "unarchived", "removed"].includes(event.type)) S.stored++;
+  if (event.type === "archived") { const card = S.cards.get(gone); if (card) { S.away.add(gone); S.cards.delete(gone); if (here(card)) say(t("sayArchived", { title: card.title })); render(); } }
+  else if (event.type === "removed") { const card = S.cards.get(gone); if (S.cards.delete(gone)) { if (here(card)) say(t("sayRemoved")); render(); } }
   else if (event.type === "agent_gone") { S.agents.delete(gone); render(); }
   else {
     if (event.agent) S.agents.set(event.agent.id, event.agent);
     if (event.t3) S.t3 = event.t3;
     if (event.card) place(event.card, event.type); else render();
+    if (event.comment && event.card && here(event.card) && event.comment.who.kind !== "you") say(t("sayComment", { name: event.comment.who.name, title: event.card.title }));
   }
   refresh();
 }
 
 // ---------- what the person does ----------
-const path = ({ own, space }) => inTheSpace("/api/cards/" + encodeURIComponent(own), space);
+const path = ({ own, space }, more = "") => inTheSpace("/api/cards/" + encodeURIComponent(own) + more, space);
+/** It is done, with a way back to where it was. */
+const told = (card) => toast(t("completed", { title: card.title.slice(0, 60) }), { action: { name: t("undo"), run: () => actions.move(card.id, card.column) } });
 const actions = {
-  open: openCard, t3: openT3, reload: load,
+  open: openCard, t3: openT3, archived: openArchive, resting: openResting, reload: load,
   /** `null` shows every space. */
   space(id) { S.space = id; memory.set("space", id ?? "all"); render(); showPick(); },
   async create({ space, ...values }) {
@@ -144,27 +156,76 @@ const actions = {
     catch (error) { if (error.status === 409 || error.status === 404) await load(); throw error; }
   },
   async remove(id) { const card = S.cards.get(id); if (card) await source.ask("DELETE", path(card)); S.cards.delete(id); render(); },
-  /** Shows at once, and goes back if the server refuses. */
+  /** Where the space asks what shows that a card is done, the page asks before it moves anything. */
   async move(id, column, dropped) {
     const card = S.cards.get(id);
     if (!card || card.readOnly || card.column === column) return false;
-    const guess = { ...card, column, doneAt: column === "done" ? new Date(Date.now() + S.skew).toISOString() : null };
+    if (column === "done" && S.rules[card.space]?.proof && card.source !== "demo") { openFinish(id); return false; }
+    try { return await actions.put(id, column, { dropped }); }
+    catch (error) {
+      if (error.code === "needs_proof") { await load(); openFinish(id); } // the rule is newer than this page
+      else toast(explain(error), { bad: true });
+      return false;
+    }
+  },
+  /** `false`: somebody finished it first, and nothing was sent. */
+  async finish(id, proof) {
+    const card = S.cards.get(id);
+    if (!card) throw new RequestError(404);
+    if (card.column === "done") return false;
+    await actions.put(id, "done", { proof });
+    told(card);
+    return true;
+  },
+  /** Shows at once, and goes back if the server refuses. */
+  async put(id, column, { dropped, proof }) {
+    const card = S.cards.get(id);
+    const guess = { ...card, why: undefined, missing: undefined, waitingFor: undefined, proof, column, doneAt: column === "done" ? new Date(Date.now() + S.skew).toISOString() : null };
     place(guess, "moved", dropped);
-    try { place(cardIn(await source.ask("PATCH", path(card), { column, version: card.version }), card.space), "moved"); return true; }
+    try {
+      const now = cardIn(await source.ask("PATCH", path(card), { column, version: card.version, ...(proof && { proof }) }), card.space);
+      place(now, "moved");
+      if (now.missing && column === "next") toast(t("draftNeeds", { what: missingNames(now) }));
+      return true;
+    }
     catch (error) {
       if (S.cards.get(id) === guess) place(card, "moved");
       if (error.status === 401) status("locked");
       if (error.status === 409 || error.status === 404) load();
-      toast(explain(error), { bad: true });
-      return false;
+      throw error;
     }
   },
   async toggleDone(id) {
     const card = S.cards.get(id);
     if (!card) return;
-    const back = card.column === "done" ? "next" : card.column, done = card.column !== "done";
-    if (await actions.move(id, done ? "done" : "next") && done) toast(t("completed", { title: card.title.slice(0, 60) }), { action: { name: t("undo"), run: () => actions.move(id, back) } });
+    const done = card.column !== "done";
+    if (await actions.move(id, done ? "done" : "next") && done) told(card);
   },
+  async comments(card) { return (await source.ask("GET", path(card, "/comments"))).comments; },
+  async history(card) { return (await source.ask("GET", path(card, "/history"))).history; },
+  comment(card, text) { return source.ask("POST", path(card, "/comments"), { text }); },
+  uncomment(card, n) { return source.ask("DELETE", path(card, "/comments/" + n)); },
+  async archive(id) {
+    const card = S.cards.get(id);
+    if (!card) return;
+    await source.ask("POST", path(card, "/archive"));
+    receive({ type: "archived", id });
+    toast(t("archivedNow"), { action: { name: t("undo"), run: () => actions.back(card).catch((error) => toast(explain(error), { bad: true })) } });
+  },
+  async back(card) {
+    const now = cardIn(await source.ask("DELETE", path(card, "/archive")), card.space);
+    S.away.delete(card.id);
+    place(now, "unarchived");
+    if (!cardEl(card.id)) { S.more.done = Infinity; render(); } // finished before the last ones, and the person wants to see it
+    toast(t("broughtBack"));
+  },
+  async read(space, search, after) {
+    const page = await source.ask("GET", inTheSpace("/api/archive", space) + "&after=" + after + "&search=" + encodeURIComponent(search));
+    return { ...page, cards: page.cards.map((card) => cardIn(card, space)) };
+  },
+  async all(space) { const { archived } = await source.ask("POST", inTheSpace("/api/archive", space)); await load(); toast(t("archivedMany", { n: archived })); },
+  async drop(card) { await source.ask("DELETE", path(card)); },
+  async changeRules(space, changes) { S.rules[space] = await source.ask("PATCH", inTheSpace("/api/rules", space), changes); render(); },
   async demo(on) { try { await source.ask("POST", inTheSpace("/api/demo", current()), { on }); await load(); byId("board").focus(); } catch (error) { toast(explain(error), { bad: true }); } },
   /** `replace`: the person knows that this ends the connection there is. */
   async t3Find(origin, replace) {
@@ -225,6 +286,7 @@ mountPanel(actions);
 dragging();
 byId("new").addEventListener("click", openNew);
 byId("t3-open").addEventListener("click", openT3);
+byId("settings").addEventListener("click", openSettings);
 byId("leave").addEventListener("click", () => leave(false));
 byId("leave-all").addEventListener("click", () => leave(true));
 mountPeople((method, path, body) => source.ask(method, path, body));

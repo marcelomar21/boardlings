@@ -10,6 +10,7 @@ pub mod mcp;
 pub mod net;
 pub mod paths;
 pub mod people;
+pub mod rules;
 pub mod said;
 pub mod shell;
 pub mod signin;

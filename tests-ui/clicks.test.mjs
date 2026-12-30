@@ -78,6 +78,25 @@ test("a space, when the number next to it changes", async (t) => {
   await p.until("chosen", () => document.querySelector('[data-space="studio"]').getAttribute("aria-pressed") === "true");
 });
 
+test("the button that deletes a comment, when another comment arrives", async (t) => {
+  const { b, p } = await scene(t, { demo: false }), { id } = await b.ask("POST", "/api/cards", { title: "Water the ferns" });
+  const add = (text) => () => b.ask("POST", `/api/cards/${id}/comments`, { text });
+  await add("Twice a week")();
+  await p.has(".card .talked", "1");
+  await p.click(".card-open");
+  await p.has(".talk", "Twice a week");
+  await clickDuring(p, ".talk .said .button", add("Not in winter"), [".talk", "Not in winter"]);
+  await p.has(".talk .question", "It cannot be undone");
+});
+test("the button that archives all that is done, when one more is done", async (t) => {
+  const { b, p } = await scene(t, { demo: false }), add = (title) => () => b.ask("POST", "/api/cards", { title, column: "done" });
+  await add("Water the ferns")();
+  await p.has("#column-done .count", "1");
+  await p.click(".stored-open");
+  await clickDuring(p, "#drawer .actions .button", add("Turn the pots"), ["#column-done .count", "2"]);
+  await p.until("the question", () => document.querySelector("#drawer .question"));
+});
+
 /** One conversation of T3 Code, and how it gets another title. */
 async function conversation(t) {
   const { t3, p } = await scene(t, { demo: false, connected: true, threads: [thread("a", "Title 1", "running")] });

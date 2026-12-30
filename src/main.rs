@@ -1,6 +1,7 @@
 // They panic when whoever reads leaves early. `out!` and `err!`, in src/util.rs, do not.
 #![deny(clippy::print_stdout, clippy::print_stderr)]
-use boardlings::{access::Access, access::MAIN, backup, client, client::Origin, err, http, net, out, paths, people::By, shell, signin, spaces, spaces::Spaces, store::Fail, t3, util};
+use boardlings::{access::Access, access::MAIN, backup, client, client::Origin, err, http, net, out, paths, people::By, rules::Rules, rules::KNOWN, shell, signin, spaces, spaces::Spaces, store::Fail, store::Store, t3, util};
+use serde_json::{json, Value};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -23,6 +24,13 @@ Works with T3 Code. Not affiliated with or endorsed by T3 Code.
   boardlings space list         list the spaces and their ids
   boardlings space rename <id> <name>
   boardlings space delete <id>  delete a space, its cards and its keys; asks first
+  boardlings space show <id>    show the rules of a space; the first one is main
+  boardlings space set <id>     change them:
+      --owner <name>            the person this space belongs to
+      --person-tag <tag>        with this tag and the owner in charge, a card waits for the owner, never for an agent
+      --ask <what>              what a card for an agent has to say: context, deliver, check, or \"Name: example\";
+                                once for each. For all of these, none takes the rule away
+      --proof <on or off>       ask for a link or a sentence when a card is done
   boardlings people owner <email>            add an owner, who opens everything; for boards with --sign-in
   boardlings people add <email> --space <id> add a guest, who opens only this space; more than one: --space <id>,<id>
                                              --with-t3 also shows them the T3 Code cards
@@ -73,6 +81,10 @@ struct Options {
     client: Option<String>,
     secret_file: Option<PathBuf>,
     spare_key: bool,
+    owner: Option<String>,
+    person_tag: Option<String>,
+    asks: Vec<String>,
+    proof: Option<bool>,
     words: Vec<String>,
 }
 impl Options {
@@ -104,6 +116,16 @@ fn read(args: impl Iterator<Item = String>) -> Out<Options> {
             "--client-id" => o.client = Some(value("an id")?),
             "--client-secret-file" => o.secret_file = Some(value("a file")?.into()),
             "--spare-key" => o.spare_key = true,
+            "--owner" => o.owner = Some(value("a name")?),
+            "--person-tag" => o.person_tag = Some(value("a tag")?),
+            "--proof" => {
+                o.proof = Some(match value("on or off")?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("--proof is on or off.".into()),
+                })
+            }
+            "--ask" => o.asks.push(value("something to ask")?),
             "--help" | "-h" => o.words = vec!["help".into()],
             "--version" | "-V" => o.words = vec!["version".into()],
             n if n.starts_with('-') => return Err(format!("Unknown option: {n}. See boardlings --help.")),
@@ -144,6 +166,7 @@ async fn run(o: Options) -> Out<()> {
     if !o.serves() && (o.host.is_some() || o.public.is_some() || o.port.is_some() || o.no_open || o.require_key || o.new_key || signs)
         || (o.purge && words != ["uninstall"])
         || ((o.with_t3 || o.space.is_some()) && !matches!(words.as_slice(), ["key", "new", _] | ["people", "add", _]))
+        || ((o.owner.is_some() || o.person_tag.is_some() || o.proof.is_some() || !o.asks.is_empty()) && !matches!(words.as_slice(), ["space", "set", _]))
     {
         return Err("This option does not go with this command. See boardlings --help.".into());
     }
@@ -193,6 +216,18 @@ async fn run(o: Options) -> Out<()> {
         ["space", "rename", id, name] => {
             access()?.rename_space(id, name).map_err(say)?;
             out!("The space {id} is now called {}.", name.trim());
+            Ok(())
+        }
+        ["space", "show", id] => {
+            print_rules(&space_store(id)?.rules().map_err(say)?);
+            Ok(())
+        }
+        ["space", "set", id] => {
+            let change = rules_asked(&o);
+            if change.as_object().is_some_and(|c| c.is_empty()) {
+                return Err("Say what to change: --owner, --person-tag or --ask. See boardlings --help.".into());
+            }
+            print_rules(&space_store(id)?.change_rules(&change).map_err(say)?);
             Ok(())
         }
         ["space", "delete", id] => delete_space(id).await,
@@ -285,6 +320,46 @@ fn no_owner(access: &Access) -> Out<()> {
     }
     Ok(())
 }
+/// The board of a space, for a command to look at. A running board follows what changes in it.
+fn space_store(id: &str) -> Out<Store> {
+    let d = folder()?;
+    if !access()?.has_space(id).map_err(say)? {
+        return Err("There is no space with this id. See boardlings space list.".into());
+    }
+    let file = if id == MAIN { paths::DATABASE.into() } else { paths::space_file(id) };
+    Store::open_existing(&d.join(file)).map_err(|e| format!("Could not open the space: {e}"))
+}
+/// The rules in the words of the command line, as the API takes them.
+fn rules_asked(o: &Options) -> Value {
+    let some = |v: &String| if v == "none" { Value::Null } else { json!(v) };
+    let mut c = serde_json::Map::new();
+    if let Some(v) = &o.owner {
+        c.insert("owner".into(), some(v));
+    }
+    if let Some(v) = &o.person_tag {
+        c.insert("personTag".into(), some(v));
+    }
+    if let Some(v) = o.proof {
+        c.insert("proof".into(), json!(v));
+    }
+    if !o.asks.is_empty() {
+        let ask = |a: &String| match a.split_once(':') {
+            Some((name, example)) => json!({ "name": name, "example": example }),
+            None if KNOWN.iter().any(|k| k.0 == a) => json!(a),
+            None => json!({ "name": a }),
+        };
+        c.insert("asks".into(), o.asks.iter().filter(|a| *a != "none").map(ask).collect());
+    }
+    c.into()
+}
+fn print_rules(r: &Rules) {
+    let v = r.json();
+    out!("Owner: {}", v["owner"].as_str().unwrap_or("none"));
+    out!("Tag for a person: {}", v["personTag"].as_str().unwrap_or("none"));
+    let asks = r.asks();
+    out!("A card for an agent has to say: {}", if asks.is_empty() { "only its title".into() } else { asks.iter().map(|a| a.name()).collect::<Vec<_>>().join(", ") });
+    out!("Proof when a card is done: {}", if r.proof { "on" } else { "off" });
+}
 async fn delete_space(id: &str) -> Out<()> {
     let (d, access) = (folder()?, access()?);
     let s = access.spaces().map_err(say)?.into_iter().find(|s| s.id == id).ok_or("There is no space with this id. See boardlings space list.")?;
@@ -292,7 +367,7 @@ async fn delete_space(id: &str) -> Out<()> {
         return Err("This is the main space. It cannot be deleted.".into());
     }
     let keys = access.keys().map_err(say)?.iter().filter(|k| k.space == id).count();
-    let cards = boardlings::store::Store::open_existing(&d.join(paths::space_file(id))).ok().and_then(|s| s.count(None).ok()).map_or("its cards".into(), |n| format!("its {n} cards"));
+    let cards = Store::open_existing(&d.join(paths::space_file(id))).ok().and_then(|s| s.count(None).ok()).map_or("its cards".into(), |n| format!("its {n} cards"));
     err!("This deletes the space {}, {cards} and its {keys} agent keys. It cannot be undone.\nIts T3 Code projects go back to the main space.\nType {id} to delete it:", s.title());
     let mut said = String::new();
     std::io::stdin().read_line(&mut said).map_err(io("Could not read the answer"))?;
@@ -526,7 +601,7 @@ async fn serve(o: Options, example: bool) -> Out<()> {
     let (port, listeners) = bound.ok_or(why)?;
 
     let file = folder.as_ref().map(|d| d.join(paths::DATABASE));
-    let db = |e: boardlings::store::Fail| e.2;
+    let db = |e: Fail| e.2;
     let access = Arc::new(Access::open(file.as_deref()).map_err(|e| format!("Could not open the database: {e}"))?);
     let token = folder.as_ref().map(|d| d.join(paths::TOKEN));
     let connected = token.as_ref().is_some_and(|t| t3::stored(t).is_some());

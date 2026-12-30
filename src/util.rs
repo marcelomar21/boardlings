@@ -78,6 +78,12 @@ pub fn clip(s: &str, n: usize) -> String {
     }
     s.chars().take(n - 1).collect::<String>().trim_end().to_string() + "…"
 }
+/// For searching: small letters, without the accents of the Latin ones.
+pub fn plain(s: &str) -> String {
+    const LETTERS: [(char, &str); 9] = [('a', "áàâãäå"), ('c', "ç"), ('e', "éèêë"), ('i', "íìîï"), ('n', "ñ"), ('o', "óòôõö"), ('u', "úùûü"), ('y', "ýÿ"), ('s', "š")];
+    // An accent can also come as a character of its own, after the letter.
+    s.chars().flat_map(char::to_lowercase).filter(|c| !('\u{300}'..='\u{36f}').contains(c)).map(|c| LETTERS.iter().find(|(_, all)| all.contains(c)).map_or(c, |l| l.0)).collect()
+}
 /// Percent-encodes everything but the unreserved characters.
 pub fn encode(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()

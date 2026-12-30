@@ -16,7 +16,8 @@ Each space has a `store.rs` of its own. `spaces.rs` keeps them, and the guard in
 | `store.rs` | Cards, agents and events. Every change passes here, inside a transaction, and is announced only once stored |
 | `t3.rs` | Finding T3 Code, the sign-in, the reading loop, the linked machines, each on a task of its own, turning conversations into cards. See [t3-code.md](t3-code.md) |
 | `http.rs` | Routes, the guard every request passes, protective headers, the live line, the embedded page |
-| `mcp.rs` | The six tools for agents |
+| `rules.rs` | What a space asks of a card for an agent, whether finishing takes proof, and which cards only the person settles. Works out the column that is shown |
+| `mcp.rs` | The eleven tools for agents |
 | `spaces.rs` | The open spaces, making and deleting one, catching up with what the command line did |
 | `access.rs` | Agent keys, the access key and sessions, stored as SHA-256 digests; the list of spaces and which T3 Code project goes where |
 | `people.rs` | The people on the list, what each one opens, their sessions, and what a guest may ask for |
@@ -35,6 +36,28 @@ Each space has a `store.rs` of its own. `spaces.rs` keeps them, and the guard in
 Each change gets the next number. A page that lost its line sends the last number it saw and receives what it missed, up to 300 events. When it missed more, or some of those events were wiped, it gets `reload` and reads the board again. More than twelve new cards at once arrive as one `reset`. The last 1,000 events are kept.
 
 A character moves only because of an event. An agent that says nothing for 20 minutes is taken off its card, and when T3 Code stops answering its agents are shown as away.
+
+## Cards for agents
+
+The person or an agent says that a card is for an agent. The space says what such a card has to answer. `rules.rs` puts both together when a card is read, and nothing of it is stored: a draft is stored in `next` like any other card, and shows in `you` while an answer is missing. So a change of the rules reaches every card at once, and open pages hear a `reset`. The same goes for the cards that only the person can settle.
+
+What an agent may not do with such a card is decided in one place, `Rules::open_to_agents` and `Rules::agent_may`, which look at the stored card and not at the column it shows in. Every way to start, change or delete a card passes there, inside the transaction that writes.
+
+The queue is a question to the same table, not a second list. Taking a card is `work_start` in the same transaction that looked for it, and SQLite lets one writer in at a time, so two agents never get the same one. An agent that goes silent for 20 minutes is taken off the card, which returns to the queue.
+
+These fields are in a column of their own, `more`, that version 0.3.0 and the ones before it do not touch. It opens the board and leaves out what it does not know: there, a draft and a card for the person look like any other card in `next`. Back in the new version, the fields are where they were, except the ones that went with a column the card left there: its proof, whom it waited for, and that the person had passed it on.
+
+On the page, what is being written in **New card** stays in the browser until it is added or started over. It is forgotten on **Sign out**.
+
+## What stays with a card
+
+Comments and the history are two tables beside the cards. `save`, where every change of a card passes, compares the card before and after and writes the line of the history in the same transaction, so nothing changes without one. The history is there to understand what happened. It cuts long texts and cannot undo anything.
+
+A card in the archive is the same row with a date in `archived`, and everything that reads the board leaves it out. The number of comments and the date are kept out of the version of the card, so neither gets in the way of somebody who is editing it.
+
+Deleting a card deletes its comments and history, and a card that is not done any more leaves the archive. So is the end of what goes with a column, such as the proof, and of the comments that the stored events quote. These are triggers in the file and not code, because version 0.3.0 knows none of it, nor do the ones before it, and one of them may be what changes the card. In those versions the comments, the history and the proof do not show, and the cards of the archive are back in **Done**. Nothing is lost: back in the new version, a card that it left alone is in the archive again. They have no notion of proof either, so there it is not asked for. They also count the cards of the archive in their limit of 2,000: with that many in all, such a version opens and changes cards but adds none until some are deleted.
+
+Everything that was written, by a person or an agent, reaches the page as text and is put there with `textContent`.
 
 ## Spaces
 
