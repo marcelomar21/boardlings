@@ -748,7 +748,7 @@ mod tests {
             ("credentials:\n  password: \"two ?\"", "credentials:\n  ~"),
             ("credentials:\n  user: bob\n  password: ?", "credentials:\n  ~ bob\n  password: ~"),
             ("credentials={'password': '?'}", "credentials=~}"),
-            ("credentials: { user: 'bob', password: 'two ?' }", "credentials: ~ 'bob', password: ~ }"),
+            ("credentials: { user: 'bob', password: 'two ?' }", "credentials: { user: 'bob', password: ~ }"),
             ("Invalid credentials: password: ?", "Invalid credentials: ~"),
             ("--sshpass -p ? ssh db", "--sshpass ~ ssh db"),
             // Three, four, and with something else at the end.
