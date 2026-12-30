@@ -185,10 +185,12 @@ async fn nothing_of_what_is_left_out_goes_anywhere() {
     let from = b.state().await["seq"].clone();
     let mut l = Live::open(b.port, &format!("/api/live?since={from}"), "").await;
     terminal(&dir, Change { titles: vec!["paint THE".into()], ..Default::default() });
-    let heard = l.until("\"reset\"").await;
-    assert!(!heard.contains(WAS) && !heard.contains("t3-ended"), "{heard}");
+    l.until("\"reset\"").await;
     until(&b, &["Fix the lamp", "Mend the roof", "Water the ferns"]).await;
     gone(&dir, WAS).await;
+    // A reading that was on its way may still have had it. Whoever asks for what they missed does not get it.
+    let missed = Live::open(b.port, &format!("/api/live?since={from}"), "").await.until("reload").await;
+    assert!(!missed.contains(WAS) && !missed.contains("t3-ended"), "{missed}");
     quiet("another rule").await;
 
     // On the page: a project of another machine, whose ids repeat, and back.
@@ -270,44 +272,34 @@ async fn nothing_of_what_is_left_out_goes_anywhere() {
     assert_eq!(watch.found(), BTreeSet::new(), "not even for a moment");
 }
 
-/// It rests on a detail of SQLite, so it is tried with many files: `secure_delete` alone leaves a title behind in some of them.
+/// When SQLite moves rows inside a page it may leave a copy of one where no row is, and `secure_delete` does not know of it. That is rare, so
+/// here a row goes without `secure_delete`, which leaves the same. Then any conversation that leaves has to take it along.
 #[test]
 fn the_file_keeps_no_piece_of_what_left() {
-    let mut n = 7u64;
-    let mut any = |most: u64| {
-        n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        (n >> 33) % most
-    };
-    let mut kept = vec![];
-    for round in 0..40 {
+    let t3 = |id: &str| Card { t3_project: Some(format!("of-{id}")), ..Card::new(format!("t3-{id}"), Source::T3, format!("Conversation {id}"), Column::Working) };
+    let ways: [(&str, fn(&Store)); 4] = [
+        ("another rule", |s| s.leave_out(|c| c.id == "t3-b", false).unwrap()),
+        ("not in the reading", |s| s.mirror(Source::T3, s.mirrored().unwrap().into_iter().filter(|c| c.id != "t3-b").collect()).unwrap()),
+        ("left out of the reading", |s| s.let_go(&["t3-b".to_string()].into()).unwrap()),
+        ("its project", |s| assert_eq!(s.take_project("of-b").unwrap().len(), 1)),
+    ];
+    for (way, leave) in ways {
         let t = Temp::new();
-        let s = Store::open(Some(&t.0.join(paths::DATABASE))).unwrap();
-        let mut cards: Vec<Card> = vec![];
-        for id in 0..90 {
-            let title = format!("{} {}", if any(2) == 0 { WAS } else { "Plain" }, "x".repeat([3, 40, 150][any(3) as usize]));
-            cards.push(Card { note: "y".repeat(any(900) as usize), ..Card::new(format!("t3-{id}"), Source::T3, title, Column::Working) });
-            // One by one, as they come.
-            if id % 6 == 0 {
-                s.mirror(Source::T3, cards.clone()).unwrap();
-            }
-            let old = any(cards.len() as u64) as usize;
-            cards[old].note = "z".repeat(any(900) as usize);
-        }
-        s.mirror(Source::T3, cards.clone()).unwrap();
-        assert!(!holding(&t.0, WAS).is_empty());
-        if round % 2 == 0 {
-            s.leave_out(|c| c.title.starts_with(WAS), false).unwrap();
-        } else {
-            cards.retain(|c| !c.title.starts_with(WAS));
-            s.mirror(Source::T3, cards).unwrap();
-        }
+        let file = t.0.join(paths::DATABASE);
+        let s = Store::open(Some(&file)).unwrap();
+        s.mirror(Source::T3, vec![t3("a"), t3("b")]).unwrap();
+        let c = rusqlite::Connection::open(&file).unwrap();
+        c.execute_batch(&format!("PRAGMA secure_delete=OFF; INSERT INTO cards(id,source,data) VALUES('x','t3','{}'); DELETE FROM cards WHERE id='x';", WAS.repeat(200))).unwrap();
+        drop(c);
+        assert!(!holding(&t.0, WAS).is_empty() || cfg!(windows), "{way}: the way to look finds what is there");
+        leave(&s);
+        assert_eq!(s.mirrored().unwrap().len(), 1, "{way}");
         // On Windows an open file can be read only in part.
         drop(s);
-        if !holding(&t.0, WAS).is_empty() {
-            kept.push(round);
-        }
+        assert_eq!(holding(&t.0, WAS), Vec::<String>::new(), "{way}");
+        assert_eq!(holding(&t.0, "Conversation b"), Vec::<String>::new(), "{way}");
+        assert!(!holding(&t.0, "Conversation a").is_empty(), "{way}");
     }
-    assert!(kept.is_empty(), "something stayed in the files of these rounds: {kept:?}");
 }
 
 #[test]

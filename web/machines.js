@@ -30,7 +30,7 @@ export async function drawMachines(mine, isOpen, act, explain) {
   const box = byId("t3-places"), on = ["connected", "lost"].includes(S.t3.state);
   // What is on the board says when to ask again. A machine without cards is seen by asking from time to time.
   const seen = [...new Set([...S.cards.values()].filter((card) => card.source === "t3").map((card) => JSON.stringify([card.machine, card.lostSince])))].sort();
-  const key = on ? JSON.stringify([S.spaces.map((x) => [x.id, x.name]), S.t3.state, seen, Math.floor(Date.now() / 15000)]) : null;
+  const key = on ? JSON.stringify([S.spaces.map((x) => [x.id, x.name]), S.t3.state, S.t3.threads, seen, Math.floor(Date.now() / (mine.leave.recent() ? 3000 : 15000))]) : null;
   if (mine.places === key) return;
   mine.places = key;
   if (!key) { box.hidden = true; mine.drawn = null; return box.replaceChildren(); }
@@ -56,7 +56,7 @@ export async function drawMachines(mine, isOpen, act, explain) {
         project.left = pick.value === OUT;
         if (!project.left) project.space = pick.value;
         mine.drawn = null;
-        mine.leave.hear(now.leaveOut);
+        mine.leave.hear(now.leaveOut, true);
       } catch (error) { problem.textContent = explain(error); put(); }
       pick.disabled = false;
       pick.focus();
@@ -82,11 +82,13 @@ export function leaveForm(act, { explain, shut }) {
   const button = (key, fn, extra = "") => h("button", { type: "button", class: "button " + extra, text: t(key), on: { click: fn } });
   const go = h("button", { class: "button", text: t("save"), disabled: true }), foot = h("div", { class: "actions" }, go);
   const read = () => ({ titles: titles.value.split("\n").map((x) => x.replace(/\s+/g, " ").trim()).filter(Boolean), onlyLive: live.checked });
-  let start = null;
+  let start = null, since = 0;
   const dirty = () => !!start && JSON.stringify(read()) !== JSON.stringify(start);
-  /** What the server says there is. Text being typed is never replaced. */
-  function hear(now) {
+  /** What the server says there is. Text being typed is never replaced. `own`: after a change made here. What comes back in comes with the
+   *  next reading, so the page asks again soon. */
+  function hear(now, own) {
     if (!now) return;
+    if (own) since = Date.now();
     count.hidden = !now.conversations;
     count.textContent = t("leaveNow", { n: now.conversations });
     if (go.disabled && start) return; // on its way
@@ -112,12 +114,12 @@ export function leaveForm(act, { explain, shut }) {
       if (wrong) return titles.focus();
       if (!dirty()) return toast(t("saved"));
       go.disabled = true;
-      try { const now = await act.t3LeaveOut(changed); start = values; go.disabled = false; hear(now.leaveOut); toast(t("saved")); }
+      try { const now = await act.t3LeaveOut(changed); start = values; go.disabled = false; hear(now.leaveOut, true); toast(t("saved")); }
       catch (error) { problem.textContent = explain(error); }
       go.disabled = false;
     },
   } }, box, h("label", { class: "check" }, live, h("span", {}, h("strong", { text: t("leaveLive") }), h("span", { class: "hint", text: t("leaveLiveHint") }))), count, foot);
   count.hidden = true;
   act.t3Projects().then((said) => hear(said.leaveOut), (error) => { problem.textContent = explain(error); });
-  return { el: h("section", { class: "places", id: "t3-leave" }, h("h3", { text: t("leaveHead") }), h("p", { class: "hint", text: t("leaveHint") }), form), hear, dirty, ask };
+  return { el: h("section", { class: "places", id: "t3-leave" }, h("h3", { text: t("leaveHead") }), h("p", { class: "hint", text: t("leaveHint") }), form), hear, dirty, ask, recent: () => Date.now() - since < 20000 };
 }

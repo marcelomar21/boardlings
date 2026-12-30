@@ -191,7 +191,7 @@ try {
     await shoot(`t3-panel-${look}`, found, page, [panel]);
     await shoot(`t3-connected-${look}`, linked, page, [cards, tab("you")]);
     await shoot(`t3-connected-panel-${look}`, linked, page, [panel]);
-    await shoot(`leave-out-before-${look}`, apart, page, [panel, ruled]);
+    await shoot(`leave-out-before-panel-${look}`, apart, page, [panel, ruled]);
     await shoot(`leave-out-panel-${look}`, ruling, page, [panel, ruled, (p) => p.until("the projects", () => document.querySelector(".place"))]);
     await shoot(`leave-out-portuguese-panel-${look}`, ruling, { ...page, language: "pt-BR" }, [panel, ruled, (p) => p.until("the projects", () => document.querySelector(".place"))]);
     await shoot(`resting-${look}`, linked, page, [cards, (p) => p.click("#resting"), (p) => p.click(".stored summary")]);
