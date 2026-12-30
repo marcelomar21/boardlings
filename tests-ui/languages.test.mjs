@@ -12,7 +12,7 @@ after(() => browser.close());
 
 // Names, addresses and what an agent or a person wrote: the same in every language.
 const NAMES = ["Boardlings", "T3 Code", "Maple", "Comet", "Biscuit", "Orbit", "Juniper", "storefront", "corner-shop", "field-guide", "print-room", "Studio", "model-x", "Workshop", "builder", "t3 auth pairing create --scope orchestration:read",
-  "Which color for the button?", "Qual a cor do botão?", "Rebuild the index", "Reading the logs", "nobody has this", "Ana", "Rui", "needs-ana", "paper", "Budget", "Up to 200", "Ask for a sample", "Paint the wall", "shop", "p".repeat(90)];
+  "Which color for the button?", "Qual a cor do botão?", "Rebuild the index", "Reading the logs", "nobody has this", "Ana", "Rui", "needs-ana", "paper", "Budget", "Up to 200", "Ask for a sample", "Paint the wall", "shop", "garden", "winter", "size-*", "p".repeat(90)];
 // Browsers do not agree on "5m ago" and "5 min. ago".
 const DATES = {
   en: /^([A-Z][a-z]{2} \d{1,2}, \d{4}(, \d{1,2}:\d{2}\s[AP]M)?|now|yesterday|\d+ ?(m|min|h|hr|d|days?)\.? ago)$/,
@@ -29,7 +29,7 @@ function reader(lang) {
     return known.get(text);
   };
   const made = (text) => {
-    if (NAMES.includes(text) || /^#?\d+$/.test(text) || /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(text) || DATES[lang].test(text)) return true;
+    if (NAMES.includes(text) || /^[#+]?\d+$/.test(text) || /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(text) || DATES[lang].test(text)) return true;
     for (const sentence of sentences) { const m = sentence.exec(text); if (m && m.slice(1).every(reads)) return true; }
     for (const between of [" · ", ": ", ", ", ...{ en: [", and ", " and "], pt: [" e "] }[lang], " "]) for (let at = text.indexOf(between); at > 0; at = text.indexOf(between, at + 1)) if (reads(text.slice(0, at)) && reads(text.slice(at + between.length))) return true;
     return false;
@@ -137,10 +137,10 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
   test(`${language}: work for an agent, what only the person settles, and the settings`, async (t) => {
     const b = await board({ demo: false }), p = await browser.page({ language });
     t.after(async () => { await p.close(); await b.close(); });
-    await b.ask("PATCH", "/api/rules", { owner: "Ana", personTag: "needs-ana", asks: ["context", "deliver", "check", { name: "Budget", example: "Up to 200" }] });
+    await b.ask("PATCH", "/api/rules", { owner: "Ana", personTag: "needs-ana", asks: ["context", "deliver", "check", { name: "Budget", example: "Up to 200" }], hiddenTags: ["size-*"] });
     for (const card of [
       { title: "Paint the wall", for: "agent", brief: { context: "Paint the wall", check: "Paint the wall" }, due: "2020-01-02" },
-      { title: "Paint the wall", tags: ["needs-ana", "paper"], assignee: "Ana", nextStep: "Ask for a sample", due: "2099-01-02" },
+      { title: "Paint the wall", tags: ["needs-ana", "paper", "shop", "garden", "winter", "size-a4"], assignee: "Ana", nextStep: "Ask for a sample", due: "2099-01-02" }, { title: "Paint the wall", tags: ["paper", "shop", "garden"] },
       { title: "Paint the wall", waitingFor: "Rui" }, { title: "Paint the wall", column: "waiting" },
       { title: "Paint the wall", for: "agent", brief: { context: "x", deliver: "x", check: "x", budget: "x" } },
     ]) await b.ask("POST", "/api/cards", card);

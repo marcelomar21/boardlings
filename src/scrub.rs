@@ -180,7 +180,7 @@ fn forms() -> &'static [Form] {
             form(
                 "password",
                 &["value"],
-                &format!(r#"(?i)(?:^|[\s{{,-]|\\n)(?:name|key)[ \t]*:[ \t]*["']?(?:[\w:.-]*(?:{SECRET}|authorization|cookie)[\w:.-]*|{in_tag})["']?[ \t]*(?:#[^\n]*)?(?:,|\n|\\n)\s*value[ \t]*:[ \t]*({quoted}|(?:[^\n\\]|\\[^nr])+)"#),
+                &format!(r#"(?i)(?:^|[\s{{,-]|\\n)(?:name|key)[ \t]*:[ \t]*["']?(?:[\w:.-]*(?:{SECRET}|authorization|cookie)[\w:.-]*|{in_tag})["']?[ \t]*(?:#[^\n]*)?(?:,|\n|\\n)\s*value[ \t]*:[ \t]*({gone}|{quoted}|(?:[^\n\\]|\\[^nr])+)"#),
                 said,
             ),
             form("password", &["<![cdata["], &format!(r"(?i)<(?:[\w:.-]*(?:{SECRET}|authorization)[\w:.-]*|{in_tag})(?:\s[^<>]*)?>\s*<!\[CDATA\[([\s\S]*?)(?:\]\]>|$)"), said),
@@ -838,7 +838,7 @@ mod tests {
             "the order identified by 'orders/7' was not found",
             "<add key=\"Theme\" value=\"dark\"/><input name=\"email\" value=\"\">",
             "<input type=\"text\" name=\"password\" required>",
-            "- name: PORT\n  value: 8080\n- name: DB_PASSWORD\n  valueFrom:\n    secretKeyRef: shop",
+            "- name: PORT\n  value: 8080\n- name: DB_PASSWORD\n  valueFrom:\n    fieldRef: shop",
             "{ name: 'width', value: '390' }",
             "<title><![CDATA[Pay later]]></title>",
             "dial tcp 10.0.0.1:3306: root@tcp(10.0.0.1:3306) refused",

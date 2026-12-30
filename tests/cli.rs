@@ -297,7 +297,9 @@ async fn the_rules_of_a_space_change_under_a_running_board() {
     let c = b["cards"].as_array().unwrap().iter().find(|x| x["id"] == c["id"]).unwrap();
     assert_eq!((c["why"].as_str(), b["rules"]["asks"][1]["example"].as_str()), (Some("only_you"), Some("Up to 200")));
     // What is not named stays.
-    assert!(run(&t.0, &["space", "set", "main", "--ask", "none"]).1.ends_with("Owner: Ana\nTag for a person: needs-ana\nA card for an agent has to say: only its title\nProof when a card is done: on\nTags that do not show on a closed card: none\n"));
+    assert!(run(&t.0, &["space", "set", "main", "--ask", "none"])
+        .1
+        .ends_with("Owner: Ana\nTag for a person: needs-ana\nA card for an agent has to say: only its title\nProof when a card is done: on\nTags that do not show on a closed card: none\n"));
     let hidden = async |tags: serde_json::Value| assert_eq!(raw(r.1, "GET", "/api/rules", &[], None).await.json()["hiddenTags"], tags);
     assert!(run(&t.0, &["space", "set", "main", "--hide-tag", "size-*", "--hide-tag=paper"]).1.ends_with("done: on\nTags that do not show on a closed card: size-*, paper\n"));
     hidden(json!(["size-*", "paper"])).await;
