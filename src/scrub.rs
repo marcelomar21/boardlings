@@ -967,6 +967,7 @@ mod tests {
     #[test]
     fn mistakes_that_were_accepted() {
         is(&["missing file logo", "@2x.png"].concat(), "missing file [removed: email]");
+        is(&["password=\"x1", "y2z3\"y z"].concat(), "password=[removed: password]");
         for (text, clean) in [
             ("order 11987650000 was not paid", "order [removed: phone] was not paid"),
             ("order 4000000000000002 was not paid", "order [removed: card] was not paid"),
@@ -976,7 +977,6 @@ mod tests {
             ("order 987654321 was not paid", "order [removed: phone] was not paid"),
             ("Unexpected token: punc (,)", "Unexpected token: [removed: password] (,)"),
             ("{\"password\":[\"is too short\"]}", "{\"password\":[removed: password]"),
-            ("password=\"x1y2z3\"y z", "password=[removed: password]"),
             ("credentials: username: bob", "credentials: [removed: password] bob"),
             ("/orders?page=2&token_type=bearer", "/orders?page=2&token_type=[removed: password]"),
             ("session_id: 48213 not found", "session_id: [removed: password] not found"),
