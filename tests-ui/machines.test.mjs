@@ -13,7 +13,7 @@ after(() => browser.close());
 
 const ATTIC = "Attic <b>one</b>", BARN = "Barn, the one at the end of the long road behind the mill";
 const fake = async () => {
-  const t3 = await fakeT3([thread("a", "Prune the roses", "running"), thread("b", "Fold the leaflet", "completed", { projectId: "p2" })]);
+  const t3 = await fakeT3([thread("a", "Prune the roses", "running"), thread("b", "Fold the leaflet", "completed", { projectId: "p2", settled: true, settledAt: new Date().toISOString() })]);
   t3.machines = [
     { id: "made-up-attic", label: ATTIC, projects: { p1: "attic-lamp", p2: "attic-roof" }, threads: [thread("a", "Which bulb fits?", "running", { waitingForInput: true }), thread("b", "Rewire the lamp", "running", { projectId: "p2" })] },
     { id: "made-up-barn", label: BARN, projects: { p1: "barn-door" }, threads: [thread("a", "Oil the hinges", "running")] },

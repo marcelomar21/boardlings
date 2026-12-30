@@ -112,7 +112,7 @@ test("a folder of the version before, opened with T3 Code closed: no nickname on
   file.close();
   await b.start();
   await p.go(b.url);
-  await p.until("the conversations", () => document.querySelectorAll(".card").length === 20 && document.querySelector(".agent.conversation"));
+  await p.until("the conversations", () => document.querySelectorAll(".card").length === 18 && document.querySelector("#resting .count").textContent === "2" && document.querySelector(".agent.conversation"));
   const html = await p.run(() => document.documentElement.outerHTML);
   assert.deepEqual(NICKNAMES.filter((x) => html.includes(x)), []);
   assert.ok(html.includes("Claude"));

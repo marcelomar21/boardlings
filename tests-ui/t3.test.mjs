@@ -86,7 +86,7 @@ test("connect, watch, lose, find again, expire, connect again, disconnect", asyn
   await p.key("Escape");
   assert.equal(await p.run(() => [...document.querySelectorAll(".card")].filter((c) => c.querySelector(".stamp")).length), 1, "only the person's own card can be finished here");
 
-  t3.threads[0] = thread("a", "Fix the flaky sign-in", "completed");
+  t3.threads[0] = thread("a", "Fix the flaky sign-in", "completed", { settled: true, settledAt: new Date().toISOString() });
   await p.has('.column[data-column="done"] .card', "Fix the flaky sign-in");
 
   t3.up = false;
