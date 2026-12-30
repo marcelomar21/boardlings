@@ -79,7 +79,10 @@ async fn conversations_become_cards_and_follow_along() {
     f.set(|f| drop(f.threads.remove(0)));
     live.until("\"removed\"").await;
     let calls = f.on.lock().unwrap().calls.clone();
-    assert!(calls.iter().all(|c| c == "t3_thread_list" || c == "t3_project_list"));
+    let mut calls: Vec<&str> = calls.iter().map(String::as_str).collect();
+    calls.sort();
+    calls.dedup();
+    assert_eq!(calls, ["t3_environment_links", "t3_project_list", "t3_thread_list"], "these three tools, and no other");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -226,11 +229,12 @@ async fn the_return_works_without_our_cookie_when_the_board_is_locked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn only_talks_to_a_t3_code_on_this_computer() {
+async fn http_only_goes_to_a_t3_code_on_this_computer() {
     let f = t3_code().await;
     let b = board(Setup::default()).await;
-    for o in ["https://example.com", "http://example.com:3773", "http://127.0.0.1@example.com:3773", "http://192.168.0.9:3773", "nonsense"] {
-        assert_eq!(b.send("POST", "/api/t3/find", json!({ "origin": o })).await.status, 422, "{o}");
+    for (o, why) in [("http://example.com:3773", "plain_http"), ("http://192.0.2.9:3773/mcp", "plain_http"), ("http://127.0.0.1@example.com:3773", "bad_origin"), ("https://127.0.0.1@example.com", "bad_origin"), ("nonsense", "bad_origin")] {
+        let r = b.send("POST", "/api/t3/find", json!({ "origin": o })).await;
+        assert_eq!((r.status, r.json()["error"].as_str()), (422, Some(why)), "{o}");
     }
     assert_eq!(b.send("POST", "/api/t3/find", json!({ "origin": 5 })).await.status, 422);
     assert_eq!(b.send("POST", "/api/t3/connect", json!({})).await.status, 503);

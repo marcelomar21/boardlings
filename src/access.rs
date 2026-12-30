@@ -12,6 +12,22 @@ pub const SESSION_DAYS: i64 = 7;
 /// The space every board has. It lives in `board.db`, next to the keys, and cannot be deleted.
 pub const MAIN: &str = "main";
 const SPACE_NAME: usize = 40;
+/// Between the id of a machine and the id of a project, in the name of a rule. No id has it: `t3.rs` refuses the ones with control characters.
+const OF: char = '\u{1f}';
+/// How a project is named in a rule. Project ids repeat between machines, so the machine goes in front. The machine at home, the one whose
+/// T3 Code is found on this computer, has no name in front (`""`): that is how rules were written before there were others, and how version
+/// 0.2.0 reads them.
+pub fn project_key(machine: &str, project: &str) -> String {
+    if machine.is_empty() {
+        project.into()
+    } else {
+        format!("{machine}{OF}{project}")
+    }
+}
+/// The machine in a name made by `project_key`.
+pub fn machine_in(key: &str) -> &str {
+    key.split_once(OF).map_or("", |k| k.0)
+}
 
 /// What is known about an agent key. The key itself is not.
 pub struct Key {
@@ -60,6 +76,11 @@ fn free_name(c: &Connection, name: &str, id: &str) -> Res<String> {
     }
     Ok(name.into())
 }
+fn rename(t: &Connection, from: &str, to: &str) -> Res<()> {
+    let (from, to) = (project_key(from, ""), project_key(to, ""));
+    t.execute("UPDATE OR REPLACE t3_projects SET project=?2||substr(project,length(?1)+1) WHERE substr(project,1,length(?1))=?1", [from, to])?;
+    Ok(())
+}
 pub struct Access {
     con: Mutex<Connection>,
 }
@@ -76,6 +97,7 @@ impl Access {
              CREATE TABLE IF NOT EXISTS access_key(one INTEGER PRIMARY KEY CHECK(one=1), hash TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS spaces(ord INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, name TEXT, gone INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE IF NOT EXISTS t3_projects(project TEXT PRIMARY KEY, space TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS t3_machines(k TEXT PRIMARY KEY, v TEXT NOT NULL);
              INSERT OR IGNORE INTO spaces(id) VALUES('main');",
         )?;
         // Keys from before this column see no T3 Code either.
@@ -170,7 +192,49 @@ impl Access {
         lock(&self.con).execute("UPDATE spaces SET gone=2, name=NULL WHERE id=?1 AND gone=1", [id])?;
         Ok(())
     }
-    /// The T3 Code projects that do not go to the main space, by project id.
+    // ---- T3 Code: machines, and the space of each project ----
+    /// The machine at home, by id, once its T3 Code said who it is.
+    pub fn home(&self) -> Res<Option<String>> {
+        Ok(lock(&self.con).query_row("SELECT v FROM t3_machines WHERE k='home'", [], |r| r.get(0)).optional()?)
+    }
+    /// This machine is home now. The rules of the one that was get its name in front, and those of the new one lose it, all in one step.
+    pub fn move_home(&self, machine: &str) -> Res<()> {
+        let mut c = lock(&self.con);
+        let t = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let old: Option<String> = t.query_row("SELECT v FROM t3_machines WHERE k='home'", [], |r| r.get(0)).optional()?;
+        if old.as_deref() == Some(machine) {
+            return Ok(());
+        }
+        if let Some(old) = old {
+            t.execute("UPDATE OR REPLACE t3_projects SET project=?1||project WHERE instr(project,char(31))=0", [project_key(&old, "")])?;
+        }
+        rename(&t, machine, "")?;
+        t.execute("INSERT INTO t3_machines VALUES('home',?1) ON CONFLICT(k) DO UPDATE SET v=?1", [machine])?;
+        Ok(t.commit()?)
+    }
+    /// The same machine under another name, such as the address it had before it said who it is.
+    pub fn rename_machine(&self, from: &str, to: &str) -> Res<()> {
+        let mut c = lock(&self.con);
+        let t = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        rename(&t, from, to)?;
+        Ok(t.commit()?)
+    }
+    /// Copies to a machine the rules without one, where it has none of its own. It is for when nobody knows yet whose those are: better one
+    /// project too many in a space than one of that space in the main one.
+    pub fn inherit(&self, machine: &str) -> Res<()> {
+        lock(&self.con).execute("INSERT OR IGNORE INTO t3_projects SELECT ?1||project,space FROM t3_projects WHERE instr(project,char(31))=0", [project_key(machine, "")])?;
+        Ok(())
+    }
+    /// The machine behind the connection, kept with the digest of its token: another connection does not read it.
+    pub fn connected(&self, token: &str) -> Res<Option<String>> {
+        let kept: Option<String> = lock(&self.con).query_row("SELECT v FROM t3_machines WHERE k='connected'", [], |r| r.get(0)).optional()?;
+        Ok(kept.and_then(|v| v.strip_prefix(&format!("{} ", util::sha(token))).map(String::from)))
+    }
+    pub fn set_connected(&self, token: &str, machine: &str) -> Res<()> {
+        lock(&self.con).execute("INSERT INTO t3_machines VALUES('connected',?1) ON CONFLICT(k) DO UPDATE SET v=?1", [format!("{} {machine}", util::sha(token))])?;
+        Ok(())
+    }
+    /// Where the T3 Code projects go, by `project_key`. One that is not here goes to the main space.
     pub fn projects(&self) -> Res<HashMap<String, String>> {
         let c = lock(&self.con);
         let mut q = c.prepare("SELECT project,space FROM t3_projects")?;
@@ -183,7 +247,8 @@ impl Access {
         if !has_space(&t, space)? {
             return Err(no_space());
         }
-        if space == MAIN {
+        // Of another machine the main space is written down too, so that `inherit` does not bring back what was changed.
+        if space == MAIN && machine_in(project).is_empty() {
             t.execute("DELETE FROM t3_projects WHERE project=?1", [project])?;
         } else {
             t.execute("INSERT INTO t3_projects VALUES(?1,?2) ON CONFLICT(project) DO UPDATE SET space=?2", [project, space])?;
@@ -221,5 +286,47 @@ impl Access {
     }
     pub fn session(&self, s: &str) -> Res<bool> {
         Ok(lock(&self.con).query_row("SELECT 1 FROM sessions WHERE hash=?1 AND expires>?2", params![util::sha(s), util::now_s()], |_| Ok(())).optional()?.is_some())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rules_follow_the_machine_that_moves_home() {
+        let a = Access::open(None).unwrap();
+        for id in ["studio", "garden"] {
+            a.add_space(id, id).unwrap();
+        }
+        let rules = || {
+            let mut l: Vec<_> = a.projects().unwrap().into_iter().map(|(p, s)| format!("{}={s}", p.replace(OF, "/"))).collect();
+            l.sort();
+            l.join(" ")
+        };
+        // From before machines: nobody said whose it is. While that lasts, it holds for whoever comes.
+        a.send_project("p1", "studio").unwrap();
+        a.inherit("far").unwrap();
+        assert_eq!(rules(), "far/p1=studio p1=studio");
+        a.send_project(&project_key("far", "p1"), MAIN).unwrap();
+        a.inherit("far").unwrap();
+        assert_eq!(rules(), "far/p1=main p1=studio", "what the person changed stays changed");
+        a.move_home("near").unwrap();
+        a.move_home("near").unwrap();
+        assert_eq!((rules().as_str(), a.home().unwrap().as_deref()), ("far/p1=main p1=studio", Some("near")));
+        a.send_project(&project_key("far", "p2"), "garden").unwrap();
+        a.move_home("far").unwrap();
+        assert_eq!(rules(), "near/p1=studio p1=main p2=garden");
+        a.move_home("near").unwrap();
+        assert_eq!(rules(), "far/p1=main far/p2=garden p1=studio");
+        a.rename_machine("far", "farther").unwrap();
+        assert_eq!(rules(), "farther/p1=main farther/p2=garden p1=studio");
+        a.delete_space("garden").unwrap();
+        assert_eq!(rules(), "farther/p1=main p1=studio");
+    }
+    #[test]
+    fn the_machine_behind_a_token_is_not_told_to_another() {
+        let a = Access::open(None).unwrap();
+        a.set_connected("one", "near").unwrap();
+        assert_eq!((a.connected("one").unwrap().as_deref(), a.connected("two").unwrap()), (Some("near"), None));
     }
 }

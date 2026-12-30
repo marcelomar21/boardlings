@@ -14,7 +14,7 @@ use boardlings::{
     t3, util,
 };
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -117,6 +117,8 @@ pub struct Setup {
     pub every: Option<u64>,
     /// Time between two looks for a T3 Code that is not connected, in milliseconds.
     pub look_again: Option<u64>,
+    /// Time between two readings of each linked machine, in milliseconds.
+    pub machines: Option<u64>,
     pub demo: bool,
     pub host: Option<&'static str>,
     pub public: Option<&'static str>,
@@ -136,7 +138,17 @@ pub async fn board_in(dir: Arc<Temp>, s: Setup) -> Board {
     let access = Arc::new(Access::open(Some(&file)).unwrap());
     let spaces = Arc::new(Spaces::open(Some(dir.0.clone()), access.clone(), false, t3::stored(&token).is_some()).unwrap());
     let candidates = s.t3.iter().map(|p| Origin::parse(&format!("http://127.0.0.1:{p}")).unwrap()).collect();
-    let config = t3::Config { token: Some(token), candidates, cli: s.cli, port, every: Duration::from_millis(s.every.unwrap_or(40)), look_again: Duration::from_millis(s.look_again.unwrap_or(30_000)), owner };
+    let config = t3::Config {
+        token: Some(token),
+        candidates,
+        cli: s.cli,
+        port,
+        every: Duration::from_millis(s.every.unwrap_or(40)),
+        look_again: Duration::from_millis(s.look_again.unwrap_or(30_000)),
+        machines: Duration::from_millis(s.machines.unwrap_or(40)),
+        public: s.public.map(|p| http::public_host(p).unwrap()),
+        owner,
+    };
     let link = Arc::new(t3::T3::new(config, spaces.clone(), access.clone()).unwrap());
     let hosts = http::Hosts { port, extra: s.host.map(String::from), public: s.public.map(|p| http::public_host(p).unwrap()) };
     let app = Arc::new(http::App::new(spaces, access, link, hosts, s.host.is_some() || s.public.is_some()));
@@ -218,8 +230,30 @@ impl Live {
 
 // ---- the made-up T3 Code ----
 pub const TOKEN: &str = "made-up.token-only-for-tests";
+/// Another machine, linked to the made-up T3 Code.
+#[derive(Default, Clone)]
+pub struct Far {
+    pub threads: Vec<Value>,
+    pub projects: Vec<Value>,
+    pub down: bool,
+    /// How long it takes to answer.
+    pub slow: Duration,
+    /// Answers with this instead.
+    pub odd: Option<Value>,
+}
 #[derive(Default)]
 pub struct Fake {
+    /// The machine it runs at. `None`: a version that does not know other machines.
+    pub me: Option<String>,
+    /// What it says about the linked machines. Not every one of them has to answer.
+    pub links: Vec<Value>,
+    pub not_listed: Value,
+    pub links_fail: bool,
+    pub far: HashMap<String, Far>,
+    /// Sends whoever brings a token, a code or a secret to this place.
+    pub redirect: Option<String>,
+    /// The authorization headers and the bodies that came to doors nobody should have used.
+    pub leaked: Vec<String>,
     pub threads: Vec<Value>,
     pub scope: String,
     pub down: bool,
@@ -238,32 +272,42 @@ pub struct Fake {
     pub revoked: Vec<String>,
     pub codes: HashMap<String, (String, String)>,
     pub sessions: usize,
+    open: HashSet<String>,
     pub forget_session: bool,
     pub calls: Vec<String>,
     pub registered: Vec<Value>,
     pub refuse_revoke: bool,
     pub issuer: Option<String>,
+    /// What it says about some of its doors, instead of the truth.
+    pub doors: Value,
 }
 #[derive(Clone)]
 pub struct T3Code {
     pub port: u16,
+    /// The address the person would paste.
+    pub origin: String,
     pub on: Arc<Mutex<Fake>>,
 }
 type F = State<T3Code>;
-fn origin(h: &HeaderMap) -> String {
-    format!("http://{}", h["host"].to_str().unwrap())
-}
 pub async fn t3_code() -> T3Code {
     let l = net::listen("127.0.0.1:0".parse().unwrap()).unwrap();
-    let f = T3Code { port: l.local_addr().unwrap().port(), on: Arc::new(Mutex::new(Fake { scope: t3::SCOPE.into(), page: 100, ..Default::default() })) };
+    let port = l.local_addr().unwrap().port();
+    let (f, r) = made_up(port, format!("http://127.0.0.1:{port}"));
+    tokio::spawn(net::serve(l, r, Duration::from_secs(5)));
+    f
+}
+/// The made-up T3 Code and its doors, for whoever serves it at `origin`.
+pub fn made_up(port: u16, origin: String) -> (T3Code, Router) {
+    let on = Fake { me: Some("near".into()), scope: t3::SCOPE.into(), page: 100, ..Default::default() };
+    let f = T3Code { port, origin, on: Arc::new(Mutex::new(on)) };
     let r = Router::new()
-        .route("/.well-known/oauth-protected-resource", get(|h: HeaderMap| async move { Json(json!({ "resource": format!("{}/mcp", origin(&h)), "resource_name": "T3 Code", "extra": 1 })) }))
+        .route("/.well-known/oauth-protected-resource", get(|State(f): F| async move { Json(f.lie(json!({ "resource": format!("{}/mcp", f.origin), "resource_name": "T3 Code", "extra": 1 }))) }))
         .route(
             "/.well-known/oauth-authorization-server",
-            get(|State(f): F, h: HeaderMap| async move {
-                let o = f.on.lock().unwrap().issuer.clone().unwrap_or(origin(&h));
-                Json(json!({ "issuer": origin(&h), "authorization_endpoint": format!("{o}/oauth/authorize"), "token_endpoint": format!("{o}/oauth/token"), "registration_endpoint": format!("{o}/oauth/register"),
-                    "revocation_endpoint": format!("{o}/oauth/revoke"), "code_challenge_methods_supported": ["S256"] }))
+            get(|State(f): F| async move {
+                let o = f.on.lock().unwrap().issuer.clone().unwrap_or(f.origin.clone());
+                Json(f.lie(json!({ "issuer": f.origin, "authorization_endpoint": format!("{o}/oauth/authorize"), "token_endpoint": format!("{o}/oauth/token"), "registration_endpoint": format!("{o}/oauth/register"),
+                    "revocation_endpoint": format!("{o}/oauth/revoke"), "code_challenge_methods_supported": ["S256"] })))
             }),
         )
         .route(
@@ -287,21 +331,35 @@ pub async fn t3_code() -> T3Code {
             }),
         )
         .route("/mcp", post(tools))
+        // Where a redirection leads. Nobody follows it.
+        .route(
+            "/elsewhere",
+            axum::routing::any(|State(f): F, h: HeaderMap, body: String| async move {
+                f.set(|f| f.leaked.push(format!("{h:?} {body}")));
+                StatusCode::OK
+            }),
+        )
         .layer(axum::middleware::from_fn_with_state(f.clone(), |State(f): F, r: axum::extract::Request, next: axum::middleware::Next| async move {
-            let (down, hang_up) = {
+            let (down, hang_up, to) = {
                 let mut f = f.on.lock().unwrap();
                 f.asked += 1;
-                (f.down, f.hang_up)
+                let doors = ["/mcp", "/oauth/token", "/oauth/revoke", "/oauth/register"];
+                (f.down, f.hang_up, f.redirect.clone().filter(|_| doors.contains(&r.uri().path())))
             };
-            let mut r = if down { StatusCode::BAD_GATEWAY.into_response() } else { next.run(r).await };
+            let mut r = if let Some(to) = to {
+                (StatusCode::TEMPORARY_REDIRECT, [("location", to)]).into_response()
+            } else if down {
+                StatusCode::BAD_GATEWAY.into_response()
+            } else {
+                next.run(r).await
+            };
             if hang_up {
                 r.headers_mut().insert("connection", "close".parse().unwrap());
             }
             r
         }))
         .with_state(f.clone());
-    tokio::spawn(net::serve(l, r, Duration::from_secs(5)));
-    f
+    (f, r)
 }
 async fn token(State(f): F, Form(b): Form<HashMap<String, String>>) -> Response {
     let mut f = f.on.lock().unwrap();
@@ -313,6 +371,11 @@ async fn token(State(f): F, Form(b): Form<HashMap<String, String>>) -> Response 
     Json(json!({ "access_token": TOKEN, "token_type": "Bearer", "expires_in": 2592000, "scope": f.scope })).into_response()
 }
 async fn tools(State(f): F, h: HeaderMap, Json(m): Json<Value>) -> Response {
+    let args = m["params"]["arguments"].clone();
+    let machine = args["environmentId"].as_str().map(String::from);
+    if let Some(slow) = machine.as_ref().and_then(|m| f.on.lock().unwrap().far.get(m).map(|m| m.slow)) {
+        tokio::time::sleep(slow).await;
+    }
     let mut f = f.on.lock().unwrap();
     let bearer = h.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("").to_string();
     if f.deny || !f.tokens.contains(&bearer) {
@@ -326,29 +389,65 @@ async fn tools(State(f): F, h: HeaderMap, Json(m): Json<Value>) -> Response {
         f.sessions += 1;
         f.forget_session = false;
         let id = format!("session-{}", f.sessions);
+        f.open.insert(id.clone());
         return ([("mcp-session-id", id)], Json(json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "protocolVersion": "2025-06-18", "capabilities": {} } }))).into_response();
     }
-    if f.forget_session || session != Some(format!("session-{}", f.sessions)) {
+    if f.forget_session {
+        f.open.clear();
+    }
+    if !session.is_some_and(|s| f.open.contains(&s)) {
         return (StatusCode::BAD_REQUEST, Json(json!({ "jsonrpc": "2.0", "id": m["id"], "error": { "code": -32600, "message": "no session" } }))).into_response();
     }
     if m.get("id").is_none() {
         return StatusCode::ACCEPTED.into_response();
     }
+    if m["method"] == "tools/list" {
+        // In two pages, as the protocol allows.
+        let more = m["params"]["cursor"].is_null();
+        let tool = if more {
+            "t3_thread_list"
+        } else if f.me.is_some() {
+            "t3_environment_links"
+        } else {
+            "t3_project_list"
+        };
+        return Json(json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "tools": [{ "name": tool }], "nextCursor": more.then_some("2") } })).into_response();
+    }
     let name = m["params"]["name"].as_str().unwrap_or("").to_string();
-    let args = &m["params"]["arguments"];
+    let bad = |text: &str| Json(json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "content": [{ "type": "text", "text": text }], "isError": true } })).into_response();
     f.calls.push(name.clone());
     if f.old && (args.get("includeSubagents").is_some() || args.get("limit").is_some()) {
         return Json(json!({ "jsonrpc": "2.0", "id": m["id"], "error": { "code": -32602, "message": "Unknown argument" } })).into_response();
     }
+    let far = match &machine {
+        None => None,
+        Some(id) => match f.far.get(id) {
+            Some(m) if !m.down => Some(m.clone()),
+            _ => return bad("This machine does not answer."),
+        },
+    };
+    if let Some(odd) = far.as_ref().and_then(|m| m.odd.clone()) {
+        return Json(json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "content": [], "structuredContent": odd, "isError": false } })).into_response();
+    }
     let data = match name.as_str() {
         "t3_thread_list" => {
             assert_eq!(args["allProjects"], true);
+            let threads = far.map_or_else(|| f.threads.clone(), |m| m.threads);
             let at = args["cursor"].as_u64().unwrap_or(0) as usize;
-            let rows: Vec<Value> = f.threads.iter().skip(at).take(f.page).cloned().collect();
-            let next = (at + rows.len() < f.threads.len()).then_some(at + rows.len());
-            json!({ "threads": rows, "nextCursor": next, "total": f.threads.len() })
+            let rows: Vec<Value> = threads.iter().skip(at).take(f.page).cloned().collect();
+            let next = (at + rows.len() < threads.len()).then_some(at + rows.len());
+            json!({ "threads": rows, "nextCursor": next, "total": threads.len() })
         }
-        "t3_project_list" => json!({ "projects": [{ "id": "p1", "title": "corner-shop", "workspaceRoot": "/made/up/path" }, { "id": "p2", "title": "side-garden" }], "nextCursor": null }),
+        "t3_project_list" => {
+            let here = || vec![json!({ "id": "p1", "title": "corner-shop", "workspaceRoot": "/made/up/path" }), json!({ "id": "p2", "title": "side-garden" })];
+            json!({ "projects": far.map_or_else(here, |m| m.projects), "nextCursor": null })
+        }
+        "t3_environment_links" if f.links_fail => return bad("Try again later."),
+        "t3_environment_links" if f.me.is_some() => {
+            assert_eq!(args, json!({}));
+            json!({ "environmentId": f.me, "links": f.links, "notListed": f.not_listed })
+        }
+        "t3_environment_links" => return bad("There is no such tool."),
         _ => panic!("Boardlings called {name}"),
     };
     let r = json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "content": [{ "type": "text", "text": data.to_string() }], "structuredContent": data, "isError": false } });
@@ -358,8 +457,28 @@ async fn tools(State(f): F, h: HeaderMap, Json(m): Json<Value>) -> Response {
     Json(r).into_response()
 }
 impl T3Code {
+    fn lie(&self, mut v: Value) -> Value {
+        let doors = self.on.lock().unwrap().doors.as_object().cloned().unwrap_or_default();
+        for (k, d) in doors {
+            if v.get(&k).is_some() {
+                v[k] = d;
+            }
+        }
+        v
+    }
     pub fn set(&self, f: impl FnOnce(&mut Fake)) {
         f(&mut self.on.lock().unwrap())
+    }
+    /// Links a machine, or changes it.
+    pub fn far(&self, id: &str, label: &str, m: Far) {
+        self.set(|f| {
+            f.links.retain(|l| l["environmentId"] != id);
+            f.links.push(link(id, label));
+            f.far.insert(id.into(), m);
+        });
+    }
+    pub fn at(&self, id: &str, change: impl FnOnce(&mut Far)) {
+        self.set(|f| change(f.far.get_mut(id).unwrap()));
     }
     /// The person approves: the address T3 Code would send the browser to.
     pub fn approve(&self, url: &str) -> String {
@@ -370,8 +489,12 @@ impl T3Code {
         let code = util::random(12);
         self.on.lock().unwrap().codes.insert(code.clone(), (q["code_challenge"].clone(), q["redirect_uri"].clone()));
         let path = q["redirect_uri"].split_once("/t3/").unwrap().1;
-        format!("/t3/{path}?code={code}&state={}&iss={}", q["state"], util::encode(&format!("http://127.0.0.1:{}", self.port)))
+        format!("/t3/{path}?code={code}&state={}&iss={}", q["state"], util::encode(&self.origin))
     }
+}
+/// A linked machine as T3 Code lists it.
+pub fn link(id: &str, label: &str) -> Value {
+    json!({ "environmentId": id, "label": label, "status": "connected", "access": "read-only", "expiresAt": null, "lastError": null, "somethingNew": 1 })
 }
 pub fn query(url: &str) -> HashMap<String, String> {
     let u: axum::http::Uri = url.parse().unwrap();

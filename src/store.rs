@@ -103,7 +103,13 @@ pub struct Card {
     pub updated_at: String,
     pub done_at: Option<String>,
     pub version: i64,
-    /// The T3 Code project it came from, by id. It decides the space, and only `put` writes it: it never leaves the server.
+    /// The name of the machine it came from. `None`: the one T3 Code is connected at, and every card that is not from T3 Code.
+    #[serde(default)]
+    pub machine: Option<String>,
+    /// That machine stopped answering, and this is when it last did. The card stays as it was.
+    #[serde(default)]
+    pub lost_since: Option<String>,
+    /// The T3 Code project it came from, by `access::project_key`. It decides the space, and only `put` writes it: it never leaves the server.
     /// Version 0.1.0 does not know it, so a card that it wrote or changed is left without one.
     #[serde(default, skip_serializing)]
     pub t3_project: Option<String>,
@@ -133,6 +139,8 @@ impl Card {
             done_at: (column == Column::Done).then(|| now.clone()),
             updated_at: now,
             version: 1,
+            machine: None,
+            lost_since: None,
             t3_project: None,
             example: vec![],
             untitled: false,
@@ -699,6 +707,10 @@ impl Store {
     /// The write-ahead log would keep the old pages around.
     fn settle(&self) -> Res<()> {
         Ok(lock(&self.con).query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?)
+    }
+    /// The cards that came from T3 Code, as they were left.
+    pub fn mirrored(&self) -> Res<Vec<Card>> {
+        all(&lock(&self.con), "SELECT data FROM cards WHERE source='t3' ORDER BY ord", [])
     }
     /// The place being mirrored went quiet: its agents stop moving, the cards stay.
     pub fn mirror_away(&self, source: Source) -> Res<()> {

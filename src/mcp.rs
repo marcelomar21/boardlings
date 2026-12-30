@@ -65,7 +65,7 @@ fn run(a: &App, space: &Space, who: &Actor, sees: &Sees, name: &str, args: &Valu
             if let Some(cards) = b["cards"].as_array_mut() {
                 cards.retain(|c| {
                     let there = column.map_or(c["column"] != "done", |w| c["column"] == json!(w));
-                    there && (search.is_empty() || ["title", "note", "project"].iter().any(|k| c[*k].as_str().unwrap_or("").to_lowercase().contains(&search)))
+                    there && (search.is_empty() || ["title", "note", "project", "machine"].iter().any(|k| c[*k].as_str().unwrap_or("").to_lowercase().contains(&search)))
                 });
             }
             return Ok(json!({ "now": b["now"], "cards": b["cards"], "agents": b["agents"] }));

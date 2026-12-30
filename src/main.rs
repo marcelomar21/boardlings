@@ -402,10 +402,17 @@ async fn serve(o: Options, example: bool) -> Out<()> {
     let connected = token.as_ref().is_some_and(|t| t3::stored(t).is_some());
     let spaces = Arc::new(Spaces::open(folder.clone(), access.clone(), example, connected).map_err(db)?);
     let (candidates, cli) = match std::env::var("BOARDLINGS_T3_ORIGIN").ok().filter(|v| !v.trim().is_empty()) {
-        Some(v) => (vec![Origin::parse(&v).ok_or("BOARDLINGS_T3_ORIGIN has to be an address on this computer, such as http://localhost:3773.")?], None),
+        Some(v) => (vec![Origin::parse(&v).ok_or("BOARDLINGS_T3_ORIGIN has to start with https://, or be on this computer, such as http://localhost:3773.")?], None),
         None => (["http://localhost:3773", "http://127.0.0.1:3773"].iter().filter_map(|o| Origin::parse(o)).collect(), Some("t3".into())),
     };
-    let t3 = Arc::new(t3::T3::new(t3::Config { token, candidates, cli, port, every: Duration::from_secs(3), look_again: Duration::from_secs(30), owner: client::owner }, spaces.clone(), access.clone()).map_err(db)?);
+    let t3 = Arc::new(
+        t3::T3::new(
+            t3::Config { token, candidates, cli, port, every: Duration::from_secs(3), look_again: Duration::from_secs(30), machines: Duration::from_secs(15), public: o.public.clone(), owner: client::owner },
+            spaces.clone(),
+            access.clone(),
+        )
+        .map_err(db)?,
+    );
     let key = if o.new_key || (locked && !access.has_access_key().map_err(db)?) { Some(access.new_access_key().map_err(db)?) } else { None };
     let app = Arc::new(http::App::new(spaces, access, t3, http::Hosts { port, extra: extra.clone(), public: o.public.clone() }, locked));
     let routes = http::routes(app.clone());
