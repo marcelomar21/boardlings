@@ -102,6 +102,39 @@ test("an owner enters, changes the list, and a guest sees only what was chosen",
   clean(ana); clean(bo);
   await ana.close(); await bo.close();
 });
+test("a card says \"you\" to whoever made it, and a name to the others", async () => {
+  provider.names[ANA] = "Ana Souza";
+  b.command(["people", "add", BO, "--space", "studio"]);
+  const [ana, bo] = [await open(), await open({ language: "pt-BR", width: 390, height: 844, touch: true })];
+  await enterAs(ana, ANA); await enterAs(bo, BO);
+  await ana.click(".space-pick", "Studio");
+  await ana.click("#new");
+  await ana.type("#field-title", "Order the frames");
+  await ana.key("Enter");
+  await ana.click(".card-open", "Order the frames");
+  await ana.has("#drawer .facts", "Created by");
+  const facts = (p) => p.run(() => Object.fromEntries([...document.querySelectorAll("#drawer .facts dt")].map((x) => [x.textContent, x.nextElementSibling.textContent])));
+  assert.equal((await facts(ana))["Created by"], "You");
+  assert.ok(!("Updated by" in await facts(ana)), "nobody changed it yet");
+  await bo.until("the card", () => [...document.querySelectorAll(".card")].some((c) => c.textContent.includes("Order the frames")));
+  await bo.run(() => [...document.querySelectorAll(".card-open")].find((c) => c.textContent.includes("Order the frames")).click());
+  await bo.has("#drawer .facts", "Criado por");
+  assert.equal((await facts(bo))["Criado por"], "Ana Souza");
+  assert.ok(await fits(bo));
+  await bo.type("#field-note", "Sem moldura dourada");
+  await bo.click("#drawer form .button.strong");
+  // Ana still has the card open, and reads who changed it without opening it again.
+  await ana.has("#drawer .facts", "Updated by");
+  assert.deepEqual([(await facts(ana))["Created by"], (await facts(ana))["Updated by"]], ["You", "bo"]);
+  // A card from before the accounts says nobody.
+  await ana.key("Escape");
+  await ana.click(".card-open", "Water the plants");
+  await ana.has("#drawer .facts", "Created");
+  assert.ok(!("Created by" in await facts(ana)));
+  clean(ana); clean(bo);
+  await ana.close(); await bo.close();
+  b.command(["people", "remove", BO]);
+});
 test("whoever is not on the list is told so, and may use another account", async () => {
   const p = await open({ width: 390, height: 844 });
   await p.click("#account-go");

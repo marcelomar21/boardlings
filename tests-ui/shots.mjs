@@ -57,6 +57,21 @@ if ("signin-unlink-panel signin-other-account signin-people-panel".includes(only
   await p.close();
   accounts.renewed.add("eve@example.com");
 }
+// A card of hers, which he changed.
+const BY = "Order the frames";
+if ("signin-by-panel".includes(only)) {
+  accounts.names["ana@example.com"] = "Ana Souza";
+  accounts.names["bo@example.com"] = "Bo Lima";
+  const write = (method, path, body) => fetch(path, { method, headers: { "X-Boardlings": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json());
+  let id;
+  for (const [email, ask] of [["ana@example.com", () => ["POST", "/api/cards?space=studio", { title: BY, note: "Three of 30 by 40.", column: "you" }]], ["bo@example.com", () => ["PATCH", `/api/cards/${id}?space=studio`, { note: "Three of 30 by 40, in oak." }]], ["ana@example.com", null]]) {
+    const p = await browser.page({ anyCertificate: true });
+    await p.go(signed.url);
+    await enterAs(p, email);
+    if (ask) id = (await p.run(write, ...ask())).id;
+    await p.close();
+  }
+}
 const wrong = [];
 async function shoot(name, b, how, steps = []) {
   if (!name.includes(only)) return;
@@ -104,6 +119,7 @@ try {
     await shoot(`signin-change-panel-${look}`, signed, door, [as("ana@example.com"), people, (p) => p.click(".person:nth-child(3) .button"), (p) => p.run(() => document.querySelector("#person-email").closest("form").scrollIntoView())]);
     await shoot(`signin-remove-panel-${look}`, signed, door, [as("ana@example.com"), people, (p) => p.click(".person:nth-child(2) .button.danger", "Tirar")]);
     await shoot(`signin-unlink-panel-${look}`, signed, door, [as("ana@example.com"), people, (p) => p.click(".person:nth-child(4) .button.danger", "Desvincular")]);
+    await shoot(`signin-by-panel-${look}`, signed, door, [as("bo@example.com"), (p) => p.click(".card-open", BY)]);
     await shoot(`signin-other-account-${look}`, signed, door, [(p) => p.click("#account-go"), (p) => p.click("a", "eve@"), (p) => p.until("the refusal", () => document.querySelector(".after"))]);
     await shoot(`machines-working-${look}`, group, page, [cards, tab("working")]);
     await shoot(`machines-card-${look}`, group, page, [(p) => p.click(".card-open", "Which units")]);
