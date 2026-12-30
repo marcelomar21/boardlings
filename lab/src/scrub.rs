@@ -758,7 +758,7 @@ mod tests {
             ("credentials: run -u 'bob:two ?' x", "credentials: ~ -u ~ x"),
             ("secret: postgres://bob:?@db/x", "secret: ~"),
             ("secret:\n  name: DB_PASSWORD\n  value: ?", "secret:\n  ~ DB_PASSWORD\n  value: ~"),
-            ("password: Authorization: Bearer ?", "password: ~"),
+            ("password: Authorization: Bearer ?", "password: ~ [removed: authorization]"),
             // A password that has the form of a name and its value goes whole.
             ("password: abc:? x", "password: ~ x"),
             ("password=abc=? x", "password=~ x"),
