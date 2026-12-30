@@ -113,6 +113,12 @@ impl Spaces {
             *seen = now;
             self.changes.send_modify(|n| *n += 1);
         }
+        drop(seen);
+        let open: Vec<_> = lock(&self.open).values().cloned().collect();
+        for s in open {
+            // One that broke is told of by whoever asks for it.
+            let _ = s.store.follow_rules();
+        }
         if let Some(d) = &self.dir {
             clean(d, &self.access)?;
         }
@@ -168,7 +174,7 @@ pub fn clean(dir: &Path, access: &Access) -> Res<bool> {
     Ok(all)
 }
 /// `Café & Co` becomes `cafe-co`.
-fn slug(name: &str) -> String {
+pub fn slug(name: &str) -> String {
     let mut s = String::new();
     for c in name.to_lowercase().chars() {
         let c = match c {

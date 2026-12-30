@@ -5,6 +5,24 @@ use boardlings::util;
 use common::*;
 use serde_json::{json, Value};
 
+/// A page reads the board as soon as it hears that the example ended. If the board still called it on, that page would say so until the next change.
+#[test]
+fn once_its_cards_are_gone_the_example_is_off() {
+    let store = std::sync::Arc::new(Store::open(None).unwrap());
+    let demo = boardlings::demo::Demo::new(store.clone(), true, false).unwrap();
+    for turn in 0..300 {
+        demo.set(true).unwrap();
+        std::thread::scope(|s| {
+            let page = s.spawn(|| {
+                while !store.view(true).unwrap()["cards"].as_array().unwrap().is_empty() {}
+                demo.on()
+            });
+            demo.set(false).unwrap();
+            assert!(!page.join().unwrap(), "in turn {turn}");
+        });
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_card_from_birth_to_done() {
     let b = board(Setup::default()).await;
@@ -219,7 +237,7 @@ async fn mcp_speaks_to_agents_only() {
     assert_eq!(b.with_key(&key, "POST", "/mcp", json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await.status, 202);
     let t = b.with_key(&key, "POST", "/mcp", list).await.json();
     let names: Vec<&str> = t["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["board_read", "card_add", "card_update", "card_done", "work_start", "work_stop"]);
+    assert_eq!(names, ["board_read", "card_add", "card_update", "card_done", "card_read", "comment_add", "archive_read", "work_start", "work_stop", "queue_read", "queue_take"]);
     let call = async |name: &str, args: Value| b.with_key(&key, "POST", "/mcp", json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": name, "arguments": args } })).await.json()["result"].clone();
     let c = call("card_add", json!({ "title": "Write docs", "project": "Guide" })).await["structuredContent"].clone();
     let id = c["id"].clone();

@@ -33,7 +33,8 @@ async fn conversations_become_cards_and_follow_along() {
             thread("end", "completed", json!({})),
             thread("old", "completed", json!({ "updatedAt": util::iso(util::now_s() - 90_000) })),
             thread("set", "idle", json!({ "settled": true, "settledAt": util::iso(util::now_s() - 60) })),
-            thread("nap", "idle", json!({})),
+            thread("gone", "idle", json!({ "settled": true, "settledAt": util::iso(util::now_s() - 90_000) })),
+            thread("new", "idle", json!({})),
             thread("arc", "running", json!({ "archivedAt": util::iso(util::now_s()) })),
         ]
     });
@@ -50,17 +51,23 @@ async fn conversations_become_cards_and_follow_along() {
             row("bad", "you", "The last run failed", json!("failed")),
             row("bg", "waiting", "Waiting on 2 background tasks", json!("background")),
             row("end", "done", "-", Value::Null),
+            row("new", "done", "-", Value::Null),
+            row("old", "done", "-", Value::Null),
             row("run", "working", "Working with 1 subagent", Value::Null),
             row("set", "done", "-", Value::Null),
         ]
     );
+    // Only what was settled is done. The others stopped and nobody closed them, and a day does not take them away.
+    let resting: Vec<&str> = s["cards"].as_array().unwrap().iter().filter(|c| c["resting"] == true).map(|c| c["id"].as_str().unwrap()).collect();
+    assert_eq!(resting, ["t3-end", "t3-old", "t3-new"]);
+    assert!(find(&s, "t3-set").get("resting").is_none(), "the field only comes when it is true");
     let c = find(&s, "t3-run");
     // Text stays text: escaping belongs to the page, and nothing here rewrites it.
     assert_eq!(c["title"], "<img src=x onerror=alert(1)>");
     assert_eq!((c["project"].as_str(), c["readOnly"].as_bool(), c["agent"]["name"].as_str(), c["agent"]["kind"].as_str(), c["agent"]["model"].as_str()), (Some("corner-shop"), Some(true), Some("Codex"), Some("codex"), Some("model-x")));
     assert_eq!(c["pulls"], json!([{ "url": "https://example.com/pull/1", "state": "open" }, { "url": "https://example.com/pull/2", "state": null }]));
     assert!(find(&s, "t3-ask")["link"].is_null() && c["link"].is_string());
-    assert_eq!((s["t3"]["threads"].as_i64(), s["agents"].as_array().unwrap().len()), (Some(6), 4));
+    assert_eq!((s["t3"]["threads"].as_i64(), s["agents"].as_array().unwrap().len()), (Some(8), 4));
     assert!(!s.to_string().contains("SECRET COMMAND") && !s.to_string().contains("/made/up/path"));
     // Mirrors cannot be written.
     for (m, p) in [("PATCH", "/api/cards/t3-run"), ("DELETE", "/api/cards/t3-run"), ("DELETE", "/api/cards/t3-run/work")] {
@@ -71,12 +78,12 @@ async fn conversations_become_cards_and_follow_along() {
     let seq = b.state().await["seq"].clone();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(b.state().await["seq"], seq);
-    // It ends: the card is done and the character leaves.
+    // It ends: the character leaves, and the event is the one it has always been.
     let mut live = Live::open(b.port, &format!("/api/live?since={seq}"), "").await;
     f.set(|f| f.threads[0]["status"] = json!("completed"));
     f.set(|f| f.threads[1]["status"] = json!("completed"));
     let t = live.until("agent_gone").await;
-    assert!(t.contains("\"type\":\"done\"") && t.contains("\"before\":{\"column\":\"working\"}"), "{t}");
+    assert!(t.contains("\"resting\":true") && t.contains("\"type\":\"done\"") && t.contains("\"before\":{\"column\":\"working\"}"), "{t}");
     f.set(|f| drop(f.threads.remove(0)));
     live.until("\"removed\"").await;
     let calls = f.on.lock().unwrap().calls.clone();
@@ -84,6 +91,84 @@ async fn conversations_become_cards_and_follow_along() {
     calls.sort();
     calls.dedup();
     assert_eq!(calls, ["t3_environment_links", "t3_project_list", "t3_thread_list"], "these three tools, and no other");
+}
+
+#[test]
+fn where_each_conversation_goes() {
+    let now = util::now_s();
+    let (soon, past) = (util::iso(now + 3600), util::iso(now - 3600));
+    let (off, asked) = (json!({ "snoozed": true, "snoozedUntil": soon }), json!({ "waitingForInput": true }));
+    let with = |a: &Value, b: Value| {
+        let mut a = a.clone();
+        a.as_object_mut().unwrap().extend(b.as_object().unwrap().clone());
+        a
+    };
+    let settled = json!({ "settled": true, "settledAt": past });
+    for (status, more, to) in [
+        // Nobody closed it, however it stopped.
+        ("completed", json!({}), "resting"),
+        ("interrupted", json!({}), "resting"),
+        ("cancelled", json!({}), "resting"),
+        ("rolled_back", json!({}), "resting"),
+        ("idle", json!({}), "resting"),
+        ("completed", json!({ "updatedAt": util::iso(now - 400 * 86400) }), "resting"),
+        ("completed", json!({ "updatedAt": null }), "resting"),
+        ("completed", settled.clone(), "done"),
+        ("failed", settled.clone(), "done"),
+        ("completed", json!({ "settled": true, "settledAt": util::iso(now - 90_000) }), "nowhere"),
+        ("completed", json!({ "archivedAt": past }), "nowhere"),
+        ("dreaming", json!({}), "nowhere"),
+        // Who waits for the person, failed, or has something running stays where it was.
+        ("completed", asked.clone(), "you"),
+        ("running", asked.clone(), "you"),
+        ("failed", json!({}), "you"),
+        ("waiting", json!({}), "waiting"),
+        ("completed", json!({ "pendingBackgroundTasks": [{ "taskId": "b" }] }), "waiting"),
+        // Put off until later, with whatever it had to say.
+        ("completed", off.clone(), "resting"),
+        ("failed", off.clone(), "resting"),
+        ("waiting", off.clone(), "resting"),
+        ("running", with(&off, asked.clone()), "resting"),
+        ("completed", json!({ "snoozedUntil": soon }), "resting"),
+        ("failed", json!({ "snoozed": false, "snoozedUntil": past }), "you"),
+        ("completed", with(&off, settled.clone()), "done"),
+        // Back to work.
+        ("running", off.clone(), "working"),
+        ("queued", off.clone(), "working"),
+        ("running", json!({}), "working"),
+    ] {
+        let cards = t3::to_cards(&[thread("a", status, more.clone())], &HashMap::new(), now);
+        let place = cards.first().map_or("nowhere".into(), |c| if c.resting { "resting".into() } else { json!(c)["column"].as_str().unwrap().to_string() });
+        assert_eq!(place, to, "{status} {more}");
+        // Whoever does not know the field finds these cards where they have always been, with nobody on them.
+        assert!(cards.iter().all(|c| !c.resting || (c.column == store::Column::Done && c.agent.is_none() && c.reason.is_none() && c.read_only)), "{status} {more}");
+    }
+    // Its subagents still run, so it is not at rest.
+    let rows = [thread("a", "completed", json!({})), thread("kid", "running", json!({ "parentThreadId": "a", "relationshipToParent": "subagent" }))];
+    let cards = t3::to_cards(&rows, &HashMap::new(), now);
+    assert!(cards.len() == 1 && !cards[0].resting && cards[0].column == store::Column::Waiting);
+}
+
+/// The version before called done what is only resting. The first reading after the update sorts dozens of cards at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn sorting_out_what_was_called_done_is_not_a_parade() {
+    let f = t3_code().await;
+    let rows = |settled: usize| (0..40).map(|n| thread(&format!("n{n}"), "completed", if n < settled { json!({ "settled": true, "settledAt": util::iso(util::now_s() - 60) }) } else { json!({}) })).collect::<Vec<_>>();
+    f.set(|f| f.threads = rows(40));
+    let b = connected(&f).await;
+    b.until("all of them", |b| b["cards"].as_array().unwrap().len() == 40).await;
+    let resting = |b: &Value| b["cards"].as_array().unwrap().iter().filter(|c| c["resting"] == true).count();
+    let from = b.state().await["seq"].clone();
+    let mut live = Live::open(b.port, &format!("/api/live?since={from}"), "").await;
+    f.set(|f| f.threads = rows(10));
+    b.until("sorted out", |b| resting(b) == 30).await;
+    b.send("POST", "/api/cards", json!({ "title": "Marker" })).await;
+    let heard = live.until("Marker").await;
+    assert!(heard.contains("\"reset\"") && !heard.contains("t3-n"), "{heard}");
+    // A few are told one by one.
+    f.set(|f| f.threads = rows(12));
+    let heard = live.until("t3-n11").await;
+    assert!(heard.contains("\"edited\"") && !heard.contains("\"reset\""), "{heard}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -121,7 +206,8 @@ fn missing_and_strange_fields_do_no_harm() {
     ];
     let cards = t3::to_cards(&rows, &HashMap::new(), util::now_s());
     let ids: Vec<&str> = cards.iter().map(|c| c.id.as_str()).collect();
-    assert_eq!((ids.len(), ids[0], ids[2], ids[3]), (4, "t3-bare", "t3-orphan", "t3-fork"));
+    assert_eq!((ids.len(), ids[0], ids[2], ids[3], ids[4]), (5, "t3-bare", "t3-orphan", "t3-fork", "t3-end"));
+    assert!(cards[4].resting, "without a date it is still at rest");
     assert!(ids[1].len() == 35 && ids[1][3..].bytes().all(|b| b.is_ascii_hexdigit()));
     assert_eq!((cards[0].title.as_str(), cards[0].agent.as_ref().unwrap().name.as_str()), ("Untitled", "Agent"));
     // Only a conversation without a title gets ours. One called like that has a title.
