@@ -31,8 +31,8 @@ export const t3Notice = (t3) => (t3.code ? t("t3_" + t3.code) : t3.message);
 
 // Refusals with a sentence of their own, by status and code. For the others the status is enough.
 const REFUSALS = {
-  "404 no_space": "spaceGone", "409 connected": "errT3Connected", "409 example_only": "t3Example", "422 bad_link": "badLink", "422 bad_origin": "t3AddressBad", "422 board_full": "errFull",
-  "422 no_title": "needTitle", "422 too_long": "errTooLong", "429 too_many": "errT3Many", "503 not_found": "errT3Missing", "503 t3_refused": "errT3Refused",
+  "404 no_space": "spaceGone", "409 connected": "errT3Connected", "409 example_only": "t3Example", "422 bad_link": "badLink", "422 bad_origin": "t3AddressBad", "422 plain_http": "t3AddressPlain", "422 board_full": "errFull",
+  "422 no_title": "needTitle", "422 too_long": "errTooLong", "429 too_many": "errT3Many", "503 no_answer": "t3NoAnswer", "503 not_found": "errT3Missing", "503 untrusted": "t3_untrusted", "503 t3_refused": "errT3Refused",
 };
 const STATUS = [0, 401, 403, 404, 409, 413, 429, 503];
 /** What to say when the server refuses. Its own sentence is in English and is for whoever uses the API. */

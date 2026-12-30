@@ -1,6 +1,6 @@
 # Architecture
 
-One program, one process, one SQLite file for each space. No account, no cloud, no telemetry, no update check: Boardlings sends nothing out. An agent with a key does read the board, and may send on what it reads. [api.md](api.md) is the contract with the page.
+One program, one process, one SQLite file for each space. No account, no cloud, no telemetry, no update check: Boardlings sends nothing out: the only place it talks to is the T3 Code you connect. An agent with a key does read the board, and may send on what it reads. [api.md](api.md) is the contract with the page.
 
 ```
 T3 Code ──(OAuth + MCP, read only)──▶ t3.rs ─┐
@@ -14,13 +14,13 @@ Each space has a `store.rs` of its own. `spaces.rs` keeps them, and the guard in
 | File | What it owns |
 |---|---|
 | `store.rs` | Cards, agents and events. Every change passes here, inside a transaction, and is announced only once stored |
-| `t3.rs` | Finding T3 Code, the sign-in, the reading loop, turning conversations into cards. See [t3-code.md](t3-code.md) |
+| `t3.rs` | Finding T3 Code, the sign-in, the reading loop, the linked machines, each on a task of its own, turning conversations into cards. See [t3-code.md](t3-code.md) |
 | `http.rs` | Routes, the guard every request passes, protective headers, the live line, the embedded page |
 | `mcp.rs` | The six tools for agents |
 | `spaces.rs` | The open spaces, making and deleting one, catching up with what the command line did |
 | `access.rs` | Agent keys, the access key and sessions, stored as SHA-256 digests; the list of spaces and which T3 Code project goes where |
 | `said.rs` | The notices about the T3 Code connection, each with the code the page translates |
-| `client.rs` | HTTP to loopback only: no TLS, DNS, proxy or redirects |
+| `client.rs` | HTTP to the one address of T3 Code: plain on loopback, TLS anywhere else, with the certificates the system trusts. No proxy, no redirects |
 | `net.rs` | Accepting connections, with limits on headers, connections and stalled readers |
 | `demo.rs` | The made-up team shown on a new board |
 | `paths.rs` | The data folder, the lock, private file writes |
@@ -48,6 +48,12 @@ What keeps them apart:
 `boardlings space` changes the list in `board.db`. A running board follows the list on each request, and looks at it every second for its open lines. When a space is deleted its keys go in the same step, then its lines close, then its files are deleted. Its id is kept, without the name, and is never used again: a new space with the same name gets `studio-2`, so nothing that still knows the old one reaches the new one. The event numbers of a new space start from the clock, so a number from one space is never taken for one of another.
 
 A conversation that starts to belong to another space leaves the old one without a trace. Its card goes, and with it every event of T3 Code kept there, since old events quote titles. An open page hears only `reset`. If a space cannot be opened, its conversations wait for it and are not shown elsewhere. Version 0.1.0 puts every conversation in the main space, so when a board with more than one space starts, the cards that version wrote are taken out until T3 Code says where each one goes.
+
+### Projects of several machines
+
+Ids of T3 Code repeat between machines, so a project is known by its machine and its id. The machine on this computer, the *home*, keeps bare ids, exactly as version 0.2.0 wrote them and still reads them. For any other machine the key is the id of the machine, a separator and the id of the project, in the same table. Version 0.2.0 never asks for such a key, and when it deletes a space those rules go with the others. The card of a conversation elsewhere has an id made from that key, `t3-m.…`, which no conversation at home can have.
+
+Only a T3 Code on loopback can be the home. If the T3 Code on loopback turns out to be another machine, every key is written again in one step, so each rule stays with its machine. A bare rule from before the home was known also holds, once, for whatever machine shows that project: one project too many in a space is a smaller mistake than a conversation in the main space, where more keys look.
 
 ## Who may ask
 

@@ -2,6 +2,7 @@
 import { h, icon, reconcile, redraw, externalLink } from "/util.js";
 import { t, when } from "/strings.js";
 import { S, many, here, spaceName, atRest, says } from "/board.js";
+import { machineOf, lostText } from "/machines.js";
 
 const STEP = 50; // rows shown at a time
 
@@ -20,13 +21,13 @@ export function resting(words, facts) {
       const summary = h("summary"), body = h("div", { class: "stored-body" });
       rows.set(card.id, (r = { el: h("li", { data: { id: card.id } }, h("details", {}, summary, body)), summary, body, sig: null }));
     }
-    const sig = JSON.stringify(card);
+    const sig = JSON.stringify([card, machineOf(card), lostText(card)]);
     if (sig === r.sig) return r.el;
     r.sig = sig;
     const linked = r.body.contains(document.activeElement);
     const link = externalLink(card.link, { class: "button" }, icon("out"), h("span", { text: t("openConversation") }), h("span", { class: "sr", text: ", " + t("newTab") }));
     redraw(r.summary, h("span", { class: "stored-title", text: card.title }),
-      h("span", { class: "hint", text: [many() && S.space === null && spaceName(card.space), card.project, t("stoppedOn", { when: when(card.doneAt || card.updatedAt) })].filter(Boolean).join(" · ") }));
+      h("span", { class: "hint", text: [many() && S.space === null && spaceName(card.space), card.project, machineOf(card), t("stoppedOn", { when: when(card.doneAt || card.updatedAt) }), lostText(card)].filter(Boolean).join(" · ") }));
     redraw(r.body, ...[facts(card), link && h("div", { class: "actions" }, link)].filter(Boolean));
     if (linked && !r.body.contains(document.activeElement)) (r.body.querySelector("a") || r.summary).focus();
     return r.el;

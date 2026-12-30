@@ -133,3 +133,32 @@ test("on a phone: the number is in sight, a finger fits, and nothing sticks out"
   assert.equal(await p.run(() => document.querySelectorAll(".stored details[open]").length), 1);
   assert.deepEqual(p.problems, []);
 });
+
+test("several machines: each row says where it is, the search finds it by that, and one without contact loses nothing", async (t) => {
+  const old = { updatedAt: new Date(Date.now() - 9 * 864e5).toISOString() }, t3 = await fakeT3([thread("a", "Prune the roses", "completed"), thread("b", "Water the ferns", "running")]);
+  t3.machines = [{ id: "made-up-attic", label: "Attic", projects: { p1: "attic-lamp" }, threads: [thread("a", "Rewire the lamp", "completed", old), thread("c", "Sweep the floor", "completed", old)] }];
+  const b = await board({ demo: false, t3: t3.origin }), p = await browser.page({ still: true, width: 390, height: 844, touch: true });
+  t.after(async () => { await p.close(); await b.close(); await t3.close(); });
+  await approve(b);
+  await p.go(b.url);
+  await p.has("#resting .count", "3");
+  await p.type("#search", "attic");
+  await p.has("#resting-found", "2 conversations found in Resting");
+  await p.click("#resting-found button");
+  await p.has("#drawer [role=status]", "2 of 3 in here");
+  const hints = () => p.run(() => [...document.querySelectorAll(".stored summary .hint")].map((e) => e.textContent));
+  assert.ok((await hints()).every((x) => x.includes("attic-lamp · Attic · stopped")), String(await hints()));
+  await p.type("#resting-search", "this computer");
+  await p.has("#drawer [role=status]", "1 of 3 in here");
+  assert.match((await hints())[0], /This computer/);
+  await p.type("#resting-search", "attic");
+  await p.click(".stored summary");
+  await p.has(".stored-body .facts", "Attic");
+  t3.machines[0].up = false;
+  await p.within(60, "no contact, and still there", () => { const all = [...document.querySelectorAll(".stored summary .hint")]; return all.length === 2 && all.every((e) => e.textContent.includes("No contact since")); });
+  await p.has(".stored-body .facts", "No contact since");
+  assert.equal(await p.run(() => document.querySelectorAll(".stored details[open]").length), 1);
+  assert.equal((await counts(p)).resting, 3);
+  assert.ok(await p.run(() => document.querySelector(".drawer").scrollWidth <= innerWidth));
+  assert.deepEqual(p.problems, []);
+});

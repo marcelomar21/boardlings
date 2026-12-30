@@ -3,6 +3,7 @@ import { h, icon, byId, memory, redraw, safeUrl, isLoopback, externalLink } from
 import { t, when } from "/strings.js";
 import { refusal, t3Notice } from "/said.js";
 import { resting } from "/resting.js";
+import { drawMachines, machineOf, lostText } from "/machines.js";
 import { S, COLUMNS, many, current, spaceName, columnName, agentStateName, reasonName, pullLabel, linkName, stepOf, toast, cardEl } from "/board.js";
 
 let act = {}, view = null; // view: { kind: "card" | "new" | "t3", id, ... }
@@ -88,8 +89,9 @@ function cardForm(card, submit, submitKey, extra, places = null) {
 function facts(card) {
   const rows = [], add = (key, value) => { if (value) rows.push(h("dt", { text: t(key) }), h("dd", {}, value)); };
   add("fieldSpace", many() && spaceName(card.space));
-  if (card.readOnly) { add("fieldColumn", columnName(card.column)); add("fieldProject", card.project); }
-  if (card.agent) { add("agent", card.agent.name); add("model", card.agent.modelName); add("state", reasonName(card.reason) || agentStateName(card.agent.state)); add("step", stepOf(card)); }
+  if (card.readOnly) { add("fieldColumn", columnName(card.column)); add("fieldProject", card.project); add("machine", machineOf(card)); }
+  if (card.agent) { add("agent", card.agent.name); add("model", card.agent.modelName); add("state", lostText(card) || reasonName(card.reason) || agentStateName(card.agent.state)); add("step", stepOf(card)); }
+  else add("state", lostText(card));
   for (const pull of card.pulls || []) add("pull", externalLink(pull.url, {}, pullLabel(pull)));
   add("created", when(card.createdAt)); add("updated", when(card.updatedAt)); add(card.column === "resting" ? "stopped" : "finished", card.doneAt && when(card.doneAt));
   return h("dl", { class: "facts" }, ...rows);
@@ -111,7 +113,7 @@ export function openCard(id) {
   if (!card) return;
   const link = externalLink(card.link, { class: "button" }, icon("out"), h("span", { text: linkName(card) }), h("span", { class: "sr", text: ", " + t("newTab") }));
   if (card.readOnly) {
-    const parts = [h("p", { class: "big-title", text: card.title }), card.note && h("p", { class: "note", text: card.note }), link && h("div", { class: "actions" }, link), facts(card), h("p", { class: "hint", text: t(card.source === "t3" ? "mirror" : "readOnly") })];
+    const parts = [h("p", { class: "big-title", text: card.title }), card.note && h("p", { class: "note", text: card.note }), link && h("div", { class: "actions" }, link), facts(card), h("p", { class: "hint", text: t(card.source !== "t3" ? "readOnly" : card.lostSince ? "mirrorLost" : "mirror") })];
     openWith({ kind: "card", id, sig: JSON.stringify(card) }, t("card"), ...parts.filter(Boolean));
     return;
   }
@@ -160,6 +162,7 @@ const HEAD = { not_found: "t3NotFound", found: "t3Found", connecting: "t3Connect
 const T3_ICON = { not_found: "search", found: "plug", connecting: "waiting", connected: "done", lost: "failed", expired: "failed" };
 let approval = null; // the approval page, known only to the tab that asked for it
 let blocked = false; // the browser did not open it
+const drawPlaces = () => { const mine = view; return drawMachines(mine, () => view === mine, act, explain); };
 
 export function openT3() {
   openWith({ kind: "t3", key: null }, t("t3Title"),
@@ -172,32 +175,6 @@ export function openT3() {
     h("p", { class: "hint legal", text: t("t3Legal") }));
   drawPlaces();
   drawT3();
-}
-/** Which space each project goes to. Only where there is more than one. */
-async function drawPlaces() {
-  const mine = view, box = byId("t3-places"), key = many() && ["connected", "lost"].includes(S.t3.state) ? JSON.stringify([S.spaces.map((x) => [x.id, x.name]), S.t3.state]) : null;
-  if (mine.places === key) return;
-  mine.places = key;
-  box.hidden = !key;
-  if (!key) return box.replaceChildren();
-  const problem = h("p", { class: "problem", role: "alert" });
-  let projects = [];
-  try { projects = await act.t3Projects(); } catch (error) { problem.textContent = explain(error); mine.places = null; }
-  if (view !== mine || mine.places !== key && mine.places !== null) return;
-  box.hidden = !projects.length && !problem.textContent;
-  box.replaceChildren(h("h3", { text: t("placesHead") }), h("p", { class: "hint", text: t("placesHint", { name: spaceName("main") }) }), ...projects.map((project, i) => {
-    const pick = h("select", { id: "place-" + i }, ...S.spaces.map((x) => h("option", { value: x.id, text: spaceName(x.id) })));
-    pick.value = project.space;
-    pick.addEventListener("change", async () => {
-      problem.textContent = "";
-      pick.disabled = true;
-      try { await act.t3Send(project.id, pick.value); project.space = pick.value; }
-      catch (error) { problem.textContent = explain(error); pick.value = project.space; }
-      pick.disabled = false;
-      pick.focus();
-    });
-    return h("div", { class: "place" }, h("label", { for: pick.id, text: project.name }), pick);
-  }), problem);
 }
 async function run(work) {
   const box = byId("t3-now");
@@ -219,7 +196,7 @@ function connect() {
   run(async () => {
     try {
       const { url } = await act.t3Connect();
-      if (!isLoopback(url)) { if (tab) tab.close(); return t("t3BadUrl"); }
+      if (!isLoopback(url) && !isHttps(url)) { if (tab) tab.close(); return t("t3BadUrl"); }
       if (tab) tab.location.replace(safeUrl(url));
       await act.reload(); // the news that it waits for the approval may come after this answer, and the link only shows from there on
       approval = safeUrl(url); blocked = !tab;
@@ -232,15 +209,28 @@ function codeHelp(open) {
     h("ol", {}, h("li", { text: t("t3Code1") }), h("li", {}, t("t3Code2"), h("code", { tabindex: 0, text: "t3 auth pairing create --scope orchestration:read" }))),
     h("p", { text: t("t3Code3") }));
 }
+const isHttps = (value) => /^https:/.test(safeUrl(value) || "");
+/** Ends the connection there is, and looks for T3 Code at another address. */
+function askMove(origin) {
+  const old = S.t3.origin, box = byId("t3-now").querySelector(".look"), stay = button("t3Stay", () => { view.key = null; drawT3(); byId("t3-now").querySelector(".elsewhere summary").focus(); });
+  box.replaceChildren(h("p", { class: "question", role: "alert", text: t("t3MoveAsk", { new: origin, old }) }), h("div", { class: "actions" }, button("t3Move", () => run(async () => {
+    await act.t3Find(origin, true);
+    view.moved = S.t3.code === "revoke_there";
+    if (view.moved) return t("t3OldLeft", { old });
+  }), "danger"), stay));
+  stay.focus();
+}
 function lookAgain() {
   const input = h("input", { type: "url", id: "t3-origin", autocomplete: "off", inputmode: "url", placeholder: "http://localhost:3773", "aria-describedby": "t3-origin-hint t3-problem" });
-  input.value = S.t3.origin || "";
+  if (S.t3.state !== "connected") input.value = S.t3.origin || "";
   return h("form", { class: "look", novalidate: true, on: { submit: (event) => {
     event.preventDefault();
     const origin = input.value.trim();
-    if (origin && !isLoopback(origin)) { byId("t3-problem").textContent = t("t3AddressBad"); input.focus(); return; }
-    run(async () => { await act.t3Find(origin || null); if (origin && S.t3.state === "not_found") return t("t3NoAnswer"); });
-  } } }, h("label", { for: "t3-origin", text: t("t3Address") }), h("div", { class: "row" }, input, h("button", { class: "button" + (S.t3.state === "not_found" ? " strong" : ""), text: t("t3Look") })), h("p", { class: "hint", id: "t3-origin-hint", text: t("t3AddressHint") }));
+    if (origin && !isLoopback(origin) && !isHttps(origin)) { byId("t3-problem").textContent = t(safeUrl(origin) ? "t3AddressPlain" : "t3AddressBad"); input.focus(); return; }
+    const other = origin && safeUrl(S.t3.origin) && new URL(origin).origin !== new URL(S.t3.origin).origin;
+    if (other && ["connected", "lost"].includes(S.t3.state)) { byId("t3-problem").textContent = ""; return askMove(new URL(origin).origin); }
+    run(async () => { await act.t3Find(origin || null); if (origin && S.t3.state === "not_found" && !S.t3.code) return t("t3NoAnswer"); });
+  } } }, h("label", { for: "t3-origin", text: t("t3Address") }), h("div", { class: "row" }, input, h("button", { class: "button" + (S.t3.state === "not_found" ? " strong" : ""), text: t(S.t3.state === "not_found" ? "t3Look" : "t3Go") })), h("p", { class: "hint", id: "t3-origin-hint", text: t("t3AddressHint") }));
 }
 function drawT3() {
   const s = { ...S.t3, threads: [...S.cards.values()].filter((card) => card.source === "t3").length }, state = HEAD[s.state] ? s.state : "not_found", box = byId("t3-now");
@@ -276,9 +266,10 @@ function drawT3() {
     h("div", { class: "t3-status", role: "status" }, icon(T3_ICON[state]), h("div", {},
       h("h3", { text: t(HEAD[state] + "Head") }), h("p", { class: "t3-text", text: t(HEAD[state] + "Text", { n: s.threads }) }),
       state !== "not_found" && s.origin && h("p", { class: "hint", text: [s.origin, s.since && state === "connected" && t("t3Since", { when: when(s.since) })].filter(Boolean).join(" · ") }),
-      s.message && h("p", { class: "hint told", text: t3Notice(s) }))),
+      s.message && !(s.code === "revoke_there" && view.moved) && h("p", { class: "hint told", text: t3Notice(s) }),
+      state === "connecting" && !isLoopback(location.origin) && (isLoopback(approval) || location.protocol !== "https:") && h("p", { class: "hint", text: t("t3ApproveThere") }))),
     h("p", { class: "problem", id: "t3-problem", role: "alert", text: problem }),
-    buttons.length && actions, state === "not_found" && lookAgain(),
+    buttons.length && actions, state === "not_found" ? lookAgain() : state !== "connecting" && h("details", { class: "elsewhere" }, h("summary", { text: t("t3Elsewhere") }), lookAgain()),
     ["found", "connecting", "expired"].includes(state) && codeHelp(state === "connecting"),
   ].filter(Boolean));
   if (had) (box.querySelector("button, a, input") || drawer().querySelector("button")).focus();
@@ -287,6 +278,7 @@ function drawT3() {
 export function mountPanel(actions) {
   act = actions;
   const el = drawer();
+  setInterval(() => { if (view && view.kind === "t3" && !document.hidden) drawPlaces(); }, 5000);
   el.addEventListener("cancel", (event) => { if (event.target === el && view && view.dirty && view.dirty()) { event.preventDefault(); view.ask(); } });
   el.addEventListener("mousedown", (event) => { if (event.target === el) { const r = el.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) { event.preventDefault(); leave(); } } });
   el.addEventListener("close", () => {

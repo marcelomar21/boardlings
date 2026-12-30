@@ -7,6 +7,7 @@ use serde::{Serialize, Serializer};
 pub enum Notice {
     Stranger,
     Unproven,
+    Untrusted,
     OtherIssuer,
     Denied,
     Unfinished,
@@ -30,6 +31,7 @@ impl Notice {
         match self {
             Self::Stranger => ("stranger", "Another user of this computer answers at the address of T3 Code. Boardlings sent nothing there."),
             Self::Unproven => ("unproven", "Boardlings could not confirm in time that T3 Code runs as your user, so it sent nothing there. T3 Code may be busy, or another user of this computer may be using its address."),
+            Self::Untrusted => ("untrusted", "The certificate of this address is expired, belongs to another name, or is not trusted by the computer of Boardlings. Boardlings sent nothing there."),
             Self::OtherIssuer => ("other_issuer", "The answer did not come from the T3 Code you connected. Try again."),
             Self::Denied => ("denied", "The connection was not approved in T3 Code."),
             Self::Unfinished => ("unfinished", "T3 Code did not finish the sign-in. Try again."),

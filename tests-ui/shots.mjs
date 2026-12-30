@@ -1,11 +1,11 @@
-// Pictures of the page in its main situations, with made-up data: node tests-ui/shots.mjs <folder>
+// Pictures of the page in its main situations, with made-up data: node tests-ui/shots.mjs <folder> [part of a name]
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { launch, sleep } from "./browser.mjs";
 import { board } from "./board.mjs";
 import { fakeT3, thread } from "./fake-t3.mjs";
 
-const out = process.argv[2];
+const out = process.argv[2], only = process.argv[3] || "";
 if (!out) throw new Error("Give the folder for the pictures.");
 mkdirSync(out, { recursive: true });
 const sizes = { computer: { width: 1440, height: 900, scale: 2 }, "390": { width: 390, height: 844, scale: 2, touch: true } };
@@ -18,7 +18,12 @@ const threads = [
   thread("t-6", "Compare two ways to cache the product list", "completed"),
 ];
 const browser = await launch(), t3 = await fakeT3(threads);
-const demo = await board(), empty = await board({ demo: false }), linked = await board({ t3: t3.origin, demo: false }), found = await board({ t3: t3.origin }), locked = await board({ host: "0.0.0.0" });
+const several = await fakeT3([threads[0], threads[2], threads[4]]);
+several.machines = [
+  { id: "made-up-attic", label: "Attic workstation", projects: { p1: "garden-planner", p2: "seed-catalog" }, threads: [thread("t-1", "Draw the beds by season", "running"), thread("t-2", "Which units for the spacing?", "running", { waitingForInput: true, providerInstanceId: "atelier", model: "model-y" }), thread("t-3", "Import the seed list", "completed", { settled: true, settledAt: new Date().toISOString(), projectId: "p2" })] },
+  { id: "made-up-barn", label: "Barn", projects: { p1: "print-queue" }, threads: [thread("t-1", "Retry the jobs that jam", "running", { providerInstanceId: "atelier", model: "model-y" }), thread("t-2", "Pick the paper size", "running", { waitingForInput: true })] },
+];
+const demo = await board(), empty = await board({ demo: false }), linked = await board({ t3: t3.origin, demo: false }), found = await board({ t3: t3.origin }), locked = await board({ host: "0.0.0.0" }), group = await board({ t3: several.origin, demo: false });
 const connect = async (b) => {
   let url;
   for (let i = 0; i < 100 && !url; i++) url = await b.ask("POST", "/api/t3/connect").then((r) => r.url, () => sleep(100));
@@ -33,6 +38,7 @@ for (const [space, title, column] of [["main", "Pick a color for the hallway", "
 const pick = (name) => async (p) => { await p.click(".space-pick", name); await cards(p); };
 const wrong = [];
 async function shoot(name, b, how, steps = []) {
+  if (!name.includes(only)) return;
   const p = await browser.page(how);
   await p.go(b.url);
   await p.until("content", () => document.querySelector(".column, #form"));
@@ -40,12 +46,20 @@ async function shoot(name, b, how, steps = []) {
   await sleep(700);
   // A picture of a panel without the panel is worse than none.
   const panelOpen = await p.run(() => !!document.getElementById("drawer")?.open);
-  if (panelOpen !== /panel|not-found|expired|-card-|portuguese|resting/.test(name)) throw new Error(`${name}: the panel is ${panelOpen ? "open" : "closed"}`);
+  if (panelOpen !== /panel|address|not-found|expired|-card-|portuguese|resting/.test(name)) throw new Error(`${name}: the panel is ${panelOpen ? "open" : "closed"}`);
   await p.shot(join(out, name + ".png"));
   wrong.push(...p.problems.map((x) => name + ": " + x));
   await p.close();
 }
 const tab = (view) => (p) => p.run((v) => document.querySelector(`.tab[data-view="${v}"]`).click(), view), panel = (p) => p.click("#t3-open"), cards = (p) => p.until("cards", () => document.querySelector(".card"));
+// One machine stops answering. Two silences in a row take it out of the count.
+group.command(["space", "new", "Studio"]);
+await connect(group);
+const until = async (what) => { for (let i = 0; !(await group.ask("GET", "/api/board?space=all")).cards.some(what); i++) { if (i > 600) throw new Error("The machines are not ready."); await sleep(200); } };
+await until((c) => c.title === "Pick the paper size" && c.project);
+several.machines[1].up = false;
+await until((c) => c.lostSince);
+const move = async (p) => { await p.run(() => { document.querySelector(".elsewhere").open = true; }); await p.type("#t3-origin", "https://t3.example.com/mcp"); await p.click(".look button"); };
 try {
   await Promise.all(Object.entries(sizes).flatMap(([size, how]) => [false, true].map(async (dark) => {
     const look = `${size}-${dark ? "dark" : "light"}`, page = { ...how, dark };
@@ -55,7 +69,15 @@ try {
     await shoot(`t3-connected-panel-${look}`, linked, page, [panel]);
     await shoot(`resting-${look}`, linked, page, [cards, (p) => p.click("#resting"), (p) => p.click(".stored summary")]);
     await shoot(`spaces-everything-${look}`, shared, page, [cards]);
+    await shoot(`machines-you-${look}`, group, page, [cards, tab("you")]);
+    await shoot(`machines-panel-${look}`, group, page, [panel, (p) => p.until("the machines", () => document.querySelector(".machine-group .place")), (p) => p.run(() => document.getElementById("t3-places").scrollIntoView())]);
     if (dark) return;
+    await shoot(`machines-working-${look}`, group, page, [cards, tab("working")]);
+    await shoot(`machines-card-${look}`, group, page, [(p) => p.click(".card-open", "Which units")]);
+    await shoot(`machines-lost-card-${look}`, group, { ...page, language: "pt-BR" }, [(p) => p.click(".card-open", "Pick the paper")]);
+    await shoot(`machines-address-${look}`, group, page, [panel, move]);
+    await shoot(`machines-not-found-pt-${look}`, demo, { ...page, language: "pt-BR" }, [panel]);
+    await shoot(`machines-portuguese-panel-${look}`, group, { ...page, language: "pt-BR" }, [panel, (p) => p.until("the machines", () => document.querySelector(".machine-group .place")), (p) => p.run(() => document.getElementById("t3-places").scrollIntoView())]);
     await shoot(`t3-not-found-${look}`, demo, page, [panel]);
     await shoot(`empty-${look}`, empty, page);
     await shoot(`new-card-${look}`, empty, page, [(p) => p.click("#new")]);
@@ -67,20 +89,22 @@ try {
     await shoot(`portuguese-${look}`, linked, { ...page, language: "pt-BR" }, [cards, panel]);
   })));
   await shoot("small-window-1024", demo, { width: 1024, height: 768, scale: 2 }, [cards]);
-  const p = await browser.page({ ...sizes.computer, scale: 1 });
-  await p.go(demo.url);
-  await p.within(60, "a card on its way", () => document.querySelector(".card[data-bl-held]"));
-  await sleep(450);
-  await p.shot(join(out, "moving-computer-light.png"));
-  await p.close();
-  t3.tokens.clear();
-  await linked.ask("GET", "/api/board");
-  await sleep(4000);
-  for (const [size, how] of Object.entries(sizes)) await shoot(`t3-expired-${size}-light`, linked, how, [panel]);
+  if (!only) {
+    const p = await browser.page({ ...sizes.computer, scale: 1 });
+    await p.go(demo.url);
+    await p.within(60, "a card on its way", () => document.querySelector(".card[data-bl-held]"));
+    await sleep(450);
+    await p.shot(join(out, "moving-computer-light.png"));
+    await p.close();
+    t3.tokens.clear();
+    await linked.ask("GET", "/api/board");
+    await sleep(4000);
+    for (const [size, how] of Object.entries(sizes)) await shoot(`t3-expired-${size}-light`, linked, how, [panel]);
+  }
 } finally {
   await browser.close();
-  await Promise.all([demo, empty, linked, found, locked, shared].map((b) => b.close()));
-  await t3.close();
+  await Promise.all([demo, empty, linked, found, locked, shared, group].map((b) => b.close()));
+  await Promise.all([t3.close(), several.close()]);
 }
 console.log(wrong.length ? wrong.join("\n") : "The console was clean in every picture.");
 process.exit(wrong.length ? 1 : 0);
