@@ -34,6 +34,8 @@ Works with T3 Code. Not affiliated with or endorsed by T3 Code.
       --ask <what>              what a card for an agent has to say: context, deliver, check, or \"Name: example\";
                                 once for each. For all of these, none takes the rule away
       --proof <on or off>       ask for a link or a sentence when a card is done
+      --hide-tag <tag>          a tag that does not show on a closed card, or \"start*\" for all that begin that way;
+                                once for each, and none shows them all again
   boardlings people owner <email>            add an owner, who opens everything; for boards with --sign-in
   boardlings people add <email> --space <id> add a guest, who opens only this space; more than one: --space <id>,<id>
                                              --with-t3 also shows them the T3 Code cards
@@ -94,6 +96,7 @@ struct Options {
     person_tag: Option<String>,
     asks: Vec<String>,
     proof: Option<bool>,
+    hide: Vec<String>,
     per_hour: Option<i64>,
     when_done: Option<WhenDone>,
     words: Vec<String>,
@@ -139,6 +142,7 @@ fn read(args: impl Iterator<Item = String>) -> Out<Options> {
             "--per-hour" => o.per_hour = Some(value("a number")?.parse().map_err(|_| "--per-hour needs a number from 1 to 1000.")?),
             "--when-done" => o.when_done = Some(WhenDone::parse(&value("reopen or new")?).ok_or("--when-done is reopen or new.")?),
             "--ask" => o.asks.push(value("something to ask")?),
+            "--hide-tag" => o.hide.push(value("a tag")?),
             "--help" | "-h" => o.words = vec!["help".into()],
             "--version" | "-V" => o.words = vec!["version".into()],
             n if n.starts_with('-') => return Err(format!("Unknown option: {n}. See boardlings --help.")),
@@ -181,7 +185,7 @@ async fn run(o: Options) -> Out<()> {
         || (o.with_t3 && !matches!(words.as_slice(), ["key", "new", _] | ["people", "add", _]))
         || (o.space.is_some() && !matches!(words.as_slice(), ["key" | "door", "new", _] | ["people", "add", _]))
         || ((o.per_hour.is_some() || o.when_done.is_some()) && !matches!(words.as_slice(), ["door", "new" | "set", _]))
-        || ((o.owner.is_some() || o.person_tag.is_some() || o.proof.is_some() || !o.asks.is_empty()) && !matches!(words.as_slice(), ["space", "set", _]))
+        || ((o.owner.is_some() || o.person_tag.is_some() || o.proof.is_some() || !o.asks.is_empty() || !o.hide.is_empty()) && !matches!(words.as_slice(), ["space", "set", _]))
     {
         return Err("This option does not go with this command. See boardlings --help.".into());
     }
@@ -267,7 +271,7 @@ async fn run(o: Options) -> Out<()> {
         ["space", "set", id] => {
             let change = rules_asked(&o);
             if change.as_object().is_some_and(|c| c.is_empty()) {
-                return Err("Say what to change: --owner, --person-tag or --ask. See boardlings --help.".into());
+                return Err("Say what to change: --owner, --person-tag, --ask, --proof or --hide-tag. See boardlings --help.".into());
             }
             print_rules(&space_store(id)?.change_rules(&change).map_err(say)?);
             Ok(())
@@ -395,6 +399,9 @@ fn rules_asked(o: &Options) -> Value {
         };
         c.insert("asks".into(), o.asks.iter().filter(|a| *a != "none").map(ask).collect());
     }
+    if !o.hide.is_empty() {
+        c.insert("hiddenTags".into(), o.hide.iter().filter(|t| *t != "none").map(|t| json!(t)).collect());
+    }
     c.into()
 }
 fn print_rules(r: &Rules) {
@@ -404,6 +411,7 @@ fn print_rules(r: &Rules) {
     let asks = r.asks();
     out!("A card for an agent has to say: {}", if asks.is_empty() { "only its title".into() } else { asks.iter().map(|a| a.name()).collect::<Vec<_>>().join(", ") });
     out!("Proof when a card is done: {}", if r.proof { "on" } else { "off" });
+    out!("Tags that do not show on a closed card: {}", if r.hidden().is_empty() { "none".into() } else { r.hidden().join(", ") });
 }
 async fn delete_space(id: &str) -> Out<()> {
     let (d, access) = (folder()?, access()?);

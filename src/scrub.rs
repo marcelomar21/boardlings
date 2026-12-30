@@ -5,6 +5,9 @@ use base64::{engine::general_purpose, Engine};
 use regex_lite::Regex;
 use std::sync::OnceLock;
 
+mod read;
+use read::{Page, Read};
+
 #[derive(Debug, PartialEq)]
 pub struct Clean {
     pub text: String,
@@ -36,7 +39,7 @@ fn told(text: &str) -> String {
 
 /// The text with a mark in place of each private piece. `None`: there is something private that cannot be cut out.
 pub fn clean(text: &str) -> Option<Clean> {
-    let text = visible(text);
+    let text = visible(&uncolored(text));
     // Written in another way inside another way, more times than a program does by accident.
     let coded = decoded(&text).ok()?.is_some();
     let (text, a) = cut(&text);
@@ -47,6 +50,21 @@ pub fn clean(text: &str) -> Option<Clean> {
         return None;
     }
     Some(Clean { text: told(&text), removed: a + b })
+}
+/// Without the codes that give colors to a terminal, and the links in it, also when they are written: `\x1b[39m`, `\033[39m`,
+/// `\E[39m`, `\u{1b}[39m`, and `^[[39m` of `cat -v`. They come between a name and its value. In `screen` and `tmux` the last one has a
+/// `0x0F` after it, which is written too. `ESC ( B` is there too: `tput sgr0` writes it before `ESC [ m`. With no number, only the codes that
+/// programs use count, so that `ESC [password` does not lose its first letter.
+fn uncolored(s: &str) -> std::borrow::Cow<'_, str> {
+    static CODE: OnceLock<Regex> = OnceLock::new();
+    if !s.contains(['\u{1b}', '\u{9b}']) && !(s.contains('\\') && s.contains(['[', '('])) && !s.contains("^[") {
+        return s.into();
+    }
+    let code = CODE.get_or_init(|| {
+        let find = r"(?:\x1b\[|\x{9b})(?:[0-?]+[ -/]*[@-~]|[ -/]+[@-~]|[HJKm])|\x1b[()*+][0-9A-Z]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)|(?:\\+(?:[xX]1[bB]|u001[bB]|u\{0*1[bB]\}|033|[eE])|\^\[)(?:\[[0-9;:]*[mK]|[()*+][0AB])(?:\\+(?:[xX]0[fF]|u000[fF]|u\{0*[fF]\}|017)|\^O)?";
+        Regex::new(find).expect("a pattern of ours")
+    });
+    code.replace_all(s, "")
 }
 /// Without what a person would not see: control characters, marks of direction, characters of no width.
 /// Wide letters, other digits, and rare spaces and dashes become the common ones, so they do not hide a number.
@@ -83,22 +101,28 @@ fn visible(s: &str) -> String {
         .collect()
 }
 
-/// A form of private data. The group 1 of the pattern is what goes.
+/// A form of private data.
 struct Form {
     what: &'static str,
     /// Without one of these, in small letters, the pattern cannot be there. Looking for them is much quicker than the pattern.
     hints: &'static [&'static str],
     find: Regex,
+    /// How to read what goes, when the pattern is only the name before it. Without this, it is the group 1 of the pattern.
+    value: Option<Read>,
     /// Whether this really is one.
     is: fn(&str) -> bool,
 }
 /// Where the name of a field says that its value is private.
-const SECRET: &str = r"pass(?:word|wd|phrase|code)|pwd|senha|contrase(?:[ñÑ]|n\u{303}?)a|secret|segredo|token|(?:api|app|auth|access|account|private|signing|encryption|master)[ _-]?key|chave[ _-]?(?:(?:de|da|do)[ _-])?(?:acesso|api|secreta|privada)|credential|session[ _-]?id|phpsessid|connect\.sid|_session";
+const SECRET: &str = r"pass(?:wor[dt]|wd|phrase|code)|pwd|senha|contrase(?:[ñÑ]|n\u{303}?)a|secret|segredo|token|(?:api|app|auth|access|account|private|signing|encryption|master)[ _-]?key|chave[ _-]?(?:(?:de|da|do)[ _-])?(?:acesso|api|secreta|privada)|credential|session[ _-]?id|phpsessid|connect\.sid|_session";
 const SECRETS: &[&str] = &["pass", "pw", "senha", "contrase", "secret", "segredo", "token", "key", "chave", "auth", "credential", "session", "phpsessid", "connect.sid"];
+/// The same, with the names of headers.
+const NAMES: &[&str] = &["pass", "pw", "senha", "contrase", "secret", "segredo", "token", "key", "chave", "auth", "credential", "session", "phpsessid", "connect.sid", "cookie"];
 /// Names so short that they are inside common words, such as `passed` and `compass`. They count as the whole name or the end of it.
 const SHORT: &str = "(?:passe?|pw)";
 /// What comes right before a short name when nothing is between them: `dbpass`, and the hump of `smtpPass`.
-const GLUED: &str = "(?:db|user|smtp|mail|my|ftp|admin|root|redis|mysql)";
+const GLUED: &str = "(?:db|user|smtp|mail|my|ftp|admin|root|redis|mysql|bind|ldap)";
+/// The same, for two that are also a program and a file: `sshpass: command not found`. Only where something else says that it is a name.
+const TOLD: &str = "(?:ssh|pg)";
 const HUMP: &str = "(?-i:[a-z0-9]P(?:ass|w|W))";
 /// The tokens that say what they are. From the documentation of each service, and from the lists that scanners of repositories keep.
 const TOKENS: &[(&[&str], &str)] = &[
@@ -121,51 +145,84 @@ const TOKENS: &[(&[&str], &str)] = &[
     (&["."], r"[MNO][\w-]{23,27}\.[\w-]{6}\.[\w-]{27,}"),
     (&["-"], r"[0-9a-f]{32}-[0-9a-f]{8}-[0-9a-f]{8}"),
 ];
-fn forms() -> &'static [Form] {
-    static ALL: OnceLock<Vec<Form>> = OnceLock::new();
+/// First the ones that look at names, and then the ones that know what is private by itself.
+fn forms() -> &'static [Vec<Form>; 2] {
+    static ALL: OnceLock<[Vec<Form>; 2]> = OnceLock::new();
     ALL.get_or_init(|| {
-        let form = |what, hints, find: &str, is| Form { what, hints, find: Regex::new(find).expect("a pattern of ours"), is };
+        let form = |what, hints, find: &str, is| Form { what, hints, find: Regex::new(find).expect("a pattern of ours"), value: None, is };
+        let after = |what, hints, find: &str, value: Read, is| Form { value: Some(value), ..form(what, hints, find, is) };
         let any = |_: &str| true;
         const M: &str = r"\u{e000}-\u{e00f}";
         // In quotes, in quotes that are escaped, or in quotes that never close.
-        let quoted = r#"\\+"(?:.*?)\\+"|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|["'][^\n]*"#;
+        let quoted = r#""""[\s\S]*?"""|\\+"(?:.*?)\\+"|"(?:[^"\\\n]|\\.|"")*"|'(?:[^'\\\n]|\\.|''|'\\'')*'|["'][^\n]*"#;
         // After a name: `:`, `=` or `=>`, with a line of its own for the value when that one goes further in.
-        let then = r#"[\\"'\]]*[ \t]*(?:=>|:=|[:=])[ \t]*(?:\n[ \t]+)?(?:string\(\d+\)[ \t]*)?"#;
+        let next = r"[ \t]*(?:(?:(?:\\+r)?(?:\n|\\+n)[ \t]*)+[ \t](?:-[ \t]+)?)?(?:string\(\d+\)[ \t]*)?";
+        let then = format!(r#"(?:\[\w*\])?[\\"'\]]*[ \t]*(?:=>|:=|[:=]){next}"#);
         let header = r"authorization|cookies?|\bx-[\w-]*(?:key|token|auth|secret)[\w-]*";
-        // A piece that is already gone, with what was glued to it.
-        let gone = format!(r#"[{M}][^\s,;&"'}}\])]*"#);
         let part = format!(r#"[^\s@<>"'(),;:=\[\]\\/|{M}]"#);
         let line = r"[ \t]*\n[ \t]*";
         let start = r"(?:^|[^A-Za-z0-9]|\\[nrt])";
         // The name of a field that ends in a short one. `inside`: what a name is made of there. `gap`: what is between its words.
-        let short = |inside: &str, gap: &str| format!("(?:{inside}*(?:{gap}|{GLUED}))?{SHORT}|{inside}*{HUMP}");
-        let named = format!(r"(?:(?:{SECRET})[\w.-]*|{start}(?:{SHORT}|_auth|redis[_-]?auth)|{GLUED}{SHORT}|{HUMP})");
-        let (in_quotes, in_pair, in_tag) = (short(r"[\w .-]", "[ _.-]"), short(r#"[^"'\n]"#, r#"[^A-Za-z0-9"'\n]"#), short(r"[\w:.-]", "[:_.-]"));
-        let mut all = vec![
+        let short = |inside: &str, gap: &str| format!("(?:{inside}*(?:{gap}|{GLUED}|{TOLD}))?{SHORT}|{inside}*{HUMP}|{inside}*(?:redis|neo4j)[ _.-]?auth|-*_auth");
+        let named = format!(r"(?:(?:{SECRET})[\w.-]*|{start}(?:{SHORT}|_auth|(?:redis|neo4j)[_-]?auth)|{GLUED}{SHORT}|(?-i:SSHPASS|PGPASS)|{HUMP})");
+        let (in_quotes, in_line, in_pair, in_tag) = (short(r"[\w .-]", "[ _.-]"), short(r"[\w :.-]", "[ :_.-]"), short(r#"[^"'\n]"#, r#"[^A-Za-z0-9"'\n]"#), short(r"[\w:.-]", "[:_.-]"));
+        let in_key = short(r"[^=\n]", r"[^A-Za-z0-9=\n]");
+        let comment = r"#(?:[^\n\\]|\\[^nr])*(?:\n|\\n)";
+        // `key="DbPassword"`, inside a tag.
+        let attribute = format!(r#"\b(?:name|key)\s*=\s*\\*["'](?:[^"'\n]*(?:{SECRET}|authorization|cookie)[^"'\n]*|{in_pair})\\*["']"#);
+        // `bob:x`, as a shell reads it: in quotes, with only the password in them, or bare. `bare`: what is before the `:` there.
+        let login = |bare: &str| {
+            let closed = [r#"\\+"[^"\n:]*:.*?\\+"\S*"#, r#"\\+'[^'\n:]*:.*?\\+'\S*"#, r#""(?:[^"\\:\n]|\\.)*:(?:[^"\\\n]|\\.)*"\S*"#, r"'[^':\n]*:[^'\n]*'\S*"].join("|");
+            format!(r#"{closed}|["'][^"'\s:]*:[^\n]*|{bare}+:(?:{quoted})\S*|{bare}+:\S+"#)
+        };
+        let names = vec![
             form("private key", &["private key"], r"(?i)(-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----)", any),
+            // An object of PHP says who may see a field: `[password:protected] => x`, `["password":"Db":private]=>`.
+            after("password", &["protected]", "private]"], &format!(r#"(?i)\[\\*["']?(?:[\w .-]*(?:{SECRET}|authorization|cookie)[\w .-]*|{in_quotes})\\*["']?(?::[\w\\"']+)?:(?:protected|private)\][ \t]*=>{next}"#), read::value, said),
+            // The row of a database that is there already: `Key (token)=(x) already exists.`
+            after("password", &[")=("], &format!(r"(?i)\((?:[^=\n]*(?:{SECRET}|authorization|cookie)[^=\n]*|(?:{in_key}|[^=\n]*_auth)(?:[^\w=\n][^=\n]*)?)\)=\("), read::key, said),
             // To the end of the line: what comes after a header is part of it more often than not.
-            form("authorization", &["authorization", "cookie", "x-"], &format!(r"(?i)(?:{header}){then}({gone}|\{{[^{{}}]*\}}|{quoted}|(?:bearer|basic)[ \t]*\n[ \t]*\S+|[^\n]+)"), said),
+            after("authorization", &["authorization", "cookie", "x-"], &format!(r"(?i)(?:{header}){then}"), read::header, said),
             form("password", &["://"], r#"(?i)[a-z][a-z0-9+.-]*://([^\s/"'<>@:]*:[^\s"'<>]*|[^\s/"'<>@]+)@"#, said),
-            form("password", SECRETS, &format!(r"(?i){named}{then}({gone}|{quoted}|\S+)"), said),
-            form("password", SECRETS, &format!(r"(?i)(?:--[\w-]*(?:{SECRET})[\w-]*|(?:^|\s)--?(?:[\w-]*-|{GLUED}|store|key)?{SHORT}) +({quoted}|\S+)"), said),
+            after("password", SECRETS, &format!(r"(?i){named}{then}"), read::value, said),
+            after("password", NAMES, &format!(r#"(?i)(?:--[\w.-]*(?:{SECRET}|cookie|authorization|_auth|(?:redis|neo4j)-?auth)[\w.-]*|(?:^|[^\w-])--?(?:[\w.-]*[_.-]|{GLUED}|{TOLD}|store|key)?{SHORT}) +"#), read::value, said),
+            // With an `=`, or with quotes around both, to say what they are.
+            after("password", &["sshpass", "pgpass", "api.key"], &format!(r#"(?i)(?:{TOLD}pass|api\.key)["']?[ \t]*=>?[ \t]*"#), read::value, said),
+            after("password", &["sshpass", "pgpass", "api.key"], &format!(r#"(?i)\\*["'][\w.-]*(?:{TOLD}pass|api\.key)\\*["'][ \t]*:[ \t]*"#), read::text, said),
+            // The address of a database, as Go writes it.
+            form("password", &["@tcp(", "@unix("], r"(?i)([\w.%-]+:\S+?)@(?:tcp|unix)\(", said),
+            // SQL. In small letters `identified by 'x'` is also English.
+            form("password", &["identified"], r#"IDENTIFIED(?:[ \t]+WITH[ \t]+\S+)?[ \t]+BY[ \t]+(?:PASSWORD[ \t]+)?('(?:[^'\n]|'')*')"#, said),
+            form("password", &["password"], r"(?i)\bwith[ \t]+(?:encrypted[ \t]+)?password[ \t]+('(?:[^'\n]|'')*')", said),
+            after("password", &["password"], r"\bPASSWORD\s+|(?i)\b(?:create|alter)\s+(?:role|user)\s[^;]*?\bpassword\s+", read::text, said),
             // A pair: `('password', 'x')`. In a list the next word may be another name, so there it has to look like a value.
-            form("password", SECRETS, &format!(r#"(?i)\([ \t]*["'](?:[\w .-]*(?:{SECRET})[\w .-]*|{in_quotes})["'][ \t]*,[ \t]*({quoted})[ \t]*\)"#), said),
-            form(
+            after("password", NAMES, &format!(r#"(?i)\([ \t]*(?:b|u)?\\*["'](?:[\w .-]*(?:{SECRET}|authorization|cookie)[\w .-]*|{in_quotes})\\*["'][ \t]*,[ \t]*"#), read::second, said),
+            after("password", NAMES, &format!(r#"(?i)\\*["'](?:[\w .-]*(?:{SECRET}|authorization|cookie)[\w .-]*|{in_quotes})\\*["'][ \t]*,\s*"#), read::text, numbered),
+            after("password", &["value"], &format!(r#"(?i)\\*["'](?:name|key)\\*["'][ \t]*:[ \t]*\\*["'](?:[^"'\n]*(?:{SECRET}|authorization|cookie)[^"'\n]*|{in_pair})\\*["'][ \t]*,\s*\\*["']value\\*["'][ \t]*:[ \t]*"#), read::text, said),
+            after("password", &["value"], &format!(r#"(?i)<(?:[\w:.-]*(?:{SECRET}|authorization|cookie)[\w:.-]*|{in_tag})\s[^<>]*?\bvalue\s*=\s*"#), read::text, said),
+            // The name in one attribute and the value in another, whichever comes first.
+            after("password", &["value"], &format!(r#"(?i)<[^<>]*?{attribute}[^<>]*?\bvalue\s*=\s*"#), read::text, said),
+            form("password", &["value"], &format!(r#"(?i)<[^<>]*?\bvalue\s*=\s*(\\+"[^"\n]*\\+"|"[^"\n]*"|'[^'\n]*')[^<>]*?{attribute}"#), said),
+            after("password", &["name", "key"], &format!(r#"(?i)<[^<>]*?{attribute}(?:[^<>]*[^<>/])?>"#), read::tagged, said),
+            // The same in YAML, on two lines, and in an object that Node.js prints: `{{ name: 'password', value: 'x' }}`.
+            after(
                 "password",
-                &["pass", "pw", "senha", "contrase", "secret", "segredo", "token", "key", "chave", "credential", "session", "connect.sid", "auth", "cookie"],
-                &format!(r#"(?i)["'](?:[\w .-]*(?:{SECRET}|authorization|cookie)[\w .-]*|{in_quotes})["'][ \t]*,\s*("[^"\n]*"|'[^'\n]*')"#),
-                numbered,
+                &["value"],
+                &format!(r#"(?i)(?:^|[\s{{,-]|\\n)(?:name|key)[ \t]*:[ \t]*["']?(?:[\w :.-]*(?:{SECRET}|authorization|cookie)[\w :.-]*|{in_line})["']?[ \t]*(?:,|\n|\\n|{comment})(?:\s|\\n|{comment})*value[ \t]*:[ \t]*"#),
+                read::line,
+                said,
             ),
-            form("password", &["value"], &format!(r#"(?i)["'](?:name|key)["'][ \t]*:[ \t]*["'](?:[^"'\n]*(?:{SECRET}|authorization|cookie)[^"'\n]*|{in_pair})["'][ \t]*,\s*["']value["'][ \t]*:[ \t]*({quoted})"#), said),
-            form("password", &["</"], &format!(r"(?i)<(?:[\w:.-]*(?:{SECRET}|authorization)[\w:.-]*|{in_tag})(?:[ \t][^<>\n]*)?>([^<]+)</"), said),
+            form("password", &["<![cdata["], &format!(r"(?i)<(?:[\w:.-]*(?:{SECRET}|authorization|cookie)[\w:.-]*|{in_tag})(?:\s[^<>]*)?>\s*<!\[CDATA\[([\s\S]*?)(?:\]\]>|$)"), said),
+            form("password", &["</"], &format!(r"(?i)<(?:[\w:.-]*(?:{SECRET}|authorization|cookie)[\w:.-]*|{in_tag})(?:[ \t][^<>\n]*)?>([^<]+)</"), said),
             // The signature of an address is what opens it.
             form("password", &["sig=", "signature=", "hmac="], r#"(?i)[?&;](?:sig|signature|x-amz-signature|x-goog-signature|hmac)=([^&\s"'<>\\]{8,})"#, said),
-            form("password", &["-u", "--user"], r"(?:^|\s)(?:-u|--user)[ =]+([^\s:]+:\S+)", said),
+            form("password", &["-u", "--user"], &format!(r#"(?:^|[^\w-])(?:-u|--user)[ =]+({})"#, login(r"[^\s:]")), said),
             // The same with nothing between them, or after other letters of curl that take no value: `-ubob:x`, `-sSu bob:x`.
-            form("password", &["curl"], r#"(?:^|[\s"'])-[sSfgikLlnNqvaGIO#0-9]*[uU][ =]*("[^"\n]*:[^"\n]*"|'[^'\n]*:[^'\n]*'|[^\s:"']+:\S+)"#, said),
-            form("password", &["sshpass"], &format!(r#"\bsshpass[ \t]+(?:-[vV]+[ \t]+|-P[ \t]*(?:"[^"\n]*"|'[^'\n]*'|\S+)[ \t]+)*-p[ \t]*({quoted}|\S+)"#), said),
-            form("authorization", &["bearer", "basic"], r"(?i)\b(?:bearer|basic) +([A-Za-z0-9._~+/=-]{8,})", odd),
+            form("password", &["curl"], &format!(r#"(?:^|[^\w-])-[sSfgikLlnNqvaGIO#0-9]*[uU][ =]*({})"#, login(r#"[^\s:"']"#)), said),
+            after("password", &["sshpass"], r#"\bsshpass[ \t]+(?:-[vV]+[ \t]+|-P[ \t]*(?:"[^"\n]*"|'[^'\n]*'|\S+)[ \t]+)*-p[ \t]*"#, read::value, said),
+            form("authorization", &["bearer", "basic"], r#"(?i)\b(?:bearer|basic) +[\\"']*([A-Za-z0-9._~+/=-]{8,})"#, odd),
         ];
+        let mut all: Vec<Form> = Vec::new();
         all.extend(TOKENS.iter().map(|(hints, find)| form("token", *hints, &format!("{start}({find})"), any)));
         all.extend([
             form("token", &["sk-"], &format!(r"{start}(sk-[\w-]{{20,}})"), odd),
@@ -183,11 +240,15 @@ fn forms() -> &'static [Form] {
                 |s| s.bytes().filter(u8::is_ascii_digit).count() >= 8,
             ),
         ]);
-        all
+        [names, all]
     })
 }
 /// A value, and not a mark of ours or a word that says there is none.
 fn said(v: &str) -> bool {
+    // None of these words is long, and to look at all of a long one takes time.
+    if v.len() > 100 {
+        return v.contains(|c: char| !c.is_whitespace());
+    }
     let bare = v.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
     let none = ["", "null", "undefined", "none", "nil", "true", "false", "missing", "required", "invalid", "expired", "empty", "at", "string", "object", "line", "jwt", "yes", "no", "not"];
     !none.contains(&bare.as_str())
@@ -198,25 +259,73 @@ fn odd(v: &str) -> bool {
     v.contains(|c: char| c.is_ascii_digit() || c == '=') || (inside.contains(|c: char| c.is_ascii_uppercase()) && v.contains(|c: char| c.is_ascii_lowercase()))
 }
 fn numbered(v: &str) -> bool {
-    let start = v.trim_start_matches(['"', '\'']).to_lowercase();
-    v.contains(|c: char| c.is_ascii_digit()) || ["bearer ", "basic "].iter().any(|s| start.starts_with(s))
+    let start = v.trim_start_matches(['"', '\'']);
+    // A name is not as long as this.
+    v.len() > 400 || v.contains(|c: char| c.is_ascii_digit()) || ["bearer ", "basic "].iter().any(|s| start.get(..s.len()).is_some_and(|v| v.eq_ignore_ascii_case(s)))
 }
 
+/// What goes: from where, to where, and what it is.
+type Piece = (usize, usize, &'static str);
+impl Form {
+    fn look(&self, text: &str, found: &mut Vec<Piece>) {
+        let (mut at, before, page) = (0, found.len(), Page::of(text));
+        while let Some((c, name)) = self.find.captures_at(text, at).and_then(|c| c.get(0).map(|m| (c, m.range()))) {
+            // The value of a name may be, or have inside, the name of what is private: `credentials: { password: "x y" }`. So the
+            // search goes on from the last sign of this name, and not from the end of its value.
+            let resume = if self.value.is_some() { text[..name.end].char_indices().next_back().map_or(0, |(i, _)| i) } else { name.end };
+            at = resume.max(name.start + text[name.start..].chars().next().map_or(1, char::len_utf8));
+            let value = self.value.map_or_else(|| c.get(1).map(|m| (m.start(), m.end())), |read| read(&page, name.end));
+            if let Some((from, to)) = value.filter(|v| (self.is)(&text[v.0..v.1])) {
+                match found[before..].last_mut() {
+                    Some(last) if name.start < last.1 => last.1 = last.1.max(to),
+                    _ => found.push((from, to, self.what)),
+                }
+            }
+            if at > text.len() {
+                break;
+            }
+        }
+    }
+}
 /// Puts the marks, and says how many.
 fn cut(text: &str) -> (String, i64) {
-    let (small, mut text, mut n) = (text.to_ascii_lowercase(), text.to_string(), 0);
-    for f in forms().iter().filter(|f| f.hints.iter().any(|h| small.contains(h))) {
-        let found: Vec<_> = f.find.captures_iter(&text).filter_map(|c| c.get(1)).filter(|m| (f.is)(m.as_str())).map(|m| (m.start(), m.end(), f.what)).collect();
-        n += found.len() as i64;
-        text = marked(text, &found);
+    let small = text.to_ascii_lowercase();
+    let there = |f: &&Form| f.hints.iter().any(|h| small.contains(h));
+    let [names, others] = forms();
+    // All of these look at the same text. If one took its piece out before the next one looked, it could take the name that the
+    // next one needs, and leave the password.
+    let mut found = vec![];
+    names.iter().filter(there).for_each(|f| f.look(text, &mut found));
+    let found = joined(found);
+    let (mut text, mut n) = (marked(text, &found), found.len());
+    for f in others.iter().filter(there) {
+        let mut found = vec![];
+        f.look(&text, &mut found);
+        n += found.len();
+        text = marked(&text, &found);
     }
     let found = numbers(&text);
-    (marked(text, &found), n + found.len() as i64)
+    (marked(&text, &found), (n + found.len()) as i64)
 }
-fn marked(text: String, found: &[(usize, usize, &str)]) -> String {
-    if found.is_empty() {
-        return text;
+/// In the order of the text, with the ones that share a part made one. It is what the first form that found it says.
+fn joined(found: Vec<Piece>) -> Vec<Piece> {
+    let mut found: Vec<_> = found.into_iter().enumerate().collect();
+    found.sort_by_key(|(_, p)| p.0);
+    let mut all: Vec<(usize, Piece)> = vec![];
+    for (n, p) in found {
+        match all.last_mut() {
+            Some((first, last)) if p.0 < last.1 => {
+                last.1 = last.1.max(p.1);
+                if n < *first {
+                    (*first, last.2) = (n, p.2);
+                }
+            }
+            _ => all.push((n, p)),
+        }
     }
+    all.into_iter().map(|(_, p)| p).collect()
+}
+fn marked(text: &str, found: &[Piece]) -> String {
     let (mut out, mut at) = (String::with_capacity(text.len()), 0);
     for (from, to, what) in found {
         out += &text[at..*from];
@@ -403,13 +512,15 @@ fn unwrap_words(text: &str) -> (String, i64) {
             found.push((w.start(), w.end(), "encoded"));
         }
     }
-    (marked(text.to_string(), &found), found.len() as i64)
+    (marked(text, &found), found.len() as i64)
 }
 /// Cleans, and cuts to `most` characters: a mark may be longer than what it replaced.
 pub fn clean_to(text: &str, most: usize) -> Option<Clean> {
     clean(text).map(|c| Clean { text: util::clip(&c.text, most), ..c })
 }
 
+#[cfg(test)]
+mod mixed;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,6 +691,20 @@ mod tests {
             "chave_api=?",
             "sshpass -p ? ssh db",
             "sshpass -v -p? ssh db",
+            // Two that are also a program and a file, and two of a directory of people.
+            "SSHPASS=? ssh db",
+            "SSHPASS: ?",
+            "sshpass=?",
+            "export PGPASS=?",
+            "{\"PGPASS\": \"?\"}",
+            "pgpass = ?",
+            "bindpw=?",
+            "bindpw: ?",
+            "ldapsearch -bindpw ? -b x",
+            "ldappass=?",
+            "NEO4J_AUTH=?",
+            "Passwort: ?",
+            "spring.ai.api.key=?",
         ] {
             is(&text.replace('?', &p), &text.replace("\"?\"", gone).replace('?', gone));
         }
@@ -590,6 +715,162 @@ mod tests {
             is(&curl(&said.replace('?', &p)), &curl(&format!("{left}{gone} http://x")));
         }
         is(&curl("-XPUT -HAccept:x http://x:80/a"), &curl("-XPUT -HAccept:x http://x:80/a"));
+    }
+    /// The name in one place and the value in another, and a password with spaces: no half of it stays.
+    #[test]
+    fn a_password_that_is_not_right_after_its_name() {
+        let (p, gone) = (["hun", "ter2"].concat(), "[removed: password]");
+        for (text, clean) in [
+            ("<property name=\"password\" value=\"?\"/>", "<property name=\"password\" value=~/>"),
+            ("<add key=\"DbPassword\" value=\"?\"/>", "<add key=\"DbPassword\" value=~/>"),
+            ("<add key='DbPass' value='two ?' />", "<add key='DbPass' value=~ />"),
+            ("<add value=\"?\" key=\"DbPassword\"/>", "<add value=~ key=\"DbPassword\"/>"),
+            ("<property\n  name=\"smtp.pass\"\n  value=\"?\"/>", "<property\n  name=\"smtp.pass\"\n  value=~/>"),
+            ("\"<add key=\\\"DbPassword\\\" value=\\\"two ?\\\"/>\"", "\"<add key=\\\"DbPassword\\\" value=~/>\""),
+            ("<a name=\"x\" value=\"1\"/><a name=\"token\" value=\"?\"/>", "<a name=\"x\" value=\"1\"/><a name=\"token\" value=~/>"),
+            ("env:\n  - name: DB_PASSWORD\n    value: ?\n  - name: PORT\n    value: 80", "env:\n  - name: DB_PASSWORD\n    value: ~\n  - name: PORT\n    value: 80"),
+            ("- name: \"SMTP_PASS\" # the shop\n  value: \"two ?\"\n", "- name: \"SMTP_PASS\" # the shop\n  value: ~\n"),
+            ("- name: API_KEY\n  value: two ?\n", "- name: API_KEY\n  value: ~\n"),
+            ("- name: DB_PASSWORD\\n  value: ?\\n- name: PORT", "- name: DB_PASSWORD\\n  value: ~\\n- name: PORT"),
+            ("[ { name: 'password', value: '?', id: 7 } ]", "[ { name: 'password', value: ~, id: 7 } ]"),
+            ("<password><![CDATA[?]]></password>", "<password><![CDATA[~]]></password>"),
+            ("<db:Pass kind=\"x\">\n  <![CDATA[a<b> ?]]>\n</db:Pass>", "<db:Pass kind=\"x\">\n  <![CDATA[~]]>\n</db:Pass>"),
+            ("<password><![CDATA[?", "<password><![CDATA[~"),
+            ("run -u 'bob:two ?' now", "run -u ~ now"),
+            ("run -u \"bob:two ?\" now", "run -u ~ now"),
+            ("run -u bob:'two ?' now", "run -u ~ now"),
+            ("run --user \"bob:two ?\" now", "run --user ~ now"),
+            ("run --user='bob:two ?' now", "run --user=~ now"),
+            ("\"run -u \\\"bob:two ?\\\" now\"", "\"run -u ~ now\""),
+            ("run -u \"bob\":\"two ?\" now", "run -u ~ now"),
+            ("run -u bob:? now", "run -u ~ now"),
+            ("run -u 'bob:two ? never closed", "run -u ~"),
+            ("open root:?@tcp(127.0.0.1:3306)/shop", "open ~@tcp(127.0.0.1:3306)/shop"),
+            ("CREATE USER shop WITH PASSWORD '?'", "CREATE USER shop WITH PASSWORD ~"),
+            ("alter role shop with encrypted password 'it''s ?';", "alter role shop with encrypted password ~;"),
+            ("CREATE USER 'shop'@'%' IDENTIFIED BY '?'", "CREATE USER 'shop'@'%' IDENTIFIED BY ~"),
+            ("IDENTIFIED WITH caching_sha2_password BY '?'", "IDENTIFIED WITH caching_sha2_password BY ~"),
+        ] {
+            is(&text.replace('?', &p), &clean.replace('~', gone));
+        }
+        let curl = |rest: &str| ["cu", "rl ", rest].concat();
+        for (said, left) in [("-u 'bob:two ?' http://x", "-u "), ("-sSu\"bob:two ?\" http://x", "-sSu"), ("-U bob:'two ?' http://x", "-U ")] {
+            is(&curl(&said.replace('?', &p)), &curl(&format!("{left}{gone} http://x")));
+        }
+    }
+    /// The value of a name may be another name, with the password after it. And the ways to write a value that take more than a word.
+    #[test]
+    fn a_name_right_after_another() {
+        let (p, gone) = (["hun", "ter2"].concat(), "[removed: password]");
+        for (text, clean) in [
+            ("neo4j_auth:\n  password: ?", "neo4j_auth:\n  ~"),
+            ("bindpw:\n  password: ?\nport: 1", "bindpw:\n  ~\nport: 1"),
+            ("Passwort:\n  password: ?", "Passwort:\n  ~"),
+            ("SSHPASS: password: ? x", "SSHPASS: ~ x"),
+            ("secrets:\n  db_password: ?", "secrets:\n  ~"),
+            ("credentials:\n  password: \"two ?\"", "credentials:\n  ~"),
+            ("credentials:\n  user: bob\n  password: ?", "credentials:\n  ~ bob\n  password: ~"),
+            ("credentials={'password': '?'}", "credentials=~}"),
+            ("credentials: { user: 'bob', password: 'two ?' }", "credentials: { user: 'bob', password: ~ }"),
+            ("Invalid credentials: password: ?", "Invalid credentials: ~"),
+            ("--sshpass -p ? ssh db", "--sshpass ~ ~ ssh db"),
+            // Three, four, and with something else at the end.
+            ("token: secret: password: ? x", "token: ~ x"),
+            ("a:\n  auth_key:\n    secrets:\n      pass: ?\nport: 1", "a:\n  auth_key:\n    ~\nport: 1"),
+            ("secret=token=pw=?", "secret=~"),
+            ("credentials: run -u 'bob:two ?' x", "credentials: ~ -u ~ x"),
+            ("secret: postgres://bob:?@db/x", "secret: ~"),
+            ("secret:\n  name: DB_PASSWORD\n  value: ?", "secret:\n  ~ DB_PASSWORD\n  value: ~"),
+            ("password: Authorization: Bearer ?", "password: ~ [removed: authorization]"),
+            // A password that has the form of a name and its value goes whole.
+            ("password: abc:? x", "password: ~ x"),
+            ("password=abc=? x", "password=~ x"),
+            ("password=pass:? x", "password=~ x"),
+            ("password=\"token=?: x\" x", "password=~ x"),
+            // On the lines after it, with what YAML may say before.
+            ("password: |\n  ?\n  ?\nport: 1", "password: |\n  ~\nport: 1"),
+            ("- name: DB_PASSWORD\n  value: >-\n    two ?\n- name: PORT", "- name: DB_PASSWORD\n  value: >-\n    ~\n- name: PORT"),
+            ("- name: DB_PASSWORD\n  value: |\n    ?\n  id: 1", "- name: DB_PASSWORD\n  value: |\n    ~\n  id: 1"),
+            ("- name: DB_PASSWORD\n  # of the shop: new\n\n  value: ?", "- name: DB_PASSWORD\n  # of the shop: new\n\n  value: ~"),
+            ("password: !vault |\n  1;AES\n  ?\nport: 1", "password: ~\nport: 1"),
+            ("password: # new\n  ?", "password: ~"),
+            ("password:\n\n  ?", "password:\n\n  ~"),
+            // Quotes inside quotes, on many lines, and the ones that code has.
+            ("password: 'it''s ?' x", "password: ~ x"),
+            ("password: 'it is '' ?' x", "password: ~ x"),
+            ("password = \"\"\"two\n?\n\"\"\" x", "password = ~ x"),
+            ("password=b'two ?' x", "password=~ x"),
+            ("(b'authorization', b'Bearer ?')", "(b'authorization', ~)"),
+            ("passwords: ['a b', 'two ?'] x", "passwords: ~ x"),
+            ("{\"pgpass\":\"?\"}", "{\"pgpass\":~}"),
+            ("{'sshpass': 'two ?', 'port': 1}", "{'sshpass': ~, 'port': 1}"),
+            ("<password value=\"?\"/>", "<password value=~/>"),
+            // The name in an attribute, and the value between the tags.
+            ("<property name=\"connection.password\">?</property>", "<property name=\"connection.password\">~</property>"),
+            ("<Parameter name=\"DbPassword\" type=\"String\">two ?</Parameter>", "<Parameter name=\"DbPassword\" type=\"String\">~</Parameter>"),
+            ("<entry key='smtp.pass'>\n  ?\n</entry>", "<entry key='smtp.pass'>~</entry>"),
+            ("<string name=\"api_key\">?</string><string name=\"title\">Shop</string>", "<string name=\"api_key\">~</string><string name=\"title\">Shop</string>"),
+            ("<entry key=\"token\"><![CDATA[a<b ?]]></entry>", "<entry key=\"token\"><![CDATA[~]]></entry>"),
+            ("<entry key=\\\"token\\\">?<\\/entry>", "<entry key=\\\"token\\\">~<\\/entry>"),
+            // An object of PHP.
+            ("[password:protected] => ?\n[port] => 1", "[password:~ => ~\n[port] => 1"),
+            ("[pass:private] => ?", "[pass:~ => ~"),
+            ("[token:Db:private] => ?", "[token:~ => ~"),
+            ("[\"password\":protected]=>\n  string(7) \"?\"", "[\"password\":~\n  string(7) ~"),
+            ("[\"smtp_pass\":\"App\\Mail\":private]=>\n  string(7) \"?\"", "[\"smtp_pass\":~]=>\n  string(7) ~"),
+            // SQL, and what a database says of a row.
+            ("CREATE ROLE app WITH LOGIN PASSWORD '?' VALID", "CREATE ROLE app WITH LOGIN PASSWORD ~ VALID"),
+            ("ALTER USER app PASSWORD 'it''s ?';", "ALTER USER app PASSWORD ~;"),
+            ("DETAIL: Key (token)=(?) already exists.", "DETAIL: Key (token)=(~) already exists."),
+            ("Key (shop_id, lower(pass::text))=(7, a) ?) already exists.", "Key (shop_id, lower(pass:~) already exists."),
+            ("Key (token)=(?) already exists.] [insert into sessions (token) values (:1)]", "Key (token)=(~) already exists.] [insert into sessions (token) values (:1)]"),
+            ("create role app\n  with login password '?';", "create role app\n  with login password ~;"),
+            // Cut before the end of the tag.
+            ("<entry key=\"token\">?\n    at load (/srv/app/src/load.js:7:3)", "<entry key=\"token\">~\n    at load (/srv/app/src/load.js:7:3)"),
+            // With colors, as a terminal gets them.
+            ("password\u{1b}[39m: \u{1b}[32m'two ?'\u{1b}[39m, port: 1", "password: ~, port: 1"),
+            ("\u{1b}[1;33mDB_PASS\u{1b}[0m=?", "DB_PASS=~"),
+            ("password\\x1b[39m: \\x1b[32m'two ?'\\x1b[39m, port: 1", "password: ~, port: 1"),
+            // As `tput bold` and `tput sgr0` write them.
+            ("\u{1b}[1mDB_PASSWORD\u{1b}(B\u{1b}[m=?", "DB_PASSWORD=~"),
+            ("\u{1b}[31mtoken\u{1b}(B\u{1b}[m: ?", "token: ~"),
+            ("token\\x1b(B\\x1b[m: ?", "token: ~"),
+            ("token\\033(B\\033[m: ?", "token: ~"),
+            ("\\033[1mDB_PASSWORD\\033[m\\017=?$", "DB_PASSWORD=~"),
+            ("token\\x1b[0m\\x0f: ?", "token: ~"),
+            ("token\\u001b[m\\u000f: ?", "token: ~"),
+            ("\\E[1mDB_PASSWORD\\E(B\\E[m=?", "DB_PASSWORD=~"),
+            ("token\\u{1b}[39m\\u{f}: ?", "token: ~"),
+            ("^[[1mDB_PASSWORD^[(B^[[m^O=?", "DB_PASSWORD=~"),
+            ("DB_\\x1b[01;31m\\x1b[KPASSWORD\\x1b[m\\x1b[K=?", "DB_PASSWORD=~"),
+            ("\u{1b}[password: ?", "[password: ~"),
+        ] {
+            is(&text.replace('?', &p), &clean.replace('~', gone));
+        }
+    }
+    /// Each cookie of a list that has a line for each.
+    #[test]
+    fn a_list_of_cookies() {
+        let p = ["hun", "ter2"].concat();
+        for name in ["'set-cookie'", "\"Set-Cookie\"", "cookies"] {
+            let text = format!("headers: {{\n  {name}: [\n    'sid={p}; Path=/',\n    'refresh={p}; Path=/',\n    'theme={p}'\n  ],\n  age: 1");
+            is(&text, &format!("headers: {{\n  {name}: [removed: authorization]\n  ],\n  age: 1"));
+        }
+    }
+    /// What `docs/doors.md` says that it does not know. When one of these changes, so does the page.
+    #[test]
+    fn what_it_does_not_know() {
+        for text in [
+            "if password == 'x1y2z3'",
+            "Connect-Shop -Password x1y2z3",
+            "api.key: x1y2z3",
+            "pass1=x1y2z3",
+            "create user shop identified by 'x1y2z3'",
+            "<setting name=\"password\"><value>x1y2z3</value></setting>",
+            "- value: x1y2z3\n  name: DB_PASSWORD",
+        ] {
+            is(text, text);
+        }
     }
     #[test]
     fn data_of_people() {
@@ -651,6 +932,19 @@ mod tests {
             "TypeError: Cannot read properties of undefined (reading 'token')",
             "ReferenceError: password is not defined",
             "SyntaxError: Unexpected token '}' in JSON at position 1043",
+            "Unexpected token: |\n  12 | const a = b || c\n     |           ^\n    at parse (/srv/app/src/parse.js:12:9)",
+            "SyntaxError: Unexpected token: >\n  <Shop / >\n    at parse (/srv/app/src/parse.js:12:9)\n    at run (/srv/app/src/run.js:3:1)",
+            "Expected token: >\n  let x = y\n    at 3:14",
+            "<h2><a name=\"reset_password\">How to make another</a></h2><button name=\"reset_password\">Make another</button>",
+            "Element <input name=\"password\"> is not visible\n    at click (/srv/app/src/login.js:12:9)\n    at run (/srv/app/src/run.js:3:1)",
+            "<Field name=\"password\"> has to be in a form\n    at render (/srv/app/src/login.js:12:9)",
+            "<Field name=\"password\">\n    at Field (/srv/app/src/Field.tsx:12:9)\n    at run (/srv/app/src/run.js:3:1)",
+            "<textarea name=\"secret\">: element is not attached to the page",
+            "alter user app: the password is too short",
+            "<label><input name=\"password\"> Your password</label> <p key=\"title\">Shop</p>",
+            "Key (id)=(48213) already exists. Key (shop_id, email)=(7, x) is not here",
+            "ERROR: password column of PASSWORD type is not known",
+            "[passed:protected] => 12 [name:private] => shop",
             "JsonWebTokenError: invalid token",
             "TokenExpiredError: jwt expired at 2026-12-30T10:20:30.987Z",
             "Invalid token:\n    at parse (/srv/app/src/parse.js:12:9)",
@@ -733,6 +1027,18 @@ mod tests {
             "redis.exceptions.AuthenticationError: AUTH called without any password configured",
             "chave duplicada: pedido 48213",
             "a chave: pedidos.id não existe na tabela",
+            "bash: line 1: sshpass: command not found",
+            "cat: /root/.pgpass: Permission denied",
+            "/etc/shop/api.key: Permission denied",
+            "the order identified by 'orders/7' was not found",
+            "<add key=\"Theme\" value=\"dark\"/><input name=\"email\" value=\"\">",
+            "<input type=\"text\" name=\"password\" required>",
+            "- name: PORT\n  value: 8080\n- name: DB_PASSWORD\n  valueFrom:\n    fieldRef: shop",
+            "{ name: 'width', value: '390' }",
+            "<title><![CDATA[Pay later]]></title>",
+            "dial tcp 10.0.0.1:3306: root@tcp(10.0.0.1:3306) refused",
+            "docker run -u 'app' --user \"app\" image: not found",
+            "NEO4J_AUTH=none",
         ] {
             is(text, text);
         }
@@ -745,6 +1051,7 @@ mod tests {
     #[test]
     fn mistakes_that_were_accepted() {
         is(&["missing file logo", "@2x.png"].concat(), "missing file [removed: email]");
+        is(&["password=\"x1", "y2z3\"y z"].concat(), "password=[removed: password]");
         for (text, clean) in [
             ("order 11987650000 was not paid", "order [removed: phone] was not paid"),
             ("order 4000000000000002 was not paid", "order [removed: card] was not paid"),
@@ -753,7 +1060,9 @@ mod tests {
             ("https://example.com:8080/npm/@scope/pkg", "https://[removed: password]@scope/pkg"),
             ("order 987654321 was not paid", "order [removed: phone] was not paid"),
             ("Unexpected token: punc (,)", "Unexpected token: [removed: password] (,)"),
-            ("{\"password\":[\"is too short\"]}", "{\"password\":[removed: password] too short\"]}"),
+            ("{\"password\":[\"is too short\"]}", "{\"password\":[removed: password]"),
+            ("<string name=\"forgot_password\">Forgot it?</string>", "<string name=\"forgot_password\">[removed: password]</string>"),
+            ("credentials: username: bob", "credentials: [removed: password] bob"),
             ("/orders?page=2&token_type=bearer", "/orders?page=2&token_type=[removed: password]"),
             ("session_id: 48213 not found", "session_id: [removed: password] not found"),
             ("secret: projects/shop/db not found", "secret: [removed: password] not found"),
@@ -762,6 +1071,8 @@ mod tests {
             ("--- PASS: TestPay (0.00s)", "--- PASS: [removed: password] (0.00s)"),
             ("first pass: 3 files changed", "first pass: [removed: password] files changed"),
             ("pw:api navigating to /pay", "pw:[removed: password] navigating to /pay"),
+            ("tests/pass:12", "tests/pass:[removed: password]"),
+            ("- name: max_tokens\n  value: 4096", "- name: max_tokens\n  value: [removed: password]"),
         ] {
             is(text, clean);
         }
@@ -776,6 +1087,37 @@ mod tests {
         for s in ["1 ", "a@", "%41", "token", "-----", "9-", "://a:"] {
             clean(&s.repeat(4000 / s.len()));
         }
-        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        // A name inside the value of another, all the way, and longer than what comes in.
+        for s in [
+            "pass:",
+            "pass=\"",
+            "pass=\\\"",
+            "pass=b'",
+            "pass: [ ",
+            "pass=[\"a\",",
+            "('pass','",
+            "cookie: ",
+            "pass: |\n ",
+            "pass: # ",
+            "pass='a'\"",
+            "name: pass\n#",
+            "sshpass -p",
+            "cookie: [\n'a',",
+            "[pass:private] =>",
+            "(pass)=(",
+            "<a name='pass'>",
+            "<x name='pass'>",
+            "alter user password ",
+            "\\x1b[0m",
+            "\u{1b}[0mpass",
+            "\u{1b}(",
+            "\\x1b(",
+            "\\x1b[0",
+            "\\u{000",
+            "^[[1;",
+        ] {
+            clean(&s.repeat(12_000 / s.len()));
+        }
+        assert!(start.elapsed().as_secs() < 15, "{:?}", start.elapsed());
     }
 }

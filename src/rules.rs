@@ -7,11 +7,16 @@ use serde_json::{json, Value};
 
 /// Where the rules are kept, in the settings of the space.
 pub const SETTING: &str = "rules";
+/// Where the tags that the board leaves out are kept. Apart from the others: version 0.4.0 writes those again, and only with what it knows.
+pub const HIDDEN: &str = "hidden-tags";
+/// The two of them, as they are in the file.
+pub type Kept = [Option<String>; 2];
 pub const NAME: usize = 80;
 pub const TAG: usize = 30;
 const ASKS: usize = 6;
 const ASK_NAME: usize = 40;
 const EXAMPLE: usize = 200;
+const HIDES: usize = 30;
 /// Questions every space can ask. The page has them in the language of the person, by the id.
 pub const KNOWN: [(&str, &str, &str); 3] = [
     ("context", "Context", "Customers ask for the opening hours by phone. The page does not show them."),
@@ -53,14 +58,23 @@ pub struct Rules {
     asks: Option<Vec<Ask>>,
     /// Finishing a card takes a link or a sentence that shows it.
     pub proof: bool,
+    /// Tags that do not show on a closed card: a whole one, or how it begins, with `*` at the end.
+    #[serde(skip)]
+    hidden: Vec<String>,
 }
 fn same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
 impl Rules {
-    pub fn parse(stored: Option<&str>) -> Res<Self> {
-        Ok(stored.map(serde_json::from_str).transpose()?.unwrap_or_default())
+    pub fn parse([rules, hidden]: &Kept) -> Res<Self> {
+        let mut r: Self = rules.as_deref().map(serde_json::from_str).transpose()?.unwrap_or_default();
+        r.hidden = hidden.as_deref().map(serde_json::from_str).transpose()?.unwrap_or_default();
+        Ok(r)
+    }
+    pub fn kept(&self) -> Res<Kept> {
+        let hidden = (!self.hidden.is_empty()).then(|| serde_json::to_string(&self.hidden)).transpose()?;
+        Ok([Some(serde_json::to_string(self)?), hidden])
     }
     pub fn asks(&self) -> Vec<Ask> {
         self.asks.clone().unwrap_or_else(|| Ask::known(FACTORY).into_iter().collect())
@@ -70,7 +84,10 @@ impl Rules {
         self.asks.is_some()
     }
     pub fn json(&self) -> Value {
-        json!({ "owner": self.owner, "personTag": self.person_tag, "asks": self.asks().iter().map(Ask::json).collect::<Vec<_>>(), "proof": self.proof })
+        json!({ "owner": self.owner, "personTag": self.person_tag, "asks": self.asks().iter().map(Ask::json).collect::<Vec<_>>(), "proof": self.proof, "hiddenTags": self.hidden })
+    }
+    pub fn hidden(&self) -> &[String] {
+        &self.hidden
     }
     /// Changes the fields that were sent.
     pub fn change(&mut self, body: &Value) -> Res<()> {
@@ -81,6 +98,7 @@ impl Rules {
                 "personTag" => self.person_tag = tag(v)?,
                 "asks" => self.asks = Some(asks(v, &self.asks())?),
                 "proof" => self.proof = v.as_bool().ok_or(Fail(422, "bad_field", "proof is true or false.".into()))?,
+                "hiddenTags" => self.hidden = hidden(v)?,
                 _ => return Err(Fail(422, "unknown_field", format!("{} cannot be written.", clip(k, 40)))),
             }
         }
@@ -196,6 +214,29 @@ pub fn tag(v: &Value) -> Res<Option<String>> {
         return fail(422, "bad_tag", "A tag has no comma.");
     }
     Ok(Some(s).filter(|s| !s.is_empty()))
+}
+fn hidden(v: &Value) -> Res<Vec<String>> {
+    let empty = vec![];
+    let list = match v {
+        Value::Null => &empty,
+        Value::Array(l) => l,
+        _ => return fail(422, "bad_field", "hiddenTags has to be a list."),
+    };
+    let mut all: Vec<String> = vec![];
+    for v in list {
+        // One sentence for both limits: whoever typed them all in one field reads it.
+        let one = tag(v).map_err(|e| if e.1 == "too_long" { too_much() } else { e })?;
+        if let Some(t) = one.filter(|t| !all.iter().any(|a| same(a, t))) {
+            all.push(t);
+        }
+    }
+    if all.len() > HIDES {
+        return Err(too_much());
+    }
+    Ok(all)
+}
+fn too_much() -> Fail {
+    Fail(422, "bad_hidden", format!("A space hides up to {HIDES} tags, each of up to {TAG} characters."))
 }
 fn asks(v: &Value, old: &[Ask]) -> Res<Vec<Ask>> {
     let Some(list) = v.as_array() else { return fail(422, "bad_field", "asks has to be a list.") };

@@ -288,16 +288,24 @@ async fn the_rules_of_a_space_change_under_a_running_board() {
     let t = Temp::new();
     let r = start(&t.0, &[]);
     let page = [("X-Boardlings", "1"), ("Content-Type", "application/json")];
-    assert_eq!(run(&t.0, &["space", "show", "main"]).1, "Owner: none\nTag for a person: none\nA card for an agent has to say: What to deliver\nProof when a card is done: off\n");
+    assert_eq!(run(&t.0, &["space", "show", "main"]).1, "Owner: none\nTag for a person: none\nA card for an agent has to say: What to deliver\nProof when a card is done: off\nTags that do not show on a closed card: none\n");
     let c = raw(r.1, "POST", "/api/cards", &page, Some(&json!({ "title": "Sign", "tags": ["needs-ana"], "assignee": "Ana" }).to_string())).await.json();
     assert_eq!(c["column"], "next");
     let (ok, said) = run(&t.0, &["space", "set", "main", "--owner", "Ana", "--person-tag", "needs-ana", "--ask", "context", "--ask", "Budget: Up to 200", "--proof", "on"]);
-    assert_eq!((ok, said.as_str()), (true, "Owner: Ana\nTag for a person: needs-ana\nA card for an agent has to say: Context, Budget\nProof when a card is done: on\n"));
+    assert_eq!((ok, said.as_str()), (true, "Owner: Ana\nTag for a person: needs-ana\nA card for an agent has to say: Context, Budget\nProof when a card is done: on\nTags that do not show on a closed card: none\n"));
     let b = raw(r.1, "GET", "/api/board", &[], None).await.json();
     let c = b["cards"].as_array().unwrap().iter().find(|x| x["id"] == c["id"]).unwrap();
     assert_eq!((c["why"].as_str(), b["rules"]["asks"][1]["example"].as_str()), (Some("only_you"), Some("Up to 200")));
     // What is not named stays.
-    assert!(run(&t.0, &["space", "set", "main", "--ask", "none"]).1.ends_with("Owner: Ana\nTag for a person: needs-ana\nA card for an agent has to say: only its title\nProof when a card is done: on\n"));
+    assert!(run(&t.0, &["space", "set", "main", "--ask", "none"])
+        .1
+        .ends_with("Owner: Ana\nTag for a person: needs-ana\nA card for an agent has to say: only its title\nProof when a card is done: on\nTags that do not show on a closed card: none\n"));
+    let hidden = async |tags: serde_json::Value| assert_eq!(raw(r.1, "GET", "/api/rules", &[], None).await.json()["hiddenTags"], tags);
+    assert!(run(&t.0, &["space", "set", "main", "--hide-tag", "size-*", "--hide-tag=paper"]).1.ends_with("done: on\nTags that do not show on a closed card: size-*, paper\n"));
+    hidden(json!(["size-*", "paper"])).await;
+    assert!(run(&t.0, &["space", "set", "main", "--proof", "on"]).1.ends_with("size-*, paper\n"));
+    assert!(run(&t.0, &["space", "set", "main", "--hide-tag", "none"]).1.ends_with("closed card: none\n"));
+    hidden(json!([])).await;
     assert!(run(&t.0, &["space", "set", "main", "--owner", "none"]).1.contains("Owner: none\nTag for a person: needs-ana"));
     for (args, why) in [
         (&["space", "set", "main"][..], ""),
@@ -306,6 +314,9 @@ async fn the_rules_of_a_space_change_under_a_running_board() {
         (&["space", "set", "main", "--person-tag", "a,b"], ""),
         (&["space", "set", "main", "--owner"], "--owner needs a name"),
         (&["space", "set", "main", "--proof", "maybe"], "on or off"),
+        (&["space", "set", "main", "--hide-tag"], "--hide-tag needs a tag"),
+        (&["space", "set", "main", "--hide-tag", "a-tag-with-more-than-thirty-letters"], "each of up to 30"),
+        (&["space", "show", "main", "--hide-tag", "paper"], "does not go with"),
         (&["status", "--owner", "Ana"], "does not go with"),
     ] {
         let (ok, said) = run(&t.0, args);
@@ -592,8 +603,8 @@ async fn fields_survive(version: &str) {
 }
 
 /// What a program answers to one same day of work, without a sign-in: every route of a card, the page, a key and MCP. What is new each time,
-/// such as an id or an hour, becomes the place where it first showed.
-async fn a_day_of_work(exe: &Path) -> Vec<String> {
+/// such as an id or an hour, becomes the place where it first showed. `since_0_5_0`: also what came with the doors and the tags left out.
+async fn a_day_of_work(exe: &Path, since_0_5_0: bool) -> Vec<String> {
     let t = Temp::new();
     let r = start_with(exe, &t.0, &[]);
     assert!(program(exe, &t.0, &["space", "new", "Studio"]).output().unwrap().status.success());
@@ -605,7 +616,7 @@ async fn a_day_of_work(exe: &Path) -> Vec<String> {
     let mut since = 0;
     let call = |name: &str, args: serde_json::Value| json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
     // `{0}`: the first card that was made, and so on.
-    let day = [
+    let mut day = vec![
         (page, "POST", "/api/demo", json!({ "on": false })),
         (page, "POST", "/api/demo?space=studio", json!({ "on": false })),
         (page, "PATCH", "/api/rules", json!({ "owner": "Ana", "personTag": "needs-ana", "asks": ["deliver"], "proof": true })),
@@ -651,6 +662,18 @@ async fn a_day_of_work(exe: &Path) -> Vec<String> {
         (builder, "GET", "/api/board", json!(null)),
         (page, "GET", "/api/nothing", json!(null)),
     ];
+    if since_0_5_0 {
+        let more = [
+            (page, "PATCH", "/api/rules", json!({ "hiddenTags": ["size-*", " Draft "] })),
+            (page, "PATCH", "/api/rules", json!({ "hiddenTags": "x" })),
+            (builder, "PATCH", "/api/rules", json!({ "hiddenTags": [] })),
+            (page, "GET", "/api/doors", json!(null)),
+            (page, "POST", "/api/doors", json!({ "name": "a b" })),
+            (builder, "GET", "/api/doors", json!(null)),
+            (page, "POST", "/door/errors", json!({ "title": "x" })),
+        ];
+        drop(day.splice(4..4, more));
+    }
     for (who, method, path, body) in day {
         let fill = |text: String| ids.iter().enumerate().fold(text, |t, (n, id)| t.replace(&format!("{{{n}}}"), id));
         let (path, body) = (fill(path.into()), fill(body.to_string()));
@@ -671,9 +694,12 @@ async fn a_day_of_work(exe: &Path) -> Vec<String> {
             since = raw(r.1, "GET", "/api/board", &[], None).await.json()["seq"].as_i64().unwrap();
         }
     }
-    // The doors came after that version: nothing was left out by any.
-    for told in &mut told {
-        *told = told.replace(",\"leftOut\":[]", "").replace("\"leftOut\":[],", "").replace("\"leftOut\":{\"main\":[],\"studio\":[]},", "");
+    // These came after 0.4.0: nothing was left out by any door, and no tag is out of the cards.
+    if !since_0_5_0 {
+        for told in &mut told {
+            *told = told.replace(",\"leftOut\":[]", "").replace("\"leftOut\":[],", "").replace("\"leftOut\":{\"main\":[],\"studio\":[]},", "");
+            *told = told.replace(",\"hiddenTags\":[]", "").replace("\"hiddenTags\":[],", "");
+        }
     }
     // And what an open page heard of all that.
     let mut l = Live::open(r.1, &format!("/api/live?since={since}"), "").await;
@@ -690,18 +716,31 @@ async fn a_day_of_work(exe: &Path) -> Vec<String> {
 }
 /// Whoever does not set up a sign-in gets the same answers as from the version before, to the letter.
 #[tokio::test(flavor = "multi_thread")]
-async fn without_a_sign_in_the_answers_are_those_of_version_0_4_0() {
-    let Some(old) = published("0.4.0") else { return };
-    let (before, now) = (a_day_of_work(&old).await, a_day_of_work(exe()).await);
+async fn without_a_sign_in_the_answers_are_those_of_the_published_versions() {
+    for (version, since_0_5_0) in [("0.4.0", false), ("0.5.0", true)] {
+        same_answers(version, since_0_5_0).await;
+    }
+}
+async fn same_answers(version: &str, since_0_5_0: bool) {
+    let Some(old) = published(version) else { return };
+    let (before, now) = (a_day_of_work(&old, since_0_5_0).await, a_day_of_work(exe(), since_0_5_0).await);
     let other: Vec<_> = before.iter().zip(&now).filter(|(a, b)| a != b).map(|(a, b)| format!("- {a}\n+ {b}")).collect();
     assert!(other.is_empty() && before.len() == now.len(), "{}", other.join("\n"));
-    assert!(before.len() > 80 && before.iter().any(|l| l.contains("Which size?")), "{before:#?}");
+    assert!(before.len() > 80 && before.iter().any(|l| l.contains("Which size?")) && before.iter().any(|l| l.contains("size-*")) == since_0_5_0, "{before:#?}");
+    eprintln!("the answers are those of {version}");
 }
 
-/// A folder of 0.4.0 comes here, people work on it with accounts, it goes back to 0.4.0, and comes here again.
+/// A folder of a published version comes here, people work on it with accounts, it goes back there, and comes here again.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_folder_of_version_0_4_0_with_people_goes_there_and_back() {
-    let Some(old) = published("0.4.0") else { return };
+async fn a_folder_of_the_published_versions_with_people_goes_there_and_back() {
+    for version in ["0.4.0", "0.5.0"] {
+        people_go_and_come_back(version).await;
+    }
+}
+async fn people_go_and_come_back(version: &str) {
+    let Some(old) = published(version) else { return };
+    // Version 0.4.0 does not know the list of the tags left out, so there it is as if it were empty.
+    let knows_tags = version != "0.4.0";
     let t = Temp::new();
     let page = [("X-Boardlings", "1"), ("Content-Type", "application/json")];
     let ask = async |r: &Running, method: &str, path: &str, body: serde_json::Value| {
@@ -719,13 +758,20 @@ async fn a_folder_of_version_0_4_0_with_people_goes_there_and_back() {
                 let id = c["id"].as_str().unwrap();
                 all.push(json!([space, c, read(r, &format!("/api/cards/{id}/comments?space={space}")).await, read(r, &format!("/api/cards/{id}/history?space={space}")).await]));
             }
-            all.push(json!([space, b["rules"], a["total"]]));
+            let mut rules = b["rules"].clone();
+            if rules.get("hiddenTags").is_none() {
+                rules["hiddenTags"] = json!([]);
+            }
+            all.push(json!([space, rules, a["total"]]));
         }
         all
     };
     let r = start_with(&old, &t.0, &[]);
-    assert_eq!(raw(r.1, "GET", "/health", &[], None).await.json()["version"], "0.4.0");
+    assert_eq!(raw(r.1, "GET", "/health", &[], None).await.json()["version"], version);
     assert!(run_with(&old, &t.0, &["space", "new", "Studio"]).0);
+    if knows_tags {
+        ask(&r, "PATCH", "/api/rules", json!({ "hiddenTags": ["paper"] })).await;
+    }
     for space in ["main", "studio"] {
         ask(&r, "POST", &format!("/api/demo?space={space}"), json!({ "on": false })).await;
         ask(&r, "PATCH", &format!("/api/rules?space={space}"), json!({ "owner": "Bo", "personTag": "needs-bo", "proof": true })).await;
@@ -746,6 +792,10 @@ async fn a_folder_of_version_0_4_0_with_people_goes_there_and_back() {
     }
     let before = everything(&r).await;
     assert_eq!(before.len(), 6);
+    // The lists of tags of the two spaces.
+    let left_out = |all: &[serde_json::Value]| all.iter().filter(|x| x[1]["hiddenTags"].is_array()).map(|x| x[1]["hiddenTags"].clone()).collect::<Vec<_>>();
+    let mains = if knows_tags { json!(["paper"]) } else { json!([]) };
+    assert_eq!(left_out(&before), [mains.clone(), json!([])]);
     drop(r);
 
     // Here without a sign-in, and there again: the same, to the letter.
@@ -771,6 +821,9 @@ async fn a_folder_of_version_0_4_0_with_people_goes_there_and_back() {
     ] {
         assert!((200..300).contains(&sent(&r, who, method, &path, body).await.status), "{method} {path}");
     }
+    for (who, tag, status) in [(&ana, "size-*", 200), (&bo, "x", 403)] {
+        assert_eq!(sent(&r, who, "PATCH", "/api/rules?space=studio", json!({ "hiddenTags": [tag] })).await.status, status);
+    }
     let seen = [sent(&r, &ana, "GET", &format!("{path}/comments?space=studio"), json!({})).await.json(), sent(&r, &bo, "GET", &format!("{path}/history?space=studio"), json!({})).await.json()];
     drop(r);
 
@@ -778,6 +831,7 @@ async fn a_folder_of_version_0_4_0_with_people_goes_there_and_back() {
     let r = start_with(&old, &t.0, &[]);
     let there = everything(&r).await;
     assert_eq!(there.len(), before.len() + 1);
+    assert_eq!(left_out(&there), [mains.clone(), if knows_tags { json!(["size-*"]) } else { json!([]) }]);
     for one in before.iter().filter(|x| x[1]["id"].is_string()) {
         assert!(there.contains(one), "{one}");
     }
@@ -808,7 +862,15 @@ async fn a_folder_of_version_0_4_0_with_people_goes_there_and_back() {
     assert_eq!((&away["madeBy"], &away["provedBy"], away.get("archivedBy")), (&bo_did, &bo_did, None), "Bo does not get the blame for what was done there: {away}");
     drop(r);
     let r = start(&t.0, &[]);
-    assert_eq!(everything(&r).await, there);
+    let mut last = everything(&r).await;
+    assert_eq!(left_out(&last), [mains, json!(["size-*"])], "what an owner left out came back");
+    // Past that list, what version 0.4.0 showed is what there is.
+    for (one, other) in last.iter_mut().zip(&there).filter(|(one, _)| one[1]["hiddenTags"].is_array()) {
+        one[1]["hiddenTags"] = other[1]["hiddenTags"].clone();
+    }
+    assert_eq!(last, there);
+    // CI looks for this line: a test that was skipped passes too.
+    eprintln!("the people went to {version} and came back");
 }
 
 /// The published program puts every conversation in the main space. Back in the new version, nobody there sees those of the others.
@@ -1630,10 +1692,79 @@ async fn doors_are_made_changed_and_revoked_under_a_running_board() {
     assert!(run(&t.0, &["door", "revoke", "shop"]).0);
     assert_eq!(knock(&r, "Three").await, 401);
 }
-/// These versions know no doors: their board opens with their cards, and no door opens there.
+/// From version 0.4.0 to this one, back to it, and here again: the cards with all their fields, the rules, and the tags left off the board.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_board_of_version_0_4_0_comes_here_goes_back_and_returns() {
+    let Some(old) = published("0.4.0") else { return };
+    let t = Temp::new();
+    let page = [("X-Boardlings", "1"), ("Content-Type", "application/json")];
+    let ask = async |r: &Running, method: &str, path: &str, body: serde_json::Value| {
+        let a = raw(r.1, method, path, &page, Some(&body.to_string())).await;
+        assert!((200..300).contains(&a.status), "{method} {path}: {}", a.body);
+        a.json()
+    };
+    let read = async |r: &Running, path: &str| raw(r.1, "GET", path, &[], None).await.json();
+    let all = async |r: &Running| {
+        let mut v = vec![];
+        for space in ["main", "studio"] {
+            v.extend([read(r, &format!("/api/board?space={space}")).await["cards"].clone(), read(r, &format!("/api/archive?space={space}")).await]);
+        }
+        v
+    };
+    let r = start_with(&old, &t.0, &[]);
+    assert_eq!(read(&r, "/health").await["version"], "0.4.0");
+    assert!(program(&old, &t.0, &["space", "new", "Studio"]).output().unwrap().status.success());
+    let rules = json!({ "owner": "Ana", "personTag": "needs-ana", "asks": ["deliver", { "name": "Budget" }] });
+    for space in ["main", "studio"] {
+        ask(&r, "POST", &format!("/api/demo?space={space}"), json!({ "on": false })).await;
+        ask(&r, "PATCH", &format!("/api/rules?space={space}"), rules.clone()).await;
+        let mut last = json!(null);
+        for card in [
+            json!({ "title": "Sign", "tags": ["needs-ana", "paper", "size-a4"], "assignee": "Ana", "due": "2027-03-04", "nextStep": "Read it" }),
+            json!({ "title": "Draft", "for": "agent", "tags": ["paper"] }),
+            json!({ "title": "Whole", "for": "agent", "brief": { "deliver": "A sign", "budget": "200" } }),
+            json!({ "title": "Waits", "waitingFor": "Rui" }),
+            json!({ "title": "Done", "column": "done", "proof": "Seen on the wall" }),
+            json!({ "title": "Put away", "column": "done", "tags": ["size-a4"] }),
+        ] {
+            last = ask(&r, "POST", &format!("/api/cards?space={space}"), card).await;
+        }
+        let id = last["id"].as_str().unwrap();
+        ask(&r, "POST", &format!("/api/cards/{id}/comments?space={space}"), json!({ "text": "It fits" })).await;
+        ask(&r, "POST", &format!("/api/cards/{id}/archive?space={space}"), json!({})).await;
+    }
+    let before = all(&r).await;
+    drop(r);
+
+    let r = start(&t.0, &[]);
+    assert_eq!(all(&r).await, before);
+    let kept = read(&r, "/api/rules").await;
+    assert_eq!((&kept["owner"], &kept["hiddenTags"]), (&json!("Ana"), &json!([])));
+    for (space, tags) in [("main", json!(["paper", "size-*"])), ("studio", json!(["needs-*"]))] {
+        ask(&r, "PATCH", &format!("/api/rules?space={space}"), json!({ "hiddenTags": tags })).await;
+    }
+    drop(r);
+
+    // It opens, with every card, and does not know the list. Then it writes the rules, which is when it could lose one.
+    let r = start_with(&old, &t.0, &[]);
+    assert_eq!(all(&r).await, before);
+    let there = read(&r, "/api/rules").await;
+    assert!(there["owner"] == "Ana" && there.get("hiddenTags").is_none(), "{there}");
+    ask(&r, "PATCH", "/api/rules", json!({ "owner": "Bia", "proof": true })).await;
+    drop(r);
+
+    let r = start(&t.0, &[]);
+    let (here, studio) = (read(&r, "/api/rules").await, read(&r, "/api/rules?space=studio").await);
+    assert_eq!((&here["owner"], &here["proof"], &here["asks"][1]["name"], &here["hiddenTags"]), (&json!("Bia"), &json!(true), &json!("Budget"), &json!(["paper", "size-*"])));
+    assert_eq!((&studio["owner"], &studio["hiddenTags"]), (&json!("Ana"), &json!(["needs-*"])));
+    assert_eq!(all(&r).await[2..], before[2..]);
+    // CI looks for this line: a test that was skipped passes too.
+    eprintln!("the tags came back from 0.4.0");
+}
+/// The versions before 0.5.0 know no doors: their board opens with their cards, and no door opens there.
 #[tokio::test(flavor = "multi_thread")]
 async fn doors_and_their_cards_survive_the_previous_versions() {
-    for version in ["0.4.0", "0.3.0", "0.2.1", "0.2.0"] {
+    for version in ["0.5.0", "0.4.0", "0.3.0", "0.2.1", "0.2.0"] {
         doors_survive(version).await;
     }
 }
@@ -1655,8 +1786,11 @@ async fn doors_survive(version: &str) {
     for space in ["main", "studio"] {
         assert_eq!(errors(&board(&r, space).await).len(), 1, "{space}");
     }
+    // Version 0.5.0 knows them, and counts what they say.
+    let knows = version == "0.5.0";
     for auth in [&shop, &press] {
-        assert!([401, 404].contains(&knock(&r, auth).await));
+        let got = knock(&r, auth).await;
+        assert!(if knows { got == 202 } else { [401, 404].contains(&got) }, "{got}");
         assert_eq!(raw(r.1, "GET", "/api/board", &[("Authorization", auth)], None).await.status, 401);
     }
     let id = errors(&board(&r, "main").await)[0]["id"].as_str().unwrap().to_string();
@@ -1668,7 +1802,7 @@ async fn doors_survive(version: &str) {
     assert_eq!((knock(&r, &shop).await, knock(&r, &press).await), (202, 202));
     for (space, door, note) in [("main", "shop", "Read there"), ("studio", "press", "")] {
         let c = errors(&board(&r, space).await);
-        assert_eq!((c.len(), &c[0]["door"]["name"], &c[0]["door"]["times"], c[0]["note"].as_str().unwrap_or("")), (1, &json!(door), &json!(2), note), "{space}");
+        assert_eq!((c.len(), &c[0]["door"]["name"], &c[0]["door"]["times"], c[0]["note"].as_str().unwrap_or("")), (1, &json!(door), &json!(if knows { 3 } else { 2 }), note), "{space}");
     }
     // CI looks for this line: a test that was skipped passes too.
     eprintln!("went to {version} and came back");

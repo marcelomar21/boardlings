@@ -1,6 +1,6 @@
 // Start here: ties the server, the board and the panel together, and carries out what the person asks.
 import { Source, RequestError, cardIn, inTheSpace } from "/data.js";
-import { S, current, here, guest, showPick, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName, missingNames } from "/board.js";
+import { S, current, here, guest, showPick, mount, render, say, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName, missingNames, letGo } from "/board.js";
 import { mountPanel, openCard, openNew, openT3, openSettings, openFinish, openArchive, openResting, refresh, explain } from "/panel.js";
 import { author } from "/talk.js";
 import { forgetText } from "/form.js";
@@ -29,6 +29,7 @@ async function leave(everywhere) {
 
 // ---------- reading ----------
 function apply(board) {
+  late.length = 0; // it is all in here
   S.cards = new Map((board.cards || []).map((card) => [card.id, card]));
   S.agents = new Map((board.agents || []).map((agent) => [agent.id, agent]));
   S.spaces = board.spaces || [];
@@ -98,7 +99,7 @@ function place(card, type, dropped) {
   const arrives = card.column === "working" && card.agent && !(old && old.agent && old.agent.id === card.agent.id);
   const free = !gestures.still() && !S.acting.has(card.id), acts = free && (!old || moved || type === "sent_back" || arrives);
   if (acts) S.acting.add(card.id);
-  S.glide = free && (!old || moved);
+  S.glide = free && (!old || moved || card.column === "you"); // there a date or a rule changes the order too
   S.cards.set(card.id, card);
   render();
   S.glide = false;
@@ -121,8 +122,16 @@ function place(card, type, dropped) {
   else if (type === "sent_back") say(t("saySentBack", words));
   else if (moved) say(t(card.column === "done" ? "sayDone" : "sayMoved", words));
 }
+/** The same for what the person did here: the card does not wait to go to its new place. */
+function mine(card, type, dropped) { S.own = card.id; try { place(card, type, dropped); } finally { S.own = null; } }
+const late = []; // what would change the place of a card while one is pressed, in the order it came
+function moves({ type, card, id = card?.id }) {
+  if (late.some((x) => (x.card?.id ?? x.id) === id)) return true;
+  return type === "archived" || type === "removed" || (!!card && card.column !== S.cards.get(id)?.column);
+}
 function receive(event) {
   if (event.type === "reset") return load();
+  if (S.pressed && moves(event)) return void late.push(event);
   const gone = event.id ?? (event.card || event.agent || {}).id;
   if (["archived", "unarchived", "removed"].includes(event.type)) S.stored++;
   if (event.type === "archived") { const card = S.cards.get(gone); if (card) { S.away.add(gone); S.cards.delete(gone); if (here(card)) say(t("sayArchived", { title: card.title })); render(); } }
@@ -147,6 +156,7 @@ const path = ({ own, space }, more = "") => inTheSpace("/api/cards/" + encodeURI
 /** It is done, with a way back to where it was. */
 const told = (card) => toast(t("completed", { title: card.title.slice(0, 60) }), { action: { name: t("undo"), run: () => actions.move(card.id, card.column) } });
 const actions = {
+  late() { for (const event of late.splice(0)) receive(event); },
   open: openCard, t3: openT3, archived: openArchive, resting: openResting, reload: load,
   /** `null` shows every space. */
   space(id) { S.space = id; memory.set("space", id ?? "all"); render(); showPick(); },
@@ -159,7 +169,7 @@ const actions = {
   async edit(id, changes, version) {
     const card = S.cards.get(id);
     if (!card) throw new RequestError(404);
-    try { const now = cardIn(await source.ask("PATCH", path(card), { ...changes, version }), card.space); place(now, "edited"); return now; }
+    try { const now = cardIn(await source.ask("PATCH", path(card), { ...changes, version }), card.space); mine(now, "edited"); return now; }
     catch (error) { if (error.status === 409 || error.status === 404) await load(); throw error; }
   },
   async remove(id) { const card = S.cards.get(id); if (card) await source.ask("DELETE", path(card)); S.cards.delete(id); render(); },
@@ -188,7 +198,7 @@ const actions = {
   async put(id, column, { dropped, proof }) {
     const card = S.cards.get(id);
     const guess = { ...card, why: undefined, missing: undefined, waitingFor: undefined, proof, column, doneAt: column === "done" ? new Date(Date.now() + S.skew).toISOString() : null };
-    place(guess, "moved", dropped);
+    mine(guess, "moved", dropped);
     try {
       const now = cardIn(await source.ask("PATCH", path(card), { column, version: card.version, ...(proof && { proof }) }), card.space);
       place(now, "moved");
@@ -288,6 +298,7 @@ function dragging() {
     const { card, copy, over } = d, spot = copy && copy.getBoundingClientRect();
     d = null;
     if (!copy) return;
+    letGo();
     copy.remove(); card.classList.remove("lifted"); over?.classList.remove("target"); document.body.classList.remove("dragging");
     addEventListener("click", swallow, true); setTimeout(() => removeEventListener("click", swallow, true), 0);
     if (drop && over) actions.move(card.dataset.id, over.dataset.column, spot);

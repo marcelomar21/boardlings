@@ -112,6 +112,8 @@ const TABLE: &[(&str, &str, &str, [u16; 4])] = &[
     ("POST", "/api/archive?space=main", "", [401, 404, 404, 200]),
     ("PATCH", "/api/rules?space=studio", "{\"proof\":false}", [401, 403, 403, 200]),
     ("PATCH", "/api/rules?space=main", "{\"proof\":false}", [401, 404, 404, 200]),
+    ("PATCH", "/api/rules?space=studio", "{\"hiddenTags\":[\"x\"]}", [401, 403, 403, 200]),
+    ("PATCH", "/api/rules?space=main", "{\"hiddenTags\":[\"x\"]}", [401, 404, 404, 200]),
     ("GET", "/api/doors?space=studio", "", [401, 403, 403, 200]),
     ("GET", "/api/doors?space=main", "", [401, 404, 404, 200]),
     ("POST", "/api/doors?space=studio", "{\"name\":\"new-here\"}", [401, 403, 403, 201]),
@@ -529,6 +531,57 @@ async fn what_only_the_person_settles_is_for_the_owners_and_for_who_the_space_na
     assert_eq!(ask(&ana, "PATCH", &card, json!({ "assignee": CY })).await.1["why"], "only_you");
     assert_eq!((yours(&cy).await, ask(&bo, "PATCH", &card, json!({ "column": "done" })).await.0), (json!(true), 409));
     assert_eq!(ask(&cy, "PATCH", &card, json!({ "column": "done" })).await.0, 200);
+}
+
+/// Which tags stay off the closed cards is one more rule of the space: an owner writes it, also where a guest is the person of the space,
+/// and a guest reads the ones of their spaces.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tags_left_out_are_for_an_owner_to_change_and_reach_whoever_opens_the_space() {
+    let (b, _) = with_guest(Setup { background: true, ..Default::default() }).await;
+    b.app.access.set_person(CY, false, false, &["studio".into()], By::Board(None)).unwrap();
+    let (ana, bo, cy) = (cookie(&b, ANA), cookie(&b, BO), cookie(&b, CY));
+    let set = async |who: &str, space: &str, body: Value| {
+        let r = b.at(who, "PATCH", &format!("/api/rules?space={space}"), Some(body)).await;
+        (r.status, r.json())
+    };
+    for (space, body) in [("studio", json!({ "hiddenTags": ["size-*"], "owner": "Cy", "personTag": "needs-cy" })), ("main", json!({ "hiddenTags": ["secret-*"] }))] {
+        assert_eq!(set(&ana, space, body).await.0, 200);
+    }
+    let tags = json!(["size-a4", "paper"]);
+    assert_eq!(b.at(&ana, "POST", "/api/cards?space=studio", Some(json!({ "title": "Sign", "tags": tags }))).await.status, 201);
+
+    for (who, yours) in [(&bo, false), (&cy, true)] {
+        for body in [json!({ "hiddenTags": ["paper"] }), json!({ "hiddenTags": [] }), json!({ "hiddenTags": null }), json!({ "hiddenTags": "x" })] {
+            let (status, r) = set(who, "studio", body.clone()).await;
+            assert_eq!((status, r["error"].as_str()), (403, Some("owner_only")), "{body}");
+        }
+        // One of a space of others is the answer of a space that is not there.
+        assert_eq!(set(who, "main", json!({ "hiddenTags": [] })).await, set(who, "nowhere", json!({ "hiddenTags": [] })).await);
+        for path in ["/api/rules", "/api/rules?space=studio", "/api/board", "/api/board?space=studio", "/api/board?space=all"] {
+            let r = b.at(who, "GET", path, None).await;
+            let (v, alone) = (r.json(), path.starts_with("/api/rules"));
+            let rules = match path {
+                _ if alone => &v,
+                "/api/board?space=all" => &v["rules"]["studio"],
+                _ => &v["rules"],
+            };
+            assert_eq!((&rules["hiddenTags"], &rules["yours"]), (&json!(["size-*"]), &json!(yours)), "{path}");
+            assert!(!r.body.contains("secret-"), "{path} {}", r.body);
+            assert!(alone || v["cards"][0]["tags"] == tags, "the card has them all, for whoever opens it: {path}");
+        }
+    }
+    let read = b.at(&ana, "GET", "/api/board?space=all", None).await.json()["rules"].clone();
+    assert_eq!((&read["studio"]["hiddenTags"], &read["main"]["hiddenTags"]), (&json!(["size-*"]), &json!(["secret-*"])), "no refusal changed anything");
+
+    // An open page hears of a change in its space, and of none in the others.
+    let mut l = line(&b, &bo, "all").await;
+    assert_eq!(set(&ana, "main", json!({ "hiddenTags": ["secret-too"] })).await.0, 200);
+    b.at(&ana, "POST", "/api/cards?space=studio", Some(json!({ "title": "Water the plants" }))).await;
+    let heard = l.until("Water the plants").await;
+    assert!(!heard.contains("reset") && !heard.contains("reload") && !heard.contains("secret"), "{heard}");
+    assert_eq!(set(&ana, "studio", json!({ "hiddenTags": ["paper"] })).await.1["hiddenTags"], json!(["paper"]));
+    l.until("\"reset\"").await;
+    assert_eq!(b.at(&bo, "GET", "/api/rules", None).await.json()["hiddenTags"], json!(["paper"]));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1,7 +1,7 @@
 // Entering with an account, and the list of people, in a real browser through https.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { launch } from "./browser.mjs";
+import { launch, sleep } from "./browser.mjs";
 import { enterAs, fakeProvider, signedBoard } from "./signin.mjs";
 
 const ANA = "ana@example.com", BO = "bo@example.com";
@@ -273,6 +273,45 @@ test("a guest sees whose a card is, and what only the owners change is not there
     await ana.has(".person:nth-child(3) .reason", "in Studio");
     clean(ana);
     await ana.close();
+  } finally { await own.close(); }
+});
+test("what is urgent goes by who is looking: the owner, the person of the space, and another guest", async () => {
+  const DEE = "dee@example.com", you = '.column[data-column="you"] .card';
+  const own = await signedBoard(provider, { fill: async (b) => {
+    b.command(["space", "new", "Studio"]);
+    b.command(["people", "owner", ANA]);
+    for (const guest of [BO, DEE]) b.command(["people", "add", guest, "--space", "studio"]);
+    b.command(["space", "set", "studio", "--owner", "Dee", "--person-tag", "needs-dee", "--hide-tag", "size-*"]);
+    b.command(["space", "set", "main", "--hide-tag", "of-the-main-one"]);
+    const hers = { column: "next", assignee: "Dee", tags: ["needs-dee", "size-a4", "paper"] };
+    for (const card of [{ title: "Sign", ...hers }, { title: "Sign, late", due: "2020-01-01", ...hers }, { title: "A reminder", tags: ["size-a4", "paper", "glue", "winter"] }, { title: "To come", due: "2099-01-01" }, { title: "Late", due: "2020-02-01" }])
+      { await b.ask("POST", "/api/cards?space=studio", { column: "you", ...card }); await sleep(5); }
+  } });
+  try {
+    for (const [email, order, why] of [
+      [ANA, ["Sign, late", "Late", "To come", "Sign", "A reminder"], "Only you can settle this"],
+      [DEE, ["Sign, late", "Late", "To come", "Sign", "A reminder"], "Only you can settle this"],
+      [BO, ["Late", "To come", "Sign", "Sign, late", "A reminder"], "Only Dee can settle this"],
+    ]) {
+      const p = await browser.page({ anyCertificate: true });
+      await p.go(own.url);
+      await enterAs(p, email);
+      if (email === ANA) await p.click(".space-pick", "Studio");
+      await p.has(you, "A reminder");
+      assert.deepEqual(await visible(p, you + " h3"), order, email);
+      const inside = (title, selector) => p.run((title, selector) => [...[...document.querySelectorAll(".card")].find((c) => c.querySelector("h3").textContent === title).querySelectorAll(selector)].map((e) => e.innerText.trim().split("\n")[0]), title, selector);
+      assert.deepEqual(await inside("Sign", "[data-reason=only-you]"), [why], email);
+      // The tags that the space leaves out are left out for everybody, and the one of the person is already said.
+      assert.deepEqual([await inside("Sign", ".tagged"), await inside("A reminder", ".tagged")], [["paper"], ["paper", "glue", "+1"]], email);
+      if (email === BO) {
+        assert.ok(!(await p.run(() => fetch("/api/board?space=all").then((r) => r.text()))).includes("of-the-main-one"));
+        own.command(["space", "set", "studio", "--hide-tag", "glue"]);
+        await p.until("the new list, on the open page", () => !document.querySelector("#columns").innerText.includes("glue"));
+        assert.deepEqual(await inside("A reminder", ".tagged"), ["size-a4", "paper", "+1"]);
+      }
+      clean(p);
+      await p.close();
+    }
   } finally { await own.close(); }
 });
 test("whoever is not on the list is told so, and may use another account", async () => {

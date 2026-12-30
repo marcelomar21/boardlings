@@ -75,7 +75,7 @@ Each space has its own cards, agents, events and example. The first one is `main
 
 ## Reading
 
-- `GET /health` → `{ "ok": true, "version": "0.4.0" }`
+- `GET /health` → `{ "ok": true, "version": "0.5.0" }`
 - `GET /api/board` → `{ seq, now, demo, locked, cards[], agents[], t3, rules, leftOut: LeftOut[] }`. `locked`: this board asks for the access key, so the page offers to sign out
 - `GET /api/live?since=<seq>` → server-sent events. `event: change`, `id: <seq>`, `data`: Event. Missed too much: `event: reload`. The page closes its line five seconds after its tab is hidden, and asks for what it missed when it is seen again. Comment every 20 s. Honors `Last-Event-ID`.
 
@@ -129,12 +129,13 @@ On any card, an agent cannot take `for` away (409 `for_stays`), nor turn into `f
 `missing` and `why` are worked out when the card is read, and so is the column of such a card: a draft in `next`, and one that only the person settles, answer with `column: "you"`. They cannot be written, and neither can `comments` and `archived`.
 
 ### Rules
-`{ owner: string | null, personTag: string | null, asks: [{ id, name, example, own }], proof: bool }`. `own`: the question was written by the person, and is not one of `context`, `deliver` and `check`.
+`{ owner: string | null, personTag: string | null, asks: [{ id, name, example, own }], proof: bool, hiddenTags: string[] }`. `own`: the question was written by the person, and is not one of `context`, `deliver` and `check`.
 
 - A card for an agent that lacks an answer is never refused. It is kept as a draft, out of the queue, and `missing` says what it needs. A new space asks only for `deliver`.
 - With an `owner` and a `personTag`, a card that nobody started, with that tag and with the owner as `assignee`, goes to `you`. The comparison ignores upper and lower case. A column the person chose by hand, and a `waitingFor`, count more. Without both, nothing is worked out.
 - Once the person has chosen the questions of a space, a card that an agent adds without `for` is for an agent. Until then it goes to `next`, as always.
 - With `proof`, a card only goes to `done` with a `proof` in the same request, and the proof can be changed but not taken away: otherwise 422 `needs_proof`, for `null`, an empty text and only spaces alike. It is off in a new space, and does not reach the cards that were already done, nor the example.
+- `hiddenTags`: the tags that the page leaves out of a closed card. Each one is a whole tag, or the start of one followed by `*`: `size-*` takes `size-a4` and `Size-A3`. Upper and lower case are the same, and `*` alone takes all. Nothing else changes: a card always comes with all its `tags`. The list is empty in a new space. With `--sign-in`, only an owner changes it, like the other rules, and a guest gets the lists of their spaces.
 
 ### Agent
 `{ id, name, kind, model, state: "working" | "waiting" | "idle" | "away", step, card: id | null, seenAt, said? }`.
@@ -157,7 +158,7 @@ Line of the history: `{ id, at, who, what: "created" | "changed" | "archived" | 
 - `POST /api/cards/:id/work` `{ step }` (agents) · `DELETE /api/cards/:id/work`
 - `GET /api/queue` → `{ now, cards[] }`, what an agent can take: cards in `next` for an agent, complete and with nobody on them. The closest `due` first, then the oldest. A card the person added without `for` is not there
 - `POST /api/queue/take` `{ id?, step? }` (agents) → `{ card }`, the first of the queue or the one named, already in `working`. `card` is `null` when the queue is empty. No two agents get the same card. 409 `taken`, 409 `not_ready` for a card that is not in the queue, 409 `on_a_card` while the agent still has another one. From there it goes on with `/work`, as any other card
-- `GET /api/rules` → Rules · `PATCH /api/rules` `{ owner?, personTag?, asks?, proof? }` (the person) → Rules. In `asks`, up to 6: `"context"`, `"deliver"`, `"check"`, or `{ id?, name, example? }`. Keep the `id` to rename a question without losing its answers
+- `GET /api/rules` → Rules · `PATCH /api/rules` `{ owner?, personTag?, asks?, proof?, hiddenTags? }` (the person) → Rules. In `asks`, up to 6: `"context"`, `"deliver"`, `"check"`, or `{ id?, name, example? }`. Keep the `id` to rename a question without losing its answers. `hiddenTags` replaces the list there, and `[]` or `null` empties it: up to 30 tags of 30 characters each, or 422 `bad_hidden`
 - `GET /api/cards/:id/comments` → `{ comments[] }` · `POST` the same `{ text }` → Comment, up to 4,000 characters and 500 per card. It leaves the `version` of the card alone. `DELETE /api/cards/:id/comments/:n` (the person; a guest only what they wrote)
 - `GET /api/cards/:id/history` → `{ history[] }`, the first line first
 - `POST /api/cards/:id/archive` (the person) puts a card that is done in the archive: 409 `not_done` for any other. `DELETE` the same brings it back to `done`. `POST /api/archive` (the person) → `{ archived: n }`, all that is done, except the mirrors and the example
