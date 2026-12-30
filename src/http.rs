@@ -119,7 +119,7 @@ impl App {
     }
     /// Every space in one answer, each card and agent with the space it is in. Only for the person.
     fn boards(&self, scope: &Scope, sees: &Sees) -> Res<Value> {
-        let (mut seq, mut cards, mut agents, mut demos, mut bad) = (serde_json::Map::new(), vec![], vec![], vec![], scope.bad.clone());
+        let (mut seq, mut rules, mut cards, mut agents, mut demos, mut bad) = (serde_json::Map::new(), serde_json::Map::new(), vec![], vec![], vec![], scope.bad.clone());
         for s in &scope.spaces {
             // One that broke does not hide the others, and the page says which one is missing.
             let Ok(mut b) = s.store.view(sees.t3) else {
@@ -127,6 +127,7 @@ impl App {
                 continue;
             };
             seq.insert(s.id.clone(), b["seq"].take());
+            rules.insert(s.id.clone(), b["rules"].take());
             for (from, to) in [("cards", &mut cards), ("agents", &mut agents)] {
                 for mut x in b[from].as_array_mut().map(std::mem::take).unwrap_or_default() {
                     x["space"] = json!(s.id);
@@ -140,7 +141,7 @@ impl App {
         let rows = self.spaces.list()?;
         let mark = mark(&rows);
         let list: Vec<Value> = rows.into_iter().map(|r| json!({ "demo": demos.contains(&r.id), "broken": bad.contains(&r.id), "id": r.id, "name": r.name })).collect();
-        Ok(json!({ "seq": seq, "now": crate::util::now(), "locked": self.locked, "spaces": list, "list": mark, "cards": cards, "agents": agents, "t3": self.t3.status(None) }))
+        Ok(json!({ "seq": seq, "now": crate::util::now(), "locked": self.locked, "spaces": list, "list": mark, "rules": rules, "cards": cards, "agents": agents, "t3": self.t3.status(None) }))
     }
     /// Settles, before any route runs, which spaces a request may touch. The word `all` is for the person, to read.
     /// A key learns nothing here: every space but its own gets the answer of one that does not exist.
@@ -261,10 +262,10 @@ async fn board(State(a): S, Extension(scope): In, Extension(sees): E) -> Res<Jso
 async fn create(Extension(scope): In, Extension(who): Extension<Actor>, Input(b): Input) -> Res<Response> {
     Ok((StatusCode::CREATED, Json(scope.one()?.store.create(&who, &b)?)).into_response())
 }
-async fn edit(Extension(scope): In, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
+async fn edit(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>, Input(b): Input) -> Res<Response> {
     let s = scope.one()?;
     reach(s, &sees, &id)?;
-    Ok(Json(s.store.edit(&id, &b)?).into_response())
+    Ok(Json(s.store.edit(&who, &id, &b)?).into_response())
 }
 async fn remove(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Path(id): Path<String>) -> Res<Json<Value>> {
     let s = scope.one()?;
@@ -281,6 +282,26 @@ async fn stop_work(Extension(scope): In, Extension(who): Extension<Actor>, Exten
     let s = scope.one()?;
     reach(s, &sees, &id)?;
     Ok(Json(s.store.stop_work(&who, &id)?).into_response())
+}
+async fn queue(Extension(scope): In) -> Res<Json<Value>> {
+    Ok(Json(json!({ "now": crate::util::now(), "cards": scope.one()?.store.queue()? })))
+}
+async fn take(Extension(scope): In, Extension(who): Extension<Actor>, Extension(sees): E, Input(b): Input) -> Res<Json<Value>> {
+    let s = scope.one()?;
+    if !b["id"].is_null() && !b["id"].is_string() {
+        return Err(Fail(422, "bad_field", "The id has to be text.".into()));
+    }
+    let id = b["id"].as_str();
+    if let Some(id) = id {
+        reach(s, &sees, id)?;
+    }
+    Ok(Json(json!({ "card": s.store.take(&who, id, &b["step"])? })))
+}
+async fn rules(Extension(scope): In) -> Res<Json<Value>> {
+    Ok(Json(scope.one()?.store.rules()?.json()))
+}
+async fn change_rules(Extension(scope): In, Input(b): Input) -> Res<Json<Value>> {
+    Ok(Json(scope.one()?.store.change_rules(&b)?.json()))
 }
 async fn demo(Extension(scope): In, Input(b): Input) -> Res<Json<Value>> {
     let Some(on) = b["on"].as_bool() else { return Err(Fail(422, "bad_field", "Send { \"on\": true } or { \"on\": false }.".into())) };
@@ -581,7 +602,9 @@ async fn guard(State(a): S, mut req: Request<Body>, next: Next) -> Response {
         // Before anything else a route could say: what a key hears about a space of others is always the same.
         let scope = |sees: &Sees| if board { a.scope(sees, asked.map_err(|_| no_space())?.as_deref()).map(Some) } else { Ok(None) };
         match a.caller(h).and_then(|(who, sees)| scope(&sees).map(|s| (who, sees, s))) {
-            Ok((Actor::Agent(_), ..)) if path.starts_with("/api/t3") || ["/api/demo", "/api/leave"].contains(&path.as_str()) => return Fail(403, "person_only", "Only the person can do this, on the board.".into()).into_response(),
+            Ok((Actor::Agent(_), ..)) if path.starts_with("/api/t3") || ["/api/demo", "/api/leave"].contains(&path.as_str()) || (writes && path == "/api/rules") => {
+                return Fail(403, "person_only", "Only the person can do this, on the board.".into()).into_response()
+            }
             Ok((who, sees, scope)) => {
                 req.extensions_mut().insert(who);
                 req.extensions_mut().insert(sees);
@@ -646,6 +669,9 @@ pub fn routes(a: Arc<App>) -> Router {
         .route("/api/cards", post(create))
         .route("/api/cards/{id}", patch(edit).delete(remove))
         .route("/api/cards/{id}/work", post(work).delete(stop_work))
+        .route("/api/queue", get(queue))
+        .route("/api/queue/take", post(take))
+        .route("/api/rules", get(rules).patch(change_rules))
         .route("/api/demo", post(demo))
         .route("/api/leave", post(leave))
         .route("/api/t3/projects", get(t3_projects).post(t3_send_project))

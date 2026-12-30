@@ -155,7 +155,7 @@ async fn mcp_speaks_to_agents_only() {
     assert_eq!(b.with_key(&key, "POST", "/mcp", json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await.status, 202);
     let t = b.with_key(&key, "POST", "/mcp", list).await.json();
     let names: Vec<&str> = t["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["board_read", "card_add", "card_update", "card_done", "work_start", "work_stop"]);
+    assert_eq!(names, ["board_read", "card_add", "card_update", "card_done", "work_start", "work_stop", "queue_read", "queue_take"]);
     let call = async |name: &str, args: Value| b.with_key(&key, "POST", "/mcp", json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": name, "arguments": args } })).await.json()["result"].clone();
     let c = call("card_add", json!({ "title": "Write docs", "project": "Guide" })).await["structuredContent"].clone();
     let id = c["id"].clone();
