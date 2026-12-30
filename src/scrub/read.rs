@@ -20,20 +20,32 @@ pub fn value(t: &str, from: usize) -> Option<(usize, usize)> {
     if let Some(end) = quoted(s) {
         return Some((from, from + end));
     }
-    // The first of a list, as in `["x y"]`, and letters that say what a text is made of, as in `b'x y'`.
+    // The first of a list, as in `["x y"]`, and the letters that code puts before a text, as in `b'x y'`.
     let word = |i: usize| s[i..].find(char::is_whitespace).map_or(s.len(), |n| i + n);
-    let open = s.len() - s.trim_start_matches(|c: char| "[({".contains(c) || c.is_whitespace()).len();
-    let open = if s.starts_with(['[', '(', '{']) { open } else { 0 };
-    let letters = s[open..].bytes().take(3).take_while(|b| b.is_ascii_alphabetic() || b"@$".contains(b)).count();
-    let text = Some(open + letters).filter(|_| letters < 3 && open + letters > 0).and_then(|i| closed(&s[i..]).map(|n| i + n));
+    let open = if s.starts_with(['[', '(', '{']) { s.len() - s.trim_start_matches(|c: char| "[({".contains(c) || c.is_whitespace()).len() } else { 0 };
+    let start = open + letters(&s[open..]);
     // With a space after the `{`, a text that has its own value is a name, and not the value.
     let name = |end: usize| s[..open].contains(char::is_whitespace) && s[end..].trim_start().starts_with([':', '=']);
-    Some((from, from + text.filter(|end| !name(*end)).map_or(word(0), word)))
+    let text = Some(start).filter(|n| *n > 0).and_then(|n| quoted(&s[n..]).map(|end| n + end)).filter(|end| !name(*end));
+    Some((from, from + text.map_or(word(0), word)))
+}
+/// How many letters say what kind of text comes in the quotes after them.
+fn letters(s: &str) -> usize {
+    let n = s.bytes().take(3).take_while(|b| b.is_ascii_alphabetic() || b"@$".contains(b)).count();
+    let known = ["b", "r", "u", "f", "e", "n", "l", "br", "rb", "fr", "rf", "@", "$", "$@", "@$"].iter().any(|k| s[..n].eq_ignore_ascii_case(k));
+    if known && s[n..].starts_with(['"', '\'']) && inside(&s[n + 1..]) { n } else { 0 }
+}
+/// Whether what comes after a quote is in it, and not after its end.
+fn inside(s: &str) -> bool {
+    s.starts_with(|c: char| !c.is_whitespace() && !",;:)}]>/&\\|\"'".contains(c))
 }
 /// A value that has the rest of the line to itself, as in YAML.
 pub fn line(t: &str, from: usize) -> Option<(usize, usize)> {
     let s = &t[from..];
-    let end = gone(s).or_else(|| quoted(s)).unwrap_or_else(|| s.find('\n').into_iter().chain(s.find("\\n")).chain(s.find("\\r")).min().unwrap_or(s.len()));
+    let end = gone(s).or_else(|| quoted(s)).unwrap_or_else(|| {
+        let line = &s[..s.find('\n').unwrap_or(s.len())];
+        line.find("\\n").into_iter().chain(line.find("\\r")).min().unwrap_or(line.len())
+    });
     block(t, from).or(Some((from, from + end)))
 }
 /// What comes after the name of a header: to the end of the line, more often than not.
@@ -56,15 +68,18 @@ pub fn header(t: &str, from: usize) -> Option<(usize, usize)> {
 }
 /// Only what is in quotes.
 pub fn text(t: &str, from: usize) -> Option<(usize, usize)> {
-    quoted(&t[from..]).map(|n| (from, from + n))
+    let start = from + letters(&t[from..]);
+    quoted(&t[start..]).map(|n| (from, start + n))
 }
 /// In quotes that close.
 pub fn item(t: &str, from: usize) -> Option<(usize, usize)> {
-    closed(&t[from..]).map(|n| (from, from + n))
+    let start = from + letters(&t[from..]);
+    closed(&t[start..]).map(|n| (from, start + n))
 }
-/// The second and last of a pair: `'x')`.
+/// The second and last of a pair: `'x')`. When its quotes never close, the rest of the line.
 pub fn last(t: &str, from: usize) -> Option<(usize, usize)> {
-    text(t, from).filter(|(_, to)| t[*to..].trim_start_matches([' ', '\t']).starts_with(')'))
+    let end = |to: usize| t[to..].trim_start_matches([' ', '\t']);
+    text(t, from).filter(|(_, to)| end(*to).starts_with(')') || t[*to..].starts_with('\n') || *to == t.len())
 }
 
 /// A piece that already went, with what was glued to it.
@@ -77,19 +92,15 @@ fn quoted(s: &str) -> Option<usize> {
     let sign = s.trim_start_matches('\\').starts_with(['"', '\'']);
     sign.then(|| closed(s).unwrap_or_else(|| if s.starts_with("\"\"\"") || s.starts_with("'''") { s.len() } else { s.find('\n').unwrap_or(s.len()) }))
 }
-/// To the end of what is in quotes, with what is glued after them: `'x'y`, `'x'"y z"`.
+/// To the end of what is in quotes, with the ones that are glued to them: `'x'"y z"`. When a word is glued, as in `"x "y z""`,
+/// nobody can say which quote is the last one: then it goes to the end of the line.
 fn closed(s: &str) -> Option<usize> {
     let mut end = pair(s)?;
-    while let Some(c) = s[end..].chars().next() {
-        if c.is_alphanumeric() {
-            end += c.len_utf8();
-        } else if let Some(n) = pair(&s[end..]).filter(|_| s[end..].chars().nth(1).is_some_and(char::is_alphanumeric)) {
-            end += n;
-        } else {
-            break;
-        }
+    while s[end..].starts_with(['"', '\'']) && inside(&s[end + 1..]) {
+        end += pair(&s[end..]).unwrap_or(1);
     }
-    Some(end)
+    let word = s[end..].starts_with(char::is_alphanumeric);
+    Some(if word { end + s[end..].find('\n').unwrap_or(s.len() - end) } else { end })
 }
 /// One pair of quotes. A quote may be inside them, written as `\"`, `""` or, in a shell, `'\''`.
 fn pair(s: &str) -> Option<usize> {
@@ -104,7 +115,7 @@ fn pair(s: &str) -> Option<usize> {
     }
     // `""x y""`, as a table with commas writes it.
     for sign in ["\"\"", "''"] {
-        let rest = s[..line].strip_prefix(sign).filter(|r| r.starts_with(|c: char| !c.is_whitespace() && !",;:)}]>/&\\|".contains(c)));
+        let rest = s[..line].strip_prefix(sign).filter(|r| inside(r));
         if let Some(n) = rest.and_then(|r| r.find(sign)) {
             return Some(n + 4);
         }

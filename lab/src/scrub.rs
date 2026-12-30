@@ -162,7 +162,7 @@ fn forms() -> &'static [Vec<Form>; 2] {
             after("authorization", &["authorization", "cookie", "x-"], &format!(r"(?i)(?:{header}){then}"), read::header, said),
             form("password", &["://"], r#"(?i)[a-z][a-z0-9+.-]*://([^\s/"'<>@:]*:[^\s"'<>]*|[^\s/"'<>@]+)@"#, said),
             after("password", SECRETS, &format!(r"(?i){named}{then}"), read::value, said),
-            after("password", SECRETS, &format!(r"(?i)(?:--[\w-]*(?:{SECRET})[\w-]*|(?:^|\s)--?(?:[\w-]*-|{GLUED}|{TOLD}|store|key)?{SHORT}) +"), read::value, said),
+            after("password", SECRETS, &format!(r#"(?i)(?:--[\w-]*(?:{SECRET})[\w-]*|(?:^|[\s"'(])--?(?:[\w-]*-|{GLUED}|{TOLD}|store|key)?{SHORT}) +"#), read::value, said),
             // With an `=`, or with quotes around both, to say what they are.
             after("password", &["sshpass", "pgpass", "api.key"], &format!(r#"(?i)(?:{TOLD}pass|api\.key)["']?[ \t]*=>?[ \t]*"#), read::value, said),
             after("password", &["sshpass", "pgpass", "api.key"], &format!(r#"(?i)\\*["'][\w.-]*(?:{TOLD}pass|api\.key)\\*["'][ \t]*:[ \t]*"#), read::text, said),
@@ -196,11 +196,11 @@ fn forms() -> &'static [Vec<Form>; 2] {
             form("password", &["</"], &format!(r"(?i)<(?:[\w:.-]*(?:{SECRET}|authorization)[\w:.-]*|{in_tag})(?:[ \t][^<>\n]*)?>([^<]+)</"), said),
             // The signature of an address is what opens it.
             form("password", &["sig=", "signature=", "hmac="], r#"(?i)[?&;](?:sig|signature|x-amz-signature|x-goog-signature|hmac)=([^&\s"'<>\\]{8,})"#, said),
-            form("password", &["-u", "--user"], &format!(r"(?:^|\s)(?:-u|--user)[ =]+({})", login(r"[^\s:]")), said),
+            form("password", &["-u", "--user"], &format!(r#"(?:^|[\s"'(])(?:-u|--user)[ =]+({})"#, login(r"[^\s:]")), said),
             // The same with nothing between them, or after other letters of curl that take no value: `-ubob:x`, `-sSu bob:x`.
             form("password", &["curl"], &format!(r#"(?:^|[\s"'])-[sSfgikLlnNqvaGIO#0-9]*[uU][ =]*({})"#, login(r#"[^\s:"']"#)), said),
             after("password", &["sshpass"], r#"\bsshpass[ \t]+(?:-[vV]+[ \t]+|-P[ \t]*(?:"[^"\n]*"|'[^'\n]*'|\S+)[ \t]+)*-p[ \t]*"#, read::value, said),
-            form("authorization", &["bearer", "basic"], r"(?i)\b(?:bearer|basic) +([A-Za-z0-9._~+/=-]{8,})", odd),
+            form("authorization", &["bearer", "basic"], r#"(?i)\b(?:bearer|basic) +[\\"']*([A-Za-z0-9._~+/=-]{8,})"#, odd),
         ];
         let mut all: Vec<Form> = Vec::new();
         all.extend(TOKENS.iter().map(|(hints, find)| form("token", *hints, &format!("{start}({find})"), any)));
