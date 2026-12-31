@@ -102,12 +102,14 @@ A T3 Code that runs as another user, even the administrator, is refused as well.
 | Conversation | Card |
 |---|---|
 | Running, starting or queued | **Working**, with a character on it |
-| Waits for your answer | **Needs you**, reason `input` |
-| Last run failed, not settled | **Needs you**, reason `failed` |
-| Waits on background work or on its subagents | **Waiting**, reason `background` |
-| Settled in the last 24 hours | **Done** |
+| Waits for your answer | **Working**, marked **Needs you**, reason `input` |
+| Last run failed, not settled | **Working**, marked **Needs you**, reason `failed` |
+| Waits on background work or on its subagents | **Working**, marked **Waiting**, reason `background` |
+| Settled in the last 24 hours | **Ready**, until you approve it on the board. Then **Shipped** |
 | Stopped and not settled, or snoozed | In the **Resting** drawer, for as long as nobody settles or archives it |
 | Settled before that, or archived | Not on the board |
+
+A conversation never says how far it is. Its card shows for how long it has been running, and neither a bar nor a percentage.
 
 A snoozed conversation rests even if it had a question or a failure: it was put off with that in sight. It only comes out when it runs again or when the snooze ends. What rests on a machine without contact stays in the drawer too.
 

@@ -56,13 +56,30 @@ boardlings key new meu-agente
 
 Aponte o agente para `http://127.0.0.1:4747/mcp`, com a chave no cabeçalho `Authorization: Bearer <chave>`. Se a porta 4747 estiver ocupada, o painel usa a próxima livre: `boardlings status` mostra qual. O agente vê e muda os cartões do painel, menos os que vieram do T3 Code: para isso, crie a chave com `--with-t3`. Os detalhes estão em [docs/api.md](docs/api.md) (em inglês).
 
+## O painel
+
+Quatro colunas, da esquerda para a direita:
+
+| Coluna | O que fica nela |
+|---|---|
+| **A fazer** | O que ninguém começou. O que precisa de você fica no topo, com uma marca vermelha |
+| **Fazendo** | O que um agente está fazendo, com o bonequinho dele, o passo em que está e, quando o agente diz, quanto já andou. O agente que parou para perguntar algo a você continua aqui, em vermelho |
+| **Pronto** | O que terminou e espera você olhar, com o resultado em poucas palavras |
+| **Entregue** | O que você aprovou, o mais recente primeiro. O **Arquivo** fica aqui |
+
+**Aprovar**, num cartão de **Pronto**, manda o cartão para **Entregue**. **Aprovar 4**, no topo da coluna, manda todos de uma vez, e **Desfazer** traz de volta. Arrastar um cartão de **Pronto** para **Entregue** também aprova. Nada entra em **Pronto** à mão: só o que ficou pronto.
+
+À esquerda, quatro números: entregues hoje, agentes ativos, cartões para aprovar e o que precisa de você. O último é um botão: deixa no painel só o que precisa de você. Abaixo, a **Equipe**: cada agente com um anel que se enche conforme o trabalho anda, ou pontilhado quando ninguém sabe quanto falta. Com até seis agentes, cada um diz o que está fazendo. Com mais, aponte para um, ou chegue nele pelo teclado, para ler. Quem saiu para um cartão deixa uma sombra no lugar. Depois vêm as **Últimas 24 horas**: o que foi entregue em cada hora, em barras, e quantos agentes estavam ativos, em linha.
+
+No telefone aparece uma coluna por vez, com as quatro embaixo.
+
 ## Trabalho para um agente
 
-O cartão novo pergunta para quem ele é. **Para mim** é um lembrete. **Para um agente** pergunta também o que entregar, com um exemplo. Se faltar algo, o cartão fica como rascunho em **Com você**, e nada do que você escreveu se perde. Completo, ele vai para **A seguir**, e um agente pode pegar: diga ao seu para usar `queue_take`. Dois agentes nunca pegam o mesmo cartão.
+O cartão novo pergunta para quem ele é. **Para mim** é um lembrete. **Para um agente** pergunta também o que entregar, com um exemplo. Se faltar algo, o cartão fica como rascunho no topo de **A fazer**, com a marca **Precisa de você**, e nada do que você escreveu se perde. Completo, ele se junta ao resto de **A fazer**, e um agente pode pegar: diga ao seu para usar `queue_take`. Dois agentes nunca pegam o mesmo cartão.
 
 Um cartão também pode ter prazo, próximo passo, quem ele espera, responsável e etiquetas. Eles só aparecem quando preenchidos.
 
-Abra um cartão para conversar sobre ele com seus agentes e ver o histórico: o que mudou, quem mudou e quando. Na coluna **Feito**, **Arquivo** guarda o que já terminou, fora do caminho. Dá para buscar e trazer de volta, e nada vai para lá sozinho.
+Abra um cartão para conversar sobre ele com seus agentes e ver o histórico: o que mudou, quem mudou e quando. Na coluna **Entregue**, **Arquivo** guarda o que já terminou, fora do caminho. Dá para buscar e trazer de volta, e nada vai para lá sozinho.
 
 O botão com os controles, no topo, abre **Configurar o espaço**: o que um cartão para agente precisa dizer, quais cartões só você resolve, quais etiquetas não aparecem no cartão fechado, e se concluir um cartão pede uma prova, um link ou uma frase. O mesmo pelo terminal:
 
@@ -73,11 +90,11 @@ boardlings space set main --proof on
 boardlings space set main --hide-tag 'tamanho-*' --hide-tag rascunho
 ```
 
-Com o segundo, um cartão com a etiqueta `precisa-ana` e Ana como responsável vai para **Com você** e fica fora da fila. Um agente não consegue começar, concluir nem tirar a etiqueta. Para passar o cartão aos agentes, mova-o você para **A seguir**.
+Com o segundo, um cartão com a etiqueta `precisa-ana` e Ana como responsável ganha a marca **Precisa de você** e fica fora da fila. Um agente não consegue começar, concluir nem tirar a etiqueta. Para passar o cartão aos agentes, abra-o e escolha **A fazer** como coluna.
 
 Com o último, um cartão fechado não mostra `rascunho` nem as etiquetas que começam com `tamanho-`. Elas continuam no cartão aberto, no arquivo e na busca. Mantenha as aspas, senão o terminal interpreta o `*`. `--hide-tag none` volta a mostrar todas. No cartão fechado cabem duas etiquetas, e `+3` diz quantas mais ele tem.
 
-**Com você** começa pelo que está atrasado ou vence hoje. Depois vêm os agentes parados à espera da sua resposta, os próximos prazos, o que só você resolve e o resto. O cartão que você está usando fica onde está até você sair dele.
+O que precisa de você começa pelo que está atrasado ou vence hoje. Depois vêm os próximos prazos, o que só você resolve e o resto. O agente que parou à espera da sua resposta continua em **Fazendo**, logo abaixo dos que estão trabalhando. O cartão que você está usando fica onde está até você sair dele.
 
 ## Erros dos seus programas
 

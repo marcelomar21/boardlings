@@ -43,31 +43,51 @@ Each change gets the next number. A page that lost its line sends the last numbe
 
 A character moves only because of an event. An agent that says nothing for 20 minutes is taken off its card, and when T3 Code stops answering its agents are shown as away.
 
-### A closed card, and the order of Needs you
+### Four lanes
+
+The server keeps the columns it always had: `you`, `next`, `working`, `waiting` and `done`. The page shows four lanes, and works out the lane of a card when it draws it (`lane`, in `board.js`), so a version of the server that knows nothing about lanes fills them all the same:
+
+| Lane | Cards |
+|---|---|
+| **To do** | `next`, and `you` when nobody is on the card: a draft, what only the person settles, what the person kept |
+| **Working** | `working` and `waiting`, and `you` when an agent stopped to ask or its last run failed (`reason` is `input` or `failed`) |
+| **Ready** | `done` with `ready: true`: finished, and nobody approved it |
+| **Shipped** | `done` without it |
+
+What needs the person is not a lane: it is a red mark on the card, a number at the top of the lane, and a filter (the **Needs you** counter, or the line at the top of the crew) that leaves only those cards and agents. On a phone, where one lane shows at a time, the filter goes to the first lane that has something to show.
+
+**Ready** has the last one that finished on top. **Shipped** goes by when each card was approved (`approvedAt`), and by `doneAt` for a card from before there were approvals; cards approved together keep the order they had. The **Shipped today** counter and the bars of the last 24 hours count approvals too.
+
+Approving is one request for all the cards (`POST /api/approve`). The page moves them at once, each from its own place, a moment after the one before, and goes back if the server refuses. The same request with `DELETE` is the way back, behind **Undo**. A card dropped on **Ready** is refused where it is dropped: the pointer says so, and a sentence says why.
+
+### A closed card, and the order of what needs the person
 
 A closed card shows up to two tags, and `+N` for the others. The space can leave some out (`hiddenTags`), and those do not count in the N. When the card says that only the person can settle it, the tag that made it so is left out too. All this is decided on the page (`tagsOf`, in `board.js`): the API always gives all the tags, and so do the open card, the archive and the search.
 
-**Needs you** goes by what is urgent, in one space and in *Everything* alike:
+At the top of **To do**, what needs the person goes by what is urgent, in one space and in *Everything* alike:
 
 1. a due date that passed or is today, the oldest first
-2. an agent that stopped to wait for an answer or an approval. Not when its machine is out of reach, because nobody would hear the answer
-3. a due date to come, the closest first
-4. what only the person can settle
-5. everything else, drafts included. Conversations of a machine out of reach go last
+2. a due date to come, the closest first
+3. what only the person can settle
+4. everything else, drafts included
 
-With `--sign-in` this is the order of whoever is looking. A card that waits for one person comes by its date, or in the fourth place, to that person and to the owners. To another guest, who cannot settle it, it is in the last one even when it is late.
+Then comes what an agent can take. An agent that stopped to wait for an answer or an approval is in **Working**, below the cards whose agent works. Conversations of a machine out of reach go last.
+
+With `--sign-in` this is the order of whoever is looking. A card that waits for one person comes by its date, or in the third place, to that person and to the owners. To another guest, who cannot settle it, it is in the last one even when it is late.
 
 Inside each one the oldest card goes first. No card is hidden by this. Today is the day where the browser is. The page looks at it every half a minute and when the person comes back to it, so the order also changes at midnight.
 
-A card of **Needs you**, **Working** or **Waiting** does not move while the person is on it: under a finger, open in the panel, or with the keyboard on it and in sight. What was above it stays above, what is new goes below, and the page scrolls as much as it takes for the card to stay under the eyes. When the person leaves it, or does nothing for two minutes, everything goes to its place. A change that the person makes on the page moves the card at once.
+A card does not move while the person is on it: under a finger, open in the panel, or with the keyboard on it and in sight. What was above it stays above, what is new goes below, and the page scrolls as much as it takes for the card to stay under the eyes. When the person leaves it, or does nothing for two minutes, everything goes to its place. A change that the person makes on the page moves the card at once.
 
-From the press of a finger or of the mouse button on a card to its release, no card changes place, in any column: a browser loses the click when what was pressed moves meanwhile. What the cards say goes on being new. The events that would add, move or take away a card wait in line, and are played when the click arrives, before it is dealt with. The wait also ends when the press is cancelled, the window loses the focus, the mouse comes back without its button down, or nothing is heard of the press for five seconds.
+From the press of a finger or of the mouse button on a card to its release, no card changes place, in any column: a browser loses the click when what was pressed moves meanwhile. What the cards say goes on being new, in every lane. The events that would add, move or take away a card wait in line, and are played when the click arrives, before it is dealt with. The wait also ends when the press is cancelled, the window loses the focus, the mouse comes back without its button down, or nothing is heard of the press for five seconds.
 
 ### Who works is in sight
 
-Whoever opens the board sees the agents at work without scrolling. In **Working**, the cards whose agent works go first, then those with an agent in another state, then those with nobody. In **Waiting**, those with an agent go first. Inside each one the oldest goes first, so a step, a comment or another title never changes a place. An agent on a machine out of reach does not count as working.
+Whoever opens the board sees the agents at work without scrolling. In **Working**, the cards whose agent works go first, then those that need the person, then those with an agent in another state, then those with nobody. Inside each one the oldest goes first, so a step, a comment or another title never changes a place. An agent on a machine out of reach does not count as working.
 
-The list of agents starts with who needs the person, then who works, who waits, and the rest. Who works is drawn larger, at 64 px. Where the list is a row, on a phone or a narrow window, the first who works stays at the edge of it however many come before, until the row is scrolled to its place. An agent keeps the place that its name gave it when it entered the list, whatever the title becomes.
+The crew starts with who works, who waits and who is free, by name, so that starting or stopping never changes a place. Then come those who need the person, those who are away and those on a machine out of reach. An agent keeps the place that its name gave it when it entered the list, whatever the title becomes. Above the list, one line says how many need the person, and turns the filter on. While a card is on its way, nobody in the crew changes place: a piece leaves from where it is seen and comes back to the same spot. Up to six agents, each one has a line that says what it does. With more they are drawn as tiles, and the line below the list says it for the one under the pointer, with the keyboard on it or chosen. A list that does not fit fades at the edge and says how many are past it.
+
+Each agent has a ring. With `progress` it fills that far. Without it, as in every conversation of T3 Code, it is dotted and says for how long the agent has been at it: nothing on the page looks like a percentage that nobody gave. The ring and the words always say the same state. While the piece of an agent is out on a card, its place in the crew shows its shadow.
 
 T3 Code takes a conversation out of **Working** as soon as its run ends or waits, and it may be running again seconds later. So the page waits 6 seconds before it shows that somebody left (`LINGER`, in `app.js`). Meanwhile the card and the agent say what is new, with the piece in its new pose, but keep their place and size. This is only what the page shows: what the person does to the card, and the way back from it, start from where the server has it. If the agent goes on before that, nothing has moved. The time counts from when it stopped, whatever else arrives. Nothing waits when the card needs the person, is done, loses contact or is changed by the person on this page, nor when the agent starts another card. A conversation that starts to stay off the board leaves the page at once too, with what was still to be said about it.
 

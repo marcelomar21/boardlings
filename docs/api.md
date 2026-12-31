@@ -66,7 +66,7 @@ When the rights of somebody change, their live lines get `reload`. So do the lin
 Each space has its own cards, agents, events and example. The first one is `main`. `?space=<id>` on any `/api/` route, or on `/mcp`, says which one. Without it, the person gets `main` and a key gets its own space, so whatever worked before spaces still does.
 
 - A space that does not exist answers 404 `no_space`. For a key, every space but its own does not exist.
-- `?space=all` is for the person, and only on `GET /api/board` and `GET /api/live`. Everywhere else, and for a key, it is a 404 too.
+- `?space=all` is for the person, and only on `GET /api/board`, `GET /api/live` and `GET /api/pulse`. Everywhere else, and for a key, it is a 404 too.
 - Spaces are made, renamed and deleted on the command line: `boardlings space new | list | rename | delete`.
 
 `GET /api/board?space=all` → `{ seq: { <space>: n }, now, locked, spaces: [{ id, name, demo, broken }], list, cards[], agents[], t3, rules: { <space>: Rules }, leftOut: { <space>: LeftOut[] } }`. Each card and agent has one more field, `space`: ids are unique only inside a space. `name` is `null` until the main space gets one. `broken`: it did not open, so its cards are missing.
@@ -78,6 +78,7 @@ Each space has its own cards, agents, events and example. The first one is `main
 - `GET /health` → `{ "ok": true, "version": "0.6.0" }`
 - `GET /api/board` → `{ seq, now, demo, locked, cards[], agents[], t3, rules, leftOut: LeftOut[] }`. `locked`: this board asks for the access key, so the page offers to sign out
 - `GET /api/live?since=<seq>` → server-sent events. `event: change`, `id: <seq>`, `data`: Event. Missed too much: `event: reload`. The page closes its line five seconds after its tab is hidden, and asks for what it missed when it is seen again. Comment every 20 s. Honors `Last-Event-ID`.
+- `GET /api/pulse` → `{ hours: [{ at, working, shipped }] }`, the last 24 hours, the oldest first. `at` is when the hour began. `shipped`: how many cards were approved in it. `working`: how many agents were at work in it, the most at once. Each of the two is `null` for an hour of which there is no record, which is not the same as zero: the page leaves that hour empty. A board from before this route answers 404, and the page then says that there is no record of these hours; after any other failure it keeps what it had and asks again.
 
 `seq` is the number of the last thing that happened in the space. It is one count for everybody, so it also goes up with what the caller does not see, such as a card of T3 Code: a gap in the numbers says that something happened, and never what, nor on which card. It says nothing of the other spaces.
 
@@ -85,13 +86,19 @@ Each space has its own cards, agents, events and example. The first one is `main
 ```
 { id, source: "you" | "agent" | "t3" | "demo", title, note, column: "you" | "next" | "working" | "waiting" | "done",
   project: string | null, link: url | null, pulls: [{ url, state: "open" | "merged" | "closed" | null }],
-  agent: { id, name, kind, model, state, step } | null, reason: "input" | "failed" | "background" | null,
-  machine: string | null, lostSince: iso | null, readOnly: bool, createdAt, updatedAt, doneAt: iso | null, version, example?: ["title", "note"], untitled?: true, resting?: true }
+  agent: { id, name, kind, model, state, step, progress?, since? } | null, reason: "input" | "failed" | "background" | null,
+  machine: string | null, lostSince: iso | null, readOnly: bool, createdAt, updatedAt, doneAt: iso | null, version, example?: ["title", "note"], untitled?: true, resting?: true,
+  ready?: true, approvedAt?: iso, result?: string }
 ```
+The columns are the ones the board always had. The page shows four lanes: **To do** (`next`, and `you` with nobody on it), **Working** (`working`, `waiting`, and `you` with `reason` `input` or `failed`), **Ready** (`done` with `ready`) and **Shipped** (`done` without it). What needs the person is a mark on the card, not a lane.
 Cards with `source: "t3"` are mirrors: `readOnly` is true and any write returns 409. A conversation without a title gets `Untitled` and `untitled: true`.
 `machine` is the name of the linked machine a T3 Code conversation is on, as T3 Code gives it; `null` for the machine T3 Code itself is on, and for every other card. `lostSince`: that machine stopped answering then. The card is as it was, and its agent is `away`.
 `resting: true` is a conversation that stopped and that nobody settled. It comes with `column: "done"`, where versions before this field always had it, but it is not done: the page shows it in a drawer. It is never `false`: the field is left out.
 `example` names the fields that still have the words of the example, which the page translates. Writing a field takes it off the list.
+`ready: true` is a card that is finished and that nobody approved yet. It comes with `column: "done"`, so a program from before this field sees a finished card, as it is. It is never `false`: the field is left out, and so it is once the card is approved or leaves `done`.
+`approvedAt` is when the card was approved. Cards approved in one request have the same moment. A card that was done before there were approvals has none: use `doneAt` in its place, as the page does for the order of **Shipped**, for what was shipped today and for the last 24 hours.
+`result` is what came out of the work, in up to 60 characters: `"The date shows on 3 pages · tests pass"`. Without it the page shows the start of `proof`, or how many pull requests were merged, or only when it was finished.
+In `agent`, `progress` is how far the work is, from 0 to 100, as the agent itself said it. It is left out when nobody said it, as in every conversation of T3 Code, and then the page shows no bar and no percentage. `since` is when this agent started on this card; without it the page counts from when it first saw the agent there.
 
 These are there only when they say something:
 
@@ -138,8 +145,8 @@ On any card, an agent cannot take `for` away (409 `for_stays`), nor turn into `f
 - `hiddenTags`: the tags that the page leaves out of a closed card. Each one is a whole tag, or the start of one followed by `*`: `size-*` takes `size-a4` and `Size-A3`. Upper and lower case are the same, and `*` alone takes all. Nothing else changes: a card always comes with all its `tags`. The list is empty in a new space. With `--sign-in`, only an owner changes it, like the other rules, and a guest gets the lists of their spaces.
 
 ### Agent
-`{ id, name, kind, model, state: "working" | "waiting" | "idle" | "away", step, card: id | null, seenAt, said? }`.
-One per live conversation. `said` comes when the step is a sentence of the board and not of the agent: `{ code: "finished", title, example?: true, door? }`, where `example` means a title of the example and `door` is the name of the door that the card came through, and then `title` is empty, or `{ code: "silent" }`. `name` is ready to show: `Claude`, `Codex`. `kind` is the provider instance as T3 Code says it, often with the nickname of an account (`codex`, `claudeAgent_corner_desk`), and empty when T3 Code did not say it: do not show it. `model` is the id of the model; the page shows `claude-opus-5-6` as `Opus 5.6`. The page picks the character from `id`.
+`{ id, name, kind, model, state: "working" | "waiting" | "idle" | "away", step, card: id | null, seenAt, said?, progress?, since? }`.
+One per live conversation. `progress` and `since` are the ones of the card it is on, and are left out with it. `said` comes when the step is a sentence of the board and not of the agent: `{ code: "finished", title, example?: true, door? }`, where `example` means a title of the example and `door` is the name of the door that the card came through, and then `title` is empty, or `{ code: "silent" }`. `name` is ready to show: `Claude`, `Codex`. `kind` is the provider instance as T3 Code says it, often with the nickname of an account (`codex`, `claudeAgent_corner_desk`), and empty when T3 Code did not say it: do not show it. `model` is the id of the model; the page shows `claude-opus-5-6` as `Opus 5.6`. The page picks the character from `id`.
 
 ### Comments and history
 Comment: `{ id, at, who, text }`. `who` is `{ kind: "you" }` or `{ kind: "agent", name }`, and with accounts also `{ kind: "person", name? }`, see [People](#people). The text is plain, and the page shows it as it is.
@@ -155,6 +162,8 @@ Line of the history: `{ id, at, who, what: "created" | "changed" | "archived" | 
 - `POST /api/cards` `{ title, note?, column?, project?, link?, for?, brief?, due?, nextStep?, waitingFor?, assignee?, tags?, proof? }` → Card
 - `PATCH /api/cards/:id` changed fields plus optional `version` (409 if stale) → Card. `null` or an empty text takes a field away. In `brief`, only the answers you send change; `tags` replaces the ones there
 - `DELETE /api/cards/:id`. An agent can only delete the cards it made
+- `POST /api/approve` `{ ids: [id] }` (the person) → `{ cards: Card[] }`, the ones that changed: each goes from **Ready** to **Shipped**, without `ready` and with the `approvedAt` of this request. An id that is not there, or of a card that is not ready, is left as it is and is not an error, so asking twice does no harm. A mirror of T3 Code can be approved: this says that the person saw it, and writes nothing to the conversation. Each card that changed is a `moved` event, with `before: { column: "done" }`
+- `DELETE /api/approve` `{ ids: [id] }` (the person) → `{ cards: Card[] }`. The way back: each one is `ready` again, without `approvedAt`
 - `POST /api/cards/:id/work` `{ step }` (agents) · `DELETE /api/cards/:id/work`
 - `GET /api/queue` → `{ now, cards[] }`, what an agent can take: cards in `next` for an agent, complete and with nobody on them. The closest `due` first, then the oldest. A card the person added without `for` is not there
 - `POST /api/queue/take` `{ id?, step? }` (agents) → `{ card }`, the first of the queue or the one named, already in `working`. `card` is `null` when the queue is empty. No two agents get the same card. 409 `taken`, 409 `not_ready` for a card that is not in the queue, 409 `on_a_card` while the agent still has another one. From there it goes on with `/work`, as any other card

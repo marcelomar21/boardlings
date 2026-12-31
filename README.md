@@ -56,13 +56,30 @@ boardlings key new my-agent
 
 Point the agent to `http://127.0.0.1:4747/mcp`, with the key in the header `Authorization: Bearer <key>`. If port 4747 is taken, the board uses the next free one: `boardlings status` shows it. The agent sees and changes the cards of the board, but not the ones from T3 Code: for that, create the key with `--with-t3`. The details are in [docs/api.md](docs/api.md).
 
+## The board
+
+Four columns, from left to right:
+
+| Column | What is there |
+|---|---|
+| **To do** | What nobody started. What needs you is at the top, with a red mark |
+| **Working** | What an agent is on, with its character, the step it is at and, when the agent says it, how far it is. An agent that stopped to ask you something stays here, in red |
+| **Ready** | What is finished and waits for you to look, with what came out of it in a few words |
+| **Shipped** | What you approved, the last one first. **Archive** is here |
+
+**Approve** on a card of **Ready** sends it to **Shipped**. **Approve 4**, at the top of the column, sends all of them at once, and **Undo** brings them back. Dragging a card from **Ready** to **Shipped** approves it too. Nothing gets into **Ready** by hand: only finished work lands there.
+
+On the left, four numbers: shipped today, agents at work, cards to approve, and what needs you. The last one is a button: it leaves on the board only what needs you. Below, the **Crew**: each agent with a ring that fills as the work goes, or that is dotted when nobody knows how far it is. Up to six agents, each one says what it is doing. With more, point at one, or reach it with the keyboard, to read it. Whoever is out on a card leaves a shadow in its place. Then **Last 24 hours**: what was shipped in each hour, as bars, and how many agents were at work, as a line.
+
+On a phone one column shows at a time, with the four of them at the bottom.
+
 ## Work for an agent
 
-A new card asks who it is for. **For me** is a reminder. **For an agent** also asks what to deliver, and shows an example. If something is missing, the card stays as a draft in **Needs you** and nothing you wrote is lost. When it is complete it goes to **Up next**, and an agent can take it: tell yours to use `queue_take`. Two agents never get the same card.
+A new card asks who it is for. **For me** is a reminder. **For an agent** also asks what to deliver, and shows an example. If something is missing, the card stays as a draft at the top of **To do**, marked **Needs you**, and nothing you wrote is lost. When it is complete it joins the rest of **To do**, and an agent can take it: tell yours to use `queue_take`. Two agents never get the same card.
 
 A card can also have a due date, a next step, who it is waiting for, who is in charge and tags. They show only when you fill them in.
 
-Open a card to talk about it with your agents, and to see its history: what changed, who changed it and when. In the **Done** column, **Archive** keeps what is finished out of the way. You can search it and bring cards back, and nothing goes there by itself.
+Open a card to talk about it with your agents, and to see its history: what changed, who changed it and when. In the **Shipped** column, **Archive** keeps what is finished out of the way. You can search it and bring cards back, and nothing goes there by itself.
 
 The button with the sliders, at the top, opens **Space settings**: what a card for an agent has to say, which cards only you can settle, which tags do not show on a closed card, and whether finishing a card takes proof, a link or a sentence. The same on the command line:
 
@@ -73,11 +90,11 @@ boardlings space set main --proof on
 boardlings space set main --hide-tag 'size-*' --hide-tag draft
 ```
 
-With the second one, a card tagged `needs-ana` and with Ana in charge goes to **Needs you**, and stays out of the queue. An agent cannot start it, finish it or take the tag off. Move it to **Up next** yourself to pass it on.
+With the second one, a card tagged `needs-ana` and with Ana in charge is marked **Needs you**, and stays out of the queue. An agent cannot start it, finish it or take the tag off. To pass it on, open it and choose **To do** as its column.
 
 With the last one, a closed card does not show `draft` nor the tags that begin with `size-`. They stay in the open card, in the archive and in the search. Keep the quotes, or your terminal reads the `*`. `--hide-tag none` shows them all again. A closed card has room for two tags, and `+3` says how many more there are.
 
-**Needs you** starts with what is late or due today. Then come the agents that stopped to wait for your answer, the next due dates, what only you can settle, and the rest. The card you are using stays where it is until you leave it.
+What needs you starts with what is late or due today. Then come the next due dates, what only you can settle, and the rest. An agent that stopped to wait for your answer stays in **Working**, right below the ones at work. The card you are using stays where it is until you leave it.
 
 ## Errors from your programs
 
