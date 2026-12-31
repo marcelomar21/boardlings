@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { launch, sleep } from "./browser.mjs";
 import { approve, fakeT3, thread } from "./fake-t3.mjs";
-import { PHONE, scenes, closed, fits } from "./scene.mjs";
+import { PHONE, YOU, WAITING, scenes, closed, fits } from "./scene.mjs";
 
 let browser;
 before(async () => { browser = await launch(); });
@@ -58,33 +58,45 @@ const orders = (p) => p.run(() => window.orders.length);
 
 for (const [size, page] of [["1600x850", COMPUTER], ["390x844", PHONE]]) for (const [language, dark] of [["en-US", false], ["pt-BR", true]]) test(`${size}, ${language}, ${dark ? "dark" : "light"}: somebody at work is in sight, and moves`, async (t) => {
   const { p } = await crowd(t, { ...page, language, dark });
-  if (page.touch) assert.equal(await p.run(() => document.body.dataset.view), "you");
+  // A phone opens on the lane where the work is.
+  if (page.touch) assert.equal(await p.run(() => document.body.dataset.view), "working");
   const seen = await atWork(p);
   assert.deepEqual(await still(p), [0, 0, 0, 0], "nothing was scrolled");
-  assert.deepEqual(seen.map((x) => x.in).sort(), page.touch ? ["list"] : ["card", "list"]);
+  // The piece is on its card, the first of Working. Its place in the crew keeps its shadow, and a ring that says it works.
+  assert.deepEqual(seen.map((x) => x.in).sort(), ["card"]);
   assert.ok(seen.every((x) => x.moves && x.running), JSON.stringify(seen));
-  assert.equal(seen.find((x) => x.in === "list").size, 64);
-  // Its name can be read, and the cards are not pushed away.
-  const name = await p.run(() => { const e = document.querySelector(".busy .agent-name"), r = e.getBoundingClientRect(); return { lines: Math.round(e.clientHeight / parseFloat(getComputedStyle(e).lineHeight)), wide: r.width, right: r.right, font: parseFloat(getComputedStyle(e).fontSize) }; });
-  assert.ok(name.lines === 2 && name.wide >= 90 && name.right <= page.width && name.font >= 14, JSON.stringify(name));
-  if (page.touch) assert.ok(await p.run(() => document.querySelector(".busy .agent").getBoundingClientRect().height <= 90 && document.querySelector(".card h3").getBoundingClientRect().bottom < innerHeight / 2), "the first card is still in the upper half");
+  const home = await p.run((title) => {
+    const a = [...document.querySelectorAll(".busy .agent")].find((x) => x.querySelector(".agent-name").textContent === title), ring = a.querySelector(".ring"), r = ring.getBoundingClientRect(), box = document.getElementById("agent-list").getBoundingClientRect();
+    return { ring: ring.dataset.ring, out: ring.dataset.out, whole: r.top >= box.top && r.bottom <= box.bottom && r.left >= box.left && r.right <= box.right && r.bottom <= innerHeight };
+  }, "Water the seeds at dawn");
+  // A conversation never says how far it is: the ring is the dotted one. On a computer it is whole in sight; on a phone the crew is one row, and the work is seen on the card.
+  assert.deepEqual(home, { ring: "unknown", out: "true", whole: page.touch ? home.whole : true }, JSON.stringify(home));
+  // Its name can be read, whole in the tip, and the cards are not pushed out of sight.
+  const name = await p.run(() => { const e = document.querySelector(".busy .agent-name"), r = e.getBoundingClientRect(); return { lines: Math.round(e.clientHeight / parseFloat(getComputedStyle(e).lineHeight)), right: r.right, font: parseFloat(getComputedStyle(e).fontSize), tip: e.closest(".agent").title.startsWith(e.textContent) }; });
+  assert.ok(name.lines >= 1 && name.lines <= 2 && name.right <= page.width && name.font >= 12 && name.tip, JSON.stringify(name));
+  if (page.touch) assert.ok(await p.run(() => document.querySelector(".busy .agent").getBoundingClientRect().height <= 104 && [...document.querySelectorAll(".card h3")].find((x) => x.getClientRects().length).getBoundingClientRect().bottom < (innerHeight * 2) / 3), "the first card is in sight, above the last third");
   assert.deepEqual(await fits(p), []);
 });
 
-test("the order: who works, who has an agent, and the others; in the list, who needs the person first", async (t) => {
+test("the order: who works, who needs the person, who has an agent, and the others; in the crew, who is at work or waits, by name, then who needs the person", async (t) => {
   const { t3, b, p } = await crowd(t, COMPUTER, [thread("early", "Air the room", "running")]), both = ["Air the room", "Water the seeds at dawn"];
-  assert.deepEqual(await cards(p, "working"), [...both, ...names]);
-  assert.deepEqual(await cards(p, "waiting"), ["Copy the photos", "Build the catalog", "Check the links", "Count the boxes", "Waits for the shop"]);
-  assert.deepEqual(await agents(p), ["Ask about the paper", "Choose the color of the door", "Which size?", ...both, "Build the catalog", "Check the links", "Copy the photos", "Count the boxes"]);
-  assert.deepEqual(await p.run(() => [...document.querySelectorAll(".agent > .bl")].map((e) => Math.round(e.getBoundingClientRect().width))), [28, 28, 28, 64, 64, 28, 28, 28, 28]);
+  const asking = ["Ask about the paper", "Choose the color of the door", "Which size?"], waiting = ["Copy the photos", "Build the catalog", "Check the links", "Count the boxes"];
+  assert.deepEqual(await cards(p, "working"), [...both, ...asking, ...waiting, ...names, "Waits for the shop"]);
+  assert.deepEqual(await p.run((waits) => [...document.querySelectorAll(waits)].map((c) => c.querySelector("h3").textContent), WAITING), [...waiting, "Waits for the shop"]);
+  assert.deepEqual(await p.run(() => [...document.querySelectorAll('.column[data-column="working"] .card:has(.flag) h3')].map((x) => x.textContent)), asking);
+  // Starting and stopping change nobody's place in the crew, so it goes by name. Who works is told by the ring.
+  assert.deepEqual(await agents(p), ["Air the room", "Build the catalog", "Check the links", "Copy the photos", "Count the boxes", "Water the seeds at dawn", ...asking]);
+  assert.deepEqual(await p.run(() => [...document.querySelectorAll(".agent .ring")].map((e) => e.dataset.ring)), ["unknown", "waiting", "waiting", "waiting", "waiting", "unknown", "ask", "ask", "ask"]);
+  assert.deepEqual(await p.run(() => [...document.querySelectorAll("#agent-list > li")].map((e) => e.classList.contains("busy"))), [true, false, false, false, false, true, false, false, false]);
   // T3 Code closes. Nobody there is at work any more, and after a moment the list says so too. Whoever begins now goes before them.
   t3.up = false;
   await p.within(60, "nobody at work", () => !document.querySelector('.bl[data-state="working"], .busy'));
-  assert.deepEqual(await cards(p, "working"), [...both, ...names]);
+  const afterwards = await cards(p, "working");
+  assert.deepEqual([afterwards.length, afterwards.filter((x) => names.includes(x)), afterwards.indexOf(both[1]) < afterwards.indexOf(names[0])], [19, names, true], "the conversations are still before the cards that nobody is on");
   const { id } = (await b.ask("GET", "/api/board")).cards.find((c) => c.title === "Old card 9");
   await b.agent("Juniper")("POST", `/api/cards/${id}/work`, { step: "Begins" });
   await p.has(".card .step", "Begins");
-  assert.deepEqual(await cards(p, "working"), ["Old card 9", ...both, ...names.slice(0, 8)]);
+  assert.deepEqual(await cards(p, "working"), ["Old card 9", ...afterwards.filter((x) => x !== "Old card 9")]);
 });
 
 test("a machine without contact does not count as at work", async (t) => {
@@ -122,7 +134,7 @@ test("twenty steps in a row change what the cards say, and no place", async (t) 
   await b.ask("PATCH", "/api/cards/" + ids.Four, { title: "Another title", note: "More words" });
   await p.has(".card h3", "Another title");
   await p.has(".card .step", "Step 20");
-  await p.has(".agent-step", "Step 20");
+  await p.has(".agent-doing", "Step 20");
   assert.equal(await p.run(() => new Set(window.orders.map((x) => JSON.parse(x)[1].join())).size), 1);
   assert.equal(await p.run(() => new Set(window.orders.map((x) => JSON.parse(x)[0].join().replace("Another title", "Four"))).size), 1);
 });
@@ -167,7 +179,7 @@ test("what needs the person, what is done, what the person moves and an agent on
   await p.rest();
   await p.until("each agent in one place", () => document.querySelectorAll(".card .bl").length === 2);
   await b.ask("PATCH", "/api/cards/" + ids.One, { column: "you" });
-  await soon("One", "you");
+  await p.within(3, "One with its flag, at the top of To do", (mine) => document.querySelector(mine)?.querySelector("h3").textContent === "One", YOU);
   await b.ask("PATCH", "/api/cards/" + ids.Four, { column: "done" });
   await soon("Four", "done");
   await work("Maple", "Two", "Mine");

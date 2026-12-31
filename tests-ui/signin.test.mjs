@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { launch, sleep } from "./browser.mjs";
 import { enterAs, fakeProvider, signedBoard } from "./signin.mjs";
+import { YOU } from "./scene.mjs";
 
 const ANA = "ana@example.com", BO = "bo@example.com";
 let browser, provider, b;
@@ -347,7 +348,7 @@ test("a guest sees whose a card is, and what only the owners change is not there
   } finally { await own.close(); }
 });
 test("what is urgent goes by who is looking: the owner, the person of the space, and another guest", async () => {
-  const DEE = "dee@example.com", you = '.column[data-column="you"] .card';
+  const DEE = "dee@example.com", you = YOU; // what needs the person, at the top of To do
   const own = await signedBoard(provider, { fill: async (b) => {
     b.command(["space", "new", "Studio"]);
     b.command(["people", "owner", ANA]);

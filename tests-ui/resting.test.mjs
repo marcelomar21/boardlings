@@ -117,7 +117,7 @@ test("dozens sorted out at once: nobody moves", async (t) => {
 
 test("on a phone: the number is in sight, a finger fits, and nothing sticks out", async (t) => {
   const { p, change } = await scene(t, { width: 390, height: 844, touch: true, still: true });
-  for (const view of ["you", "working", "done"]) {
+  for (const view of ["next", "working", "ready", "done"]) {
     await p.click(`.tab[data-view="${view}"]`);
     const door = await p.run(() => { const r = document.getElementById("resting").getBoundingClientRect(); return { top: r.top, bottom: r.bottom, height: r.height, count: document.querySelector("#resting .count").getClientRects().length }; });
     assert.ok(door.top >= 0 && door.bottom < 844 && door.height >= 44 && door.count, JSON.stringify(door));

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { launch } from "./browser.mjs";
-import { PHONE, scenes, open, closed, column, lands, marks, go, fits, mcp } from "./scene.mjs";
+import { PHONE, YOU, WAITING, scenes, open, closed, column, lane, lands, marks, go, fits, mcp } from "./scene.mjs";
 
 let browser;
 before(async () => { browser = await launch(); });
@@ -25,8 +25,10 @@ for (const [size, page] of [["a computer", {}], ["a phone", PHONE]]) test(`from 
   await p.has(".toast", "Draft saved");
   // On a phone, the person looks at one column at a time.
   const look = (view) => page.touch && p.click(`.tab[data-view="${view}"]`);
-  await look("you");
+  // A draft needs the person: it waits at the top of To do, with the flag.
+  await look("next");
   await lands(p, title, "you");
+  assert.equal(await lane(p, title), "next");
   await p.has(".card .reason", "Draft. Missing: What to deliver");
   assert.deepEqual(await agent("queue_take"), { card: null }, "a draft is not in the queue");
 
@@ -47,10 +49,19 @@ for (const [size, page] of [["a computer", {}], ["a phone", PHONE]]) test(`from 
   await look("working");
   await lands(p, title, "working");
   await p.has(".card .step", "Reading the page");
+  // What an agent finishes waits in Ready until the person approves it.
   await agent("card_done", { id: card.id });
+  await look("ready");
+  await lands(p, title, "ready");
+  await p.rest();
+  assert.equal((await b.ask("GET", "/api/board")).cards.find((c) => c.id === card.id).ready, true);
+  await p.click('.column[data-column="ready"] .card .approve');
+  await p.has(".toast", "1 card approved");
   await look("done");
   await lands(p, title, "done");
   await p.rest();
+  const shipped = (await b.ask("GET", "/api/board")).cards.find((c) => c.id === card.id);
+  assert.deepEqual([shipped.column, shipped.ready, typeof shipped.approvedAt], ["done", undefined, "string"]);
 });
 
 test("what is being written survives closing, reloading and changing one's mind", async (t) => {
@@ -176,8 +187,12 @@ test("only the person settles it: said on the card, and out of the queue", async
   await p.has(".card .reason", "Only you can settle this");
   assert.deepEqual(await agent("queue_take"), { card: null });
   await p.rest();
-  // By hand it goes to the agents all the same.
-  await p.drag(await p.spot(".card h3"), await p.spot('.column[data-column="next"] h2'));
+  assert.equal(await lane(p, "Sign the lease"), "next", "at the top of To do, with the flag");
+  // By hand it goes to the agents all the same: the same lane, without the flag. So the column is chosen in the panel.
+  await p.click(".card-open", "Sign the lease");
+  await p.choose("#field-column", "next");
+  await p.click(".drawer .button.strong", "Save");
+  await closed(p);
   await lands(p, "Sign the lease", "next");
   await p.rest();
   assert.equal(await p.run(() => document.querySelector(".card .reason")), null);
@@ -185,8 +200,8 @@ test("only the person settles it: said on the card, and out of the queue", async
   // A card that waits says for whom, or that nobody said it.
   await b.ask("POST", "/api/cards", { title: "The paper", waitingFor: "Rui" });
   await b.ask("POST", "/api/cards", { title: "The ink", column: "waiting" });
-  await p.has('.column[data-column="waiting"] .card', "Waiting for Rui");
-  await p.has('.column[data-column="waiting"] .card', "Say who it is waiting for");
+  await p.has(WAITING, "Waiting for Rui");
+  await p.has(WAITING, "Say who it is waiting for");
   await b.ask("PATCH", "/api/rules", { owner: null });
   await p.until("without the rule, not a word", () => !document.querySelector('[data-reason="unknown"]'));
 });
@@ -301,8 +316,8 @@ for (const [language, dark] of [["en-US", true], ["pt-BR", false]]) test(`390 px
   const { b, p } = await scene(t, { page: { ...PHONE, language, dark } });
   await b.ask("PATCH", "/api/rules", { owner: "Ana", personTag: "needs-ana", asks: ["context", "deliver", "check", { name: "A question with a rather long name", example: "An example. ".repeat(16) }] });
   await b.ask("POST", "/api/cards", { title: "Everything filled in", for: "agent", due: "2020-01-02", assignee: "Ana", tags: ["needs-ana", "a-tag-without-a-single-space-x", "paper"], nextStep: "Compare the three offers", column: "you" });
-  await p.click('.tab[data-view="you"]');
-  await p.has(".card", language === "pt-BR" ? "Só você resolve" : "Only you can settle this");
+  await p.click('.tab[data-view="next"]');
+  await p.has(YOU, language === "pt-BR" ? "Só você resolve" : "Only you can settle this");
   assert.ok(await p.run(() => document.documentElement.scrollWidth <= innerWidth));
   await p.click(".card-open", "Everything");
   assert.notEqual(await p.run(() => document.activeElement.id), "field-title", "the keyboard of the phone stays down");

@@ -196,10 +196,10 @@ for (const [size, page] of [["a computer", {}], ["a phone", PHONE]]) test(`a spa
   await closed(p);
   await lands(p, "Paint the wall", "done");
   if (phone) await look(p, "done");
-  await p.has(".card .step", "Proof: Seen from the street");
+  await p.has(".card .result", "Seen from the street"); // the proof is what came out of it, in a few words
   await p.click(".toast button", "Undo");
   await lands(p, "Paint the wall", "you");
-  if (phone) await look(p, "you");
+  if (phone) await look(p, "next");
 
   // The form of the card asks too, and a link becomes a link.
   await p.rest();

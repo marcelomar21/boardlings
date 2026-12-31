@@ -75,7 +75,7 @@ test("connect, watch, lose, find again, expire, connect again, disconnect", asyn
   await p.has(".t3-text", "Showing 3 conversations.");
   await p.key("Escape");
   await p.has('.column[data-column="working"] .card', "Fix the flaky sign-in");
-  await p.has('.column[data-column="you"] .card', "Waiting for your answer");
+  await p.has('.column[data-column="working"] .card:has(.flag)', "Waiting for your answer"); // it stays where the work is, and calls
   await p.has(".card h3", "<img src=x");
   assert.ok(await p.run(() => document.getElementById("demo-tag").hidden && !document.querySelector(".card img")), "the example is gone");
 
@@ -87,7 +87,13 @@ test("connect, watch, lose, find again, expire, connect again, disconnect", asyn
   assert.equal(await p.run(() => [...document.querySelectorAll(".card")].filter((c) => c.querySelector(".stamp")).length), 1, "only the person's own card can be finished here");
 
   t3.threads[0] = thread("a", "Fix the flaky sign-in", "completed", { settled: true, settledAt: new Date().toISOString() });
+  // It ended: it waits in Ready for the person to look, and approving it is not a change to the conversation.
+  await p.has('.column[data-column="ready"] .card', "Fix the flaky sign-in");
+  await p.rest();
+  await p.click('.column[data-column="ready"] .card .approve');
+  await p.has(".toast", "1 card approved");
   await p.has('.column[data-column="done"] .card', "Fix the flaky sign-in");
+  await p.rest();
 
   t3.up = false;
   await p.has("#bar", "stopped answering");

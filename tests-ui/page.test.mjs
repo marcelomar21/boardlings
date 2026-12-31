@@ -89,11 +89,11 @@ test("dragging a card moves it", async (t) => {
   await b.ask("POST", "/api/cards", { title: "Drag me", column: "next" });
   await lands(p, "Drag me", "next");
   await p.rest();
-  await p.drag(await p.spot(".card h3"), await p.spot('.column[data-column="you"] h2'));
-  await lands(p, "Drag me", "you");
+  await p.drag(await p.spot(".card h3"), await p.spot('.column[data-column="working"] h2'));
+  await lands(p, "Drag me", "working");
   await p.rest();
   assert.ok(await p.run(() => !document.getElementById("drawer").open && !document.querySelector("#stage > *, .lifted")), "nothing is left behind, and the card did not open");
-  assert.equal((await b.ask("GET", "/api/board")).cards[0].column, "you");
+  assert.equal((await b.ask("GET", "/api/board")).cards[0].column, "working");
 });
 
 test("events from outside carry the card, with its piece, and leave nothing behind", async (t) => {
@@ -313,7 +313,7 @@ for (const language of ["en-US", "pt-BR"]) test(`390 px in ${language}: one colu
   const { p } = await scene(t, { page: { width: 390, height: 844, touch: true, language } });
   await p.until("cards", () => document.querySelector(".card"));
   assert.equal(await p.run(() => document.documentElement.lang), language === "pt-BR" ? "pt-BR" : "en");
-  for (const view of ["you", "next", "working", "waiting", "done"]) {
+  for (const view of ["next", "working", "ready", "done"]) {
     await p.click(`.tab[data-view="${view}"]`);
     assert.deepEqual(await p.run(() => [...document.querySelectorAll(".column")].filter((c) => c.getClientRects().length).map((c) => c.dataset.column)), [view]);
     assert.ok(await p.run(() => document.documentElement.scrollWidth <= innerWidth), "spills sideways in " + view);
@@ -343,9 +343,12 @@ test("390 px: the header stays put while the line connects, drops and comes back
 test("the agents list says what the card says", async (t) => {
   for (const [width, touch] of [[1440, false], [390, true]]) {
     const { p } = await scene(t, { page: { width, height: 844, touch } });
-    await p.has(".agent.alert", "Waiting for your answer");
-    const first = await p.run(() => { const a = document.querySelector(".agent"), s = a.querySelector(".agent-state"), r = document.createElement("p"); r.className = "reason"; r.dataset.reason = "input"; document.body.append(r); const same = getComputedStyle(s).color === getComputedStyle(r).color; r.remove(); return { alert: a.classList.contains("alert"), same, label: a.getAttribute("aria-label") }; });
-    assert.ok(first.alert && first.same && first.label.includes("Waiting for your answer"), JSON.stringify(first));
+    // Who works goes first, so the one that asks is further along. In its place there is room for two words, in the color of the
+    // card; what is read aloud has the words of the card, whole.
+    await p.has(".agent.alert", "Asks you");
+    await p.has(".card.alert .reason", "Waiting for your answer");
+    const first = await p.run(() => { const a = document.querySelector(".agent.alert"), s = a.querySelector(".agent-state"), r = document.createElement("p"); r.className = "reason"; r.dataset.reason = "input"; document.body.append(r); const same = getComputedStyle(s).color === getComputedStyle(r).color; r.remove(); return { asks: document.querySelectorAll(".agent.alert").length, same, label: a.getAttribute("aria-label"), calls: document.querySelector("#crew-calls .crew-calls-text").textContent }; });
+    assert.ok(first.asks >= 1 && first.same && first.label.includes("Waiting for your answer") && first.calls === (first.asks === 1 ? "1 needs you" : first.asks + " need you"), JSON.stringify(first));
     if (touch) assert.ok(await p.run(() => [...document.querySelectorAll(".agent")].some((a) => { const r = a.getBoundingClientRect(); return r.left < innerWidth - 40 && r.right > innerWidth; })), "the next one is cut by the edge");
   }
 });
@@ -358,7 +361,7 @@ test("titles are whole at every width", async (t) => {
     const p = await browser.page({ width, height: 900, still: true });
     await p.go(b.url);
     await p.until("cards", () => document.querySelector(".card .bl"));
-    for (const view of ["you", "working", "waiting"]) {
+    for (const view of ["next", "working", "ready"]) {
       await p.run((v) => document.querySelector(`.tab[data-view="${v}"]`).click(), view);
       const bad = await p.run(() => [...document.querySelectorAll(".card")].filter((c) => c.getClientRects().length).flatMap((c) => {
         const open = c.querySelector(".card-open"), range = document.createRange(), out = [];
@@ -382,7 +385,8 @@ test("what a screen reader gets", async (t) => {
   const { nodes } = await p.cdp("Accessibility.getFullAXTree");
   const named = (role) => nodes.filter((n) => !n.ignored && n.role?.value === role).map((n) => n.name?.value ?? "");
   for (const role of ["button", "link", "searchbox", "region", "navigation", "heading"]) assert.ok(named(role).every(Boolean), "a " + role + " has no name");
-  assert.ok(["Needs you", "Up next", "Working", "Waiting", "Done"].every((name) => named("region").some((r) => r.startsWith(name))));
+  assert.ok(["To do", "Working", "Ready", "Shipped"].every((name) => named("region").some((r) => r.startsWith(name))));
+  assert.ok(named("button").some((n) => n.includes("Needs you")), "what needs the person is a button to press, not a place");
   assert.ok(named("button").some((n) => n.startsWith("Mark as done: ")));
   assert.equal(named("image").filter((n) => ["peg", "bell", "barrel", "cone"].includes(n)).length, 0, "pieces stay quiet");
   await b.ask("POST", "/api/cards", { title: "Say it", column: "next" });

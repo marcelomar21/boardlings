@@ -9,6 +9,8 @@ import { fakeT3, thread } from "./fake-t3.mjs";
 let browser;
 before(async () => { browser = await launch(); });
 after(() => browser.close());
+/** What an agent of the crew is doing, in its own line: with many agents it has no room there, and is read by pointing at one. So this looks at the words, not at where they show. */
+const doing = (p, text) => p.until(`an agent says "${text}"`, (x) => [...document.querySelectorAll(".agent-doing")].some((e) => e.textContent === x), text);
 
 // Names, addresses and what an agent or a person wrote: the same in every language.
 const NAMES = ["Boardlings", "T3 Code", "Maple", "Comet", "Biscuit", "Orbit", "Juniper", "storefront", "corner-shop", "field-guide", "print-room", "Studio", "model-x", "Workshop", "builder", "t3 auth pairing create --scope orchestration:read",
@@ -63,7 +65,7 @@ test("pt-BR: what a person or an agent wrote is never translated, even in the wo
   await b.ask("PATCH", "/api/cards/demo-7", { title: "Remove the old login screen", note: "Waiting for the full test run." });
   await b.ask("PATCH", "/api/cards/demo-8", { title: "Write the release notes for version 2.4" });
   await b.ask("PATCH", "/api/cards/demo-6", { column: "waiting", note: "Follow the system setting by default." });
-  await p.until("the changes", () => document.querySelector('[data-column="waiting"] .card[data-id="main/demo-6"]'));
+  await p.until("the changes", () => document.querySelector('.column[data-column="working"] .card[data-id="main/demo-6"] .reason[data-reason="waiting"]'));
   assert.deepEqual([await title("demo-7"), await title("demo-8"), await title("demo-6"), await title("demo-9")], ["Remove the old login screen", "Write the release notes for version 2.4", pt("Export invoices as CSV"), pt("Remove the old login screen")]);
   const note = async (id) => { await p.rest(); await p.click(`.card[data-id="main/${id}"] .card-open`); await p.has("#drawer h2", say.editCard); const written = await p.until("the note", () => document.getElementById("drawer").open && document.getElementById("field-note")?.value); await p.key("Escape"); return written; };
   assert.deepEqual([await note("demo-7"), await note("demo-6"), await note("demo-2")], ["Waiting for the full test run.", "Follow the system setting by default.", pt("Follow the system setting by default.")]);
@@ -71,10 +73,10 @@ test("pt-BR: what a person or an agent wrote is never translated, even in the wo
   await b.ask("POST", "/api/demo", { on: false });
   const work = b.agent("builder"), card = await work("POST", "/api/cards", { title: "Export invoices as CSV", note: "It compares dates in two time zones." });
   await work("POST", `/api/cards/${card.id}/work`, { step: "Reading the invoice format" });
-  await p.has(".agent-step", "Reading the invoice format");
+  await doing(p, "Reading the invoice format");
   assert.equal(await title(card.id), "Export invoices as CSV");
   await b.ask("PATCH", "/api/cards/" + card.id, { column: "done" });
-  await p.has(".agent-step", say.stepFinished.replace("{title}", "Export invoices as CSV"));
+  await doing(p, say.stepFinished.replace("{title}", "Export invoices as CSV"));
 
   let url;
   for (let i = 0; i < 100 && !url; i++) url = await b.ask("POST", "/api/t3/connect").then((x) => x.url, () => sleep(50));
@@ -326,10 +328,10 @@ for (const [language, lang, locale] of [["en-US", "en", "en"], ["pt-BR", "pt", "
     // The words of an agent stay. What the board says when it finishes does not.
     const work = b.agent("builder"), card = await work("POST", "/api/cards", { title: "Rebuild the index" });
     await work("POST", `/api/cards/${card.id}/work`, { step: "Reading the logs" });
-    await p.has(".agent-step", "Reading the logs");
+    await doing(p, "Reading the logs");
     await check(p, "an agent at work");
     await p.click(".stamp");
-    await p.has(".agent-step", say.stepFinished.replace("{title}", "Rebuild the index"));
+    await doing(p, say.stepFinished.replace("{title}", "Rebuild the index"));
     await p.has(".toast", say.undo);
     await check(p, "an agent that finished");
 

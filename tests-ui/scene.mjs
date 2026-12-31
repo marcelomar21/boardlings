@@ -15,8 +15,33 @@ export async function open(b, p) {
   await p.until("live", () => document.querySelector(".column") && document.getElementById("live").dataset.line === "live");
 }
 export const closed = (p) => p.until("the panel closes", () => !document.getElementById("drawer").open);
-export const column = (p, title) => p.run((x) => [...document.querySelectorAll(".card")].find((c) => c.querySelector("h3").textContent === x)?.closest(".column").dataset.column ?? null, title);
-export const lands = (p, title, where) => p.until(`"${title}" in ${where}`, (x, col) => [...document.querySelectorAll(".card")].find((c) => c.querySelector("h3").textContent === x)?.closest(".column").dataset.column === col, title, where);
+/** The page has four lanes: To do, Working, Ready and Shipped. What the board calls `you` and `waiting` is said on the card:
+ *  a flag, at the top of To do, or in Working when an agent asks; and in Working, the line of what the card waits for. */
+export const YOU = '.column[data-column="next"] .card:has(.flag)';
+export const WAITING = '.column[data-column="working"] .card:has(.reason[data-reason="waiting"], .reason[data-reason="unknown"])';
+/** To do, from the top: every card in it. */
+export const todo = (p) => p.run(() => [...document.querySelectorAll('.column[data-column="next"] .card h3')].map((e) => e.textContent));
+/** What needs the person in To do, from the top. At rest these are the first of the lane; while a card is in use nothing changes place, so one that stopped needing the person may still be among them. */
+export const mine = (p) => p.run((mine) => [...document.querySelectorAll(mine)].map((c) => c.querySelector("h3").textContent), YOU);
+/** Where a card shows, in the words of the board: `you` and `waiting` are a lane and what the card says there, the others are the lane. */
+const shown = (x) => {
+  const card = [...document.querySelectorAll(".card")].find((c) => c.querySelector("h3").textContent === x);
+  if (!card) return null;
+  const lane = card.closest(".column").dataset.column, flag = !!card.querySelector(".flag"), waits = !!card.querySelector('.reason[data-reason="waiting"], .reason[data-reason="unknown"]');
+  if (flag) return lane === "next" || lane === "working" ? "you" : "a flag in " + lane;
+  if (waits) return lane === "working" ? "waiting" : "waits in " + lane;
+  return lane;
+};
+export const column = (p, title) => p.run(shown, title);
+/** The lane alone: next, working, ready or done. */
+export const lane = (p, title) => p.run((x) => [...document.querySelectorAll(".card")].find((c) => c.querySelector("h3").textContent === x)?.closest(".column").dataset.column ?? null, title);
+export async function lands(p, title, where) {
+  for (let i = 0, seen; ; i++) {
+    if ((seen = await column(p, title)) === where) return;
+    assert.ok(i < 200, `"${title}" in ${where}: it is in ${seen}`);
+    await new Promise((ok) => setTimeout(ok, 50));
+  }
+}
 export const marks = (p) => p.run(() => [...document.querySelectorAll(".mark")].filter((m) => m.getClientRects().length).map((m) => m.dataset.ask + ": " + m.innerText.trim()));
 export const go = (p) => p.text(".drawer .button.strong");
 /** Nothing sticks out, and everything a finger reaches is big enough. */

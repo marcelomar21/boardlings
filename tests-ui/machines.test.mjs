@@ -37,7 +37,9 @@ test("a machine is named only when there is another one", async (t) => {
   await p.has("#t3-now", "Connected");
   await p.until("its projects", () => document.querySelectorAll("#t3-places .place").length === 2);
   assert.deepEqual(await shown(p, "#t3-places h3, #t3-places h4"), ["Projects"]);
-  assert.equal(await p.run(() => document.querySelectorAll(".machine, .agent-machine, .machine-group, .machine-state").length), 0);
+  assert.equal(await p.run(() => document.querySelectorAll(".machine, .machine-group, .machine-state").length), 0);
+  // In the crew, the machine of an agent is in its tip and in what a screen reader hears. Neither names one here.
+  assert.deepEqual(await p.run(() => [...document.querySelectorAll(".agent")].map((a) => [a.title, a.getAttribute("aria-label")].join(" | ")).filter((x) => x.includes("This computer"))), []);
   await p.key("Escape");
   await p.type("#search", "this computer");
   await p.has(".column .quiet", "No match here.");
@@ -52,7 +54,7 @@ test("a conversation has nothing to write in, from whichever machine, also with 
   await connect(b);
   await p.go(b.url);
   await p.until("all the cards", () => document.querySelectorAll(".card").length === 5 && document.querySelector("#resting .count")?.textContent === "1");
-  assert.deepEqual(await p.run(() => [document.querySelectorAll(".card .machine").length, document.querySelectorAll(".card.movable, .card .stamp, .card .act, .card .due, .card-more").length]), [5, 0]);
+  assert.deepEqual(await p.run(() => [document.querySelectorAll(".card .machine").length, document.querySelectorAll('.card.movable:not([data-column="ready"]), .card .stamp, .card .act, .card .due, .card-more').length]), [5, 0]); // out of Ready a conversation goes like any card: that is the approval
   for (const [title, machine] of [["Prune the roses", "This computer"], ["Oil the hinges", BARN], ["Fold the leaflet", "This computer"], ["Sweep the attic", ATTIC]]) {
     const rests = title === "Sweep the attic"; // it stopped, and that is not done
     if (rests) await p.click("#resting");
@@ -79,7 +81,7 @@ test("several machines: names, search, projects by machine, and one that stops a
   // The names, as text, on the cards, in the list of agents and in the details.
   await p.has(".card .machine", "This computer");
   await p.has(".card .machine", ATTIC);
-  await p.has(".agent-machine", BARN);
+  await p.until("the machine, in the tip of its agent", (name) => [...document.querySelectorAll(".agent")].some((a) => a.title.split(" · ")[1] === name), BARN);
   assert.equal(await p.run(() => document.querySelectorAll(".machine b, .agent b").length), 0);
   assert.ok(await p.run((name) => [...document.querySelectorAll(".agent")].some((a) => a.getAttribute("aria-label").includes(name)), ATTIC));
   await small.has(".card .machine", ATTIC);
@@ -110,16 +112,18 @@ test("several machines: names, search, projects by machine, and one that stops a
   await p.key("Escape");
   await p.has('.card.lost .reason', "No contact since");
   const now = () => [...document.querySelectorAll(".column")].map((c) => [c.dataset.column, c.querySelector(".count").textContent, c.querySelectorAll(".card.lost").length].join(" "));
-  assert.deepEqual(await p.run(now), ["you 0 1", "next 0 0", "working 2 1", "waiting 0 0", "done 1 0"]);
-  assert.deepEqual(await p.run(() => [...document.querySelectorAll('[data-column="working"] .card')].map((c) => c.classList.contains("lost"))), [false, false, true], "at the end");
+  // The one that asked is in Working too, and without contact it asks nobody: it counts in no number, and no flag is on it.
+  assert.deepEqual(await p.run(now), ["next 0 0", "working 2 2", "ready 1 0", "done 0 0"]);
+  assert.deepEqual(await p.run(() => [...document.querySelectorAll('.column[data-column="working"] .card')].map((c) => c.classList.contains("lost"))), [false, false, true, true], "at the end");
+  assert.deepEqual(await p.run(() => [document.querySelectorAll(".card .flag").length, document.querySelector("#needs .stat-n").textContent, document.getElementById("crew-calls").hidden]), [0, "0", true]);
   assert.deepEqual(await p.run(() => [document.querySelectorAll(".space-needs, .agent.alert").length, [...document.querySelectorAll(".agent")].slice(-2).every((a) => /No contact/.test(a.textContent))]), [0, true]);
   await p.click(".card-open", "Which bulb fits?");
   await p.has("#drawer", "a machine that stopped answering");
   await p.key("Escape");
   // On a phone, in Portuguese.
-  await small.click('.tab[data-view="you"]');
+  await small.click('.tab[data-view="working"]');
   await small.has(".card.lost .reason", "Sem contato desde");
-  assert.equal(await small.run(() => document.querySelector('.tab[data-view="you"] .tab-count').textContent), "0");
+  assert.deepEqual(await small.run(() => [document.querySelector('.tab[data-view="working"] .tab-count').textContent, document.querySelector('.tab[data-view="working"]').dataset.calls, document.querySelector("#needs .stat-n").textContent]), ["2", "false", "0"]);
   await small.click("#t3-open");
   await small.has(".machine-state", "Sem contato desde");
   await small.has(".machine-group h4", languages.pt.machineHere);
@@ -128,7 +132,7 @@ test("several machines: names, search, projects by machine, and one that stops a
   t3.machines[0].up = true;
   t3.machines[1] = { id: "made-up-cellar", label: "Cellar", up: false };
   await p.within(60, "one back, one unlinked", () => !document.querySelector(".card.lost") && document.querySelectorAll(".card").length === 4 && !document.querySelector("#board").textContent.includes("Oil the hinges"));
-  assert.equal(await p.run(() => document.querySelector('[data-column="you"] .count').textContent), "1");
+  assert.deepEqual(await p.run(() => [document.querySelector("#needs .stat-n").textContent, document.querySelectorAll('.column[data-column="working"] .card .flag').length]), ["1", 1]);
   // One that never answered has no last time to show.
   await p.click("#t3-open");
   await p.within(60, "no contact, and no time", () => [...document.querySelectorAll(".machine-state")].some((x) => /No contact$/.test(x.textContent)));
@@ -143,8 +147,11 @@ test("an agent of another machine: its conversation, readable names, its machine
   await connect(b);
   await p.go(b.url);
   await p.until("all the cards", () => document.querySelectorAll(".card").length === 5);
-  const agent = (title) => p.run((title) => { const e = [...document.querySelectorAll(".agent")].find((a) => a.querySelector(".agent-name").textContent === title); return [...[".agent-step", ".agent-machine"].map((s) => e.querySelector(s).textContent), e.getAttribute("aria-label")]; }, title);
-  assert.deepEqual(await agent("Rewire the lamp"), ["Claude · Opus 5.6", ATTIC, `Rewire the lamp, ${ATTIC}, Working. Show only this conversation. Claude · Opus 5.6`]);
+  const agent = (title) => p.run((title) => { const e = [...document.querySelectorAll(".agent")].find((a) => a.querySelector(".agent-name").textContent === title); return [e.querySelector(".agent-doing").textContent, e.title.split(" · ")[1], e.getAttribute("aria-label")]; }, title); // who is in it, its machine as the tip says it, and what is read aloud
+  const [doing, machine, label] = await agent("Rewire the lamp"), start = `Rewire the lamp, ${ATTIC}, Working`, end = ". Show only this conversation. Claude · Opus 5.6";
+  assert.deepEqual([doing, machine], ["Claude · Opus 5.6", ATTIC]);
+  // Between the state and the rest, the label says for how long it has been at it, and nothing else.
+  assert.ok(label.startsWith(start) && label.endsWith(end) && /^(, (Just started|Working for \d+ [a-z]+))?$/.test(label.slice(start.length, -end.length)), label);
   assert.deepEqual((await agent("Oil the hinges")).slice(0, 2), ["Agent · Opus 5.6", BARN]);
   assert.deepEqual((await agent("Prune the roses")).slice(0, 2), ["Codex · GPT-5.1 Codex", "This computer"]);
   await p.click(".card-open", "Rewire the lamp");
@@ -155,10 +162,11 @@ test("an agent of another machine: its conversation, readable names, its machine
   await p.type("#search", "opus 5.6 attic");
   await p.until("by model and machine", () => [...document.querySelectorAll(".card h3")].map((x) => x.textContent).join() === "Rewire the lamp");
   // The list of agents is narrow, and the name of a machine may be long.
-  const wide = () => [...document.querySelectorAll(".agent")].filter((a) => a.scrollWidth > a.clientWidth || [...a.querySelectorAll(".agent-text *")].some((e) => e.getBoundingClientRect().right > a.getBoundingClientRect().right + 1)).map((a) => a.textContent);
+  const wide = () => [...document.querySelectorAll(".agent")].filter((a) => a.scrollWidth > a.clientWidth || [...a.querySelectorAll("*")].some((e) => e.getBoundingClientRect().right > a.getBoundingClientRect().right + 1)).map((a) => a.textContent);
   assert.deepEqual(await p.run(wide), []);
   await p.type("#search", "");
-  assert.ok(await p.run(() => [...document.querySelectorAll(".agent-state")].every((s) => s.lastChild.getBoundingClientRect().left > s.firstChild.getBoundingClientRect().left)), "the sign stays next to its words");
+  // The ring is the sign of the state: it stays beside the name, or above it, and never over the words.
+  assert.ok(await p.run(() => [...document.querySelectorAll(".agent")].every((a) => { const ring = a.querySelector(".ring").getBoundingClientRect(); return [".agent-name", ".agent-state"].every((part) => { const r = a.querySelector(part).getBoundingClientRect(); return r.width > 0 && (ring.right <= r.left + 1 || ring.bottom <= r.top + 1); }); })), "the sign stays next to its words");
   assert.deepEqual(p.problems, []);
 });
 

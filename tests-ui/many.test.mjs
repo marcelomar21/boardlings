@@ -1,9 +1,9 @@
-// A board with many cards: the tags of a closed card, what comes first in Needs you, and the card in use, which stays where it is.
+// A board with many cards: the tags of a closed card, what comes first of what needs the person, and the card in use, which stays where it is.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { launch, sleep } from "./browser.mjs";
 import { approve, fakeT3, thread } from "./fake-t3.mjs";
-import { PHONE, scenes, open, closed, fits } from "./scene.mjs";
+import { PHONE, YOU, mine, todo, scenes, open, closed, fits } from "./scene.mjs";
 
 let browser;
 before(async () => { browser = await launch(); });
@@ -17,9 +17,10 @@ async function add(b, cards, space = "main") {
   for (const card of cards) { ids[card.title] = (await b.ask("POST", "/api/cards?space=" + space, { column: "you", ...card })).id; await sleep(5); }
   return ids;
 }
-const order = (p) => p.run(() => [...document.querySelectorAll('.column[data-column="you"] .card h3')].map((x) => x.textContent));
+/** What needs the person, from the top of To do, where it waits with a flag. */
+const order = mine;
 const becomes = async (p, titles, what = "the order") => {
-  try { await p.until(what, (x) => JSON.stringify([...document.querySelectorAll('.column[data-column="you"] .card h3')].map((e) => e.textContent)) === x, JSON.stringify(titles)); }
+  try { await p.until(what, (x, mine) => JSON.stringify([...document.querySelectorAll(mine)].map((c) => c.querySelector("h3").textContent)) === x, JSON.stringify(titles), YOU); }
   catch { assert.deepEqual(await order(p), titles, what); }
 };
 const tags = (p, title) => p.run((x) => [...[...document.querySelectorAll(".card")].find((c) => c.querySelector("h3").textContent === x).querySelectorAll(".tagged")].map((e) => e.innerText.trim().split("\n")[0]), title);
@@ -161,7 +162,8 @@ test("the order follows a date that changes, and the day that turns where the br
   assert.notEqual(today, new Date().toISOString().slice(0, 10));
   const ids = await add(b, [{ title: "Only her", assignee: "Ana", tags: ["needs-ana"], column: "next" }, { title: "Next day", due: next }, { title: "This day", due: today }]);
   await becomes(p, ["This day", "Next day"]);
-  assert.ok((await p.text('.column[data-column="you"] .card')).includes("Due today"));
+  assert.ok((await p.text(YOU)).includes("Due today"));
+  assert.deepEqual(await todo(p), ["This day", "Next day", "Only her"], "what an agent can take comes after");
   // A rule changes, and then a date.
   await b.ask("PATCH", "/api/rules", { owner: "Ana", personTag: "needs-ana" });
   await becomes(p, ["This day", "Next day", "Only her"]);
@@ -181,7 +183,7 @@ test("the order follows a date that changes, and the day that turns where the br
 for (const [size, page] of [["a computer", {}], ["a phone", PHONE]]) test(`on ${size}, news does not move the card in use, nor take the keyboard from it`, async (t) => {
   const { b, p } = await scene(t, { page });
   const names = Array.from({ length: 12 }, (_, i) => "Card " + String(i + 1).padStart(2, "0")), ids = await add(b, names.map((title) => ({ title, note: "Something to read here." })));
-  if (page.touch) await p.click('.tab[data-view="you"]');
+  if (page.touch) await p.click('.tab[data-view="next"]');
   await becomes(p, names);
   await p.rest();
   await focus(p, "Card 06");
@@ -199,7 +201,8 @@ for (const [size, page] of [["a computer", {}], ["a phone", PHONE]]) test(`on ${
   await stays("a date on it");
   // One above goes away, and one above grows.
   await b.ask("PATCH", "/api/cards/" + ids["Card 02"], { column: "next" });
-  await p.until("one less above", () => document.querySelectorAll('.column[data-column="you"] .card').length === 12);
+  await p.until("one less above", (mine) => document.querySelectorAll(mine).length === 12, YOU);
+  { const all = await todo(p); assert.ok(all.includes("Card 02") && all.indexOf("Card 02") < all.indexOf("Card 06"), "it lost its flag and is still above: what was above the card in use stays there"); }
   await stays("one less above");
   await b.ask("PATCH", "/api/cards/" + ids["Card 03"], { nextStep: "A long next step, which takes a few lines of the card. ".repeat(3) });
   await p.has(".card", "A long next step");
@@ -208,6 +211,7 @@ for (const [size, page] of [["a computer", {}], ["a phone", PHONE]]) test(`on ${
   await p.run(() => document.activeElement.blur());
   const right = ["Card 11", "New and late", "Card 06", "Card 01", "Card 03", "Card 04", "Card 05", "Card 07", "Card 08", "Card 09", "Card 10", "Card 12"];
   await becomes(p, right, "the right order, once the person left");
+  assert.deepEqual(await todo(p), [...right, "Card 02"], "and what does not need the person is below");
 
   // Open in the panel: the same, and closing it gives the keyboard back to the card.
   await p.click(".card-open", "Card 05");
@@ -258,7 +262,7 @@ test("the card in use stays on the page, however many are more urgent", async (t
   assert.deepEqual([(await where(p, "Card 40")).on, (await order(p)).length], [true, 40]);
   // Three minutes without a touch: the late one goes first, and the keyboard is still where it was, now on the forty-first.
   await p.run(() => { const real = Date.now; Date.now = () => real() + 180000; document.dispatchEvent(new Event("visibilitychange")); });
-  await p.until("the late one first", () => document.querySelector('.column[data-column="you"] h3').textContent === "Late");
+  await p.until("the late one first", () => document.querySelector('.column[data-column="next"] h3').textContent === "Late");
   assert.deepEqual([(await where(p, "Card 40")).on, (await order(p)).length], [true, 41]);
 });
 
@@ -267,8 +271,8 @@ test("390 px: a card full of tags is short, and nothing sticks out", async (t) =
   await b.ask("PATCH", "/api/rules", { owner: "Ana", personTag: "precisa-ana", hiddenTags: ["tamanho-*"] });
   const list = ["precisa-ana", "tamanho-a4", "uma-etiqueta-bem-comprida-aqui", "outra-etiqueta-bem-comprida-xy", ...Array.from({ length: 6 }, (_, i) => "etiqueta-" + i)];
   await add(b, Array.from({ length: 6 }, (_, i) => ({ title: "Comprar papel para a oficina " + i, column: "next", assignee: "Ana", due: day(i - 2), tags: list })));
-  await p.click('.tab[data-view="you"]');
-  await p.has(".card", "Só você resolve");
+  await p.click('.tab[data-view="next"]');
+  await p.has(YOU, "Só você resolve");
   assert.ok(await p.run(() => document.documentElement.scrollWidth <= innerWidth));
   assert.deepEqual(await tags(p, "Comprar papel para a oficina 0"), ["uma-etiqueta-bem-comprida-aqui", "outra-etiqueta-bem-comprida-xy", "+6"]);
   await p.until("three whole cards in sight", () => [...document.querySelectorAll(".card")].filter((c) => { const r = c.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }).length >= 3);

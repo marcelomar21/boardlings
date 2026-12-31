@@ -4,6 +4,7 @@ import { after, before, test } from "node:test";
 import { launch, sleep } from "./browser.mjs";
 import { board } from "./board.mjs";
 import { approve, fakeT3, thread } from "./fake-t3.mjs";
+import { YOU, mine, todo, lands } from "./scene.mjs"; // `todo`: no card of To do may change place under a finger
 
 let browser;
 before(async () => { browser = await launch(); });
@@ -63,7 +64,9 @@ test("the button that finishes a card, when its agent says something new", async
 });
 test("an agent in the list, when its state changes", async (t) => {
   const { p, rest } = await atWork(t);
-  await clickDuring(p, ".agent-state span", rest, [".agent-state", "Idle"]);
+  // It stops, and for a moment it keeps its place and its ring: what changes at once is the line of what it does, which now names its card.
+  await p.has(".agent-doing", "One");
+  await clickDuring(p, ".agent-name", rest, [".agent-doing", "Water the ferns"]);
   await p.has("#filter", "Juniper");
 });
 
@@ -120,7 +123,7 @@ test("the panel of a conversation, when it gets another title", async (t) => {
 });
 
 // ---------- a card that changes place between the press and the release ----------
-/** Three cards in Needs you, and one that an agent works on: what it says is seen at once, so it tells when the news before it arrived. */
+/** Three cards that need the person, at the top of To do, and one that an agent works on: what it says is seen at once, so it tells when the news before it arrived. */
 async function places(t, page = {}) {
   const b = await board({ demo: false }), p = await browser.page(page), agent = b.agent("Juniper"), ids = {};
   t.after(async () => { await p.close(); await b.close(); assert.deepEqual(p.problems, []); });
@@ -133,13 +136,12 @@ async function places(t, page = {}) {
   /** Runs `news`, and waits until the page has it. */
   const arrives = async (news) => { await news(); const step = "Step " + ++n; await agent("POST", `/api/cards/${id}/work`, { step }); await p.until(step, (x) => [...document.querySelectorAll(".card .step")].some((e) => e.textContent === x), step); };
   await arrives(() => {});
-  if (page.touch) await p.click('.tab[data-view="you"]');
+  if (page.touch) await p.click('.tab[data-view="next"]');
   await p.rest();
+  assert.deepEqual([await todo(p), await mine(p)], [FIRST, FIRST]);
   return { b, p, ids, change, arrives };
 }
 const FIRST = ["Water the ferns", "Turn the pots", "Buy soil"];
-const you = (p) => p.run(() => [...document.querySelectorAll('.column[data-column="you"] .card h3')].map((e) => e.textContent));
-const lands = (p, title, where) => p.until(`"${title}" in ${where}`, (x, col) => [...document.querySelectorAll(".card")].find((c) => c.querySelector("h3").textContent === x)?.closest(".column").dataset.column === col, title, where);
 const isOpen = (p, title) => p.until("the card, open", (x) => document.getElementById("drawer").open && document.getElementById("field-title").value === x, title);
 async function hold(p, title, part = ".card-open") {
   const { x, y } = await p.until("the card", (x, part) => { const e = [...document.querySelectorAll(".card")].find((c) => c.querySelector("h3").textContent === x)?.querySelector(part), r = e?.getBoundingClientRect(); return r && { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, title, part);
@@ -158,14 +160,16 @@ for (const [name, news, after] of [
 ]) for (const still of [true, false]) test(`the title of a card that ${name}, ${still ? "without" : "with"} movement`, async (t) => {
   const it = await places(t, { still }), { p } = it, press = await hold(p, "Turn the pots");
   await it.arrives(() => news(it));
-  assert.deepEqual(await you(p), FIRST, "nothing moves under the finger");
+  assert.deepEqual(await todo(p), FIRST, "nothing moves under the finger");
   await press.release();
   await isOpen(p, "Turn the pots");
-  if (after) await p.until("the news", (x) => JSON.stringify([...document.querySelectorAll('.column[data-column="you"] .card h3')].map((e) => e.textContent)) === x, JSON.stringify(after));
+  if (after) await p.until("the news", (x, mine) => JSON.stringify([...document.querySelectorAll(mine)].map((e) => e.querySelector("h3").textContent)) === x, JSON.stringify(after), YOU);
+
   await p.key("Escape");
   await p.rest();
   await p.run(() => new Promise((ok) => setTimeout(() => { document.activeElement.blur(); ok(); }, 100)));
-  if (!after) await p.until("the late one first", (x) => document.querySelector('.column[data-column="you"] h3').textContent === x, name.startsWith("gets") ? "Turn the pots" : "Buy soil");
+  if (!after) await p.until("the late one first", (x) => document.querySelector('.column[data-column="next"] h3').textContent === x, name.startsWith("gets") ? "Turn the pots" : "Buy soil");
+  if (!after) assert.equal((await mine(p)).length, 3);
 });
 test("the button that finishes a card, when the card goes to another column", async (t) => {
   const { p, change, arrives } = await places(t, { still: true }), press = await hold(p, "Turn the pots", ".stamp");
@@ -180,7 +184,7 @@ test("the title of a card, when a rule of the space sends it to another column",
   await p.rest();
   const press = await hold(p, "Turn the pots");
   await arrives(() => b.ask("PATCH", "/api/rules", { owner: "Ana", personTag: "needs-ana" })); // the page reads the whole board again
-  assert.deepEqual(await you(p), ["Water the ferns", "Buy soil"]);
+  assert.deepEqual(await todo(p), ["Water the ferns", "Buy soil", "Turn the pots"], "it is still last, under the finger");
   await press.release();
   await isOpen(p, "Turn the pots");
   await lands(p, "Turn the pots", "you");
@@ -189,7 +193,7 @@ test("on a phone, a card that goes to another column under the finger", async (t
   const { b, p, ids, arrives } = await places(t, { width: 390, height: 844, touch: true }), at = await p.spot(".card-open", "Turn the pots");
   await p.cdp("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
   await arrives(() => b.ask("PATCH", "/api/cards/" + ids["Turn the pots"], { column: "waiting" }));
-  assert.deepEqual(await you(p), FIRST);
+  assert.deepEqual(await todo(p), FIRST);
   await p.cdp("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await isOpen(p, "Turn the pots");
   await lands(p, "Turn the pots", "waiting");
@@ -202,7 +206,7 @@ for (const [name, end] of [
 ]) test(`a press that is ${name} does not hold the news back`, async (t) => {
   const { p, change, arrives } = await places(t, { still: true }), press = await hold(p, "Turn the pots");
   await arrives(async () => { await change("Turn the pots", { column: "waiting" }); await change("Turn the pots", { note: "With care", column: "next" }); await change("Buy soil", { due: "2020-01-01" }); });
-  assert.deepEqual(await you(p), FIRST);
+  assert.deepEqual(await todo(p), FIRST);
   await end(p, press);
   await lands(p, "Turn the pots", "next");
   await arrives(() => change("Water the ferns", { column: "waiting" }));
@@ -210,13 +214,13 @@ for (const [name, end] of [
   assert.equal(await p.run(() => document.getElementById("drawer").open), false);
 });
 test("a card that is dragged while another one leaves lands where it is dropped", async (t) => {
-  const { p, change, arrives } = await places(t), press = await hold(p, "Turn the pots"), to = await p.run(() => { const r = document.querySelector('.column[data-column="waiting"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 80 }; });
+  const { p, change, arrives } = await places(t), press = await hold(p, "Turn the pots"), to = await p.run(() => { const r = document.querySelector('.column[data-column="working"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 80 }; });
   await press.mouse("mouseMoved", { buttons: 1, x: press.x + 40 });
   await arrives(() => change("Water the ferns", { column: "next" }));
-  assert.deepEqual(await you(p), FIRST);
+  assert.deepEqual(await todo(p), FIRST);
   await press.mouse("mouseMoved", { buttons: 1, ...to });
   await press.mouse("mouseReleased", to);
-  await lands(p, "Turn the pots", "waiting");
+  await lands(p, "Turn the pots", "working");
   await lands(p, "Water the ferns", "next");
   await p.rest();
 });

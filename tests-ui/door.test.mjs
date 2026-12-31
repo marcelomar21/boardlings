@@ -135,5 +135,5 @@ test("a door with too many cards says so, and what an agent finished does not re
   const { card } = await agent("/api/queue/take", { step: "Reading" });
   assert.match(card.title, /^Error /);
   assert.equal((await agent("/api/cards/" + card.id, { column: "done" }, "PATCH")).column, "done");
-  await p.until("what it finished", () => [...document.querySelectorAll(".agent-step")].some((x) => x.textContent === "Finished a card from the door shop"));
+  await p.until("what it finished", () => [...document.querySelectorAll(".agent-doing")].some((x) => x.textContent === "Finished a card from the door shop"));
 });

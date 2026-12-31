@@ -49,16 +49,21 @@ const open = async (t, page) => {
 
 for (const [width, height, touch] of [[360, 780, true], [390, 844, true], [768, 1024, true], [1000, 800], [1200, 800], [1320, 900], [1440, 900], [1920, 1080]]) test(`${width} px: nothing sticks out, and the nickname of an account is nowhere`, async (t) => {
   const p = await open(t, { width, height, touch });
-  for (const view of ["you", "working", "waiting", "done"]) {
+  for (const view of ["next", "working", "ready", "done"]) {
     await p.run((v) => document.querySelector(`.tab[data-view="${v}"]`).click(), view);
     assert.deepEqual(await p.run(outside), [], view);
   }
-  await p.run(() => document.querySelector('.tab[data-view="you"]').click());
+  // Its last run failed, so it needs the person: with only those on the board it is in sight, in Working, however many are at work.
+  await p.click("#needs");
+  await p.run(() => document.querySelector('.tab[data-view="working"]').click());
+  assert.deepEqual(await p.run(outside), [], "only what needs the person");
   await p.click(".card-open", "Averylongtitle");
   assert.deepEqual(await p.run(outside), [], "a conversation");
   const page = () => document.documentElement.outerHTML, private_ = async () => { const html = await p.run(page); return NICKNAMES.filter((x) => html.includes(x)); };
   assert.deepEqual(await private_(), []);
   await p.key("Escape");
+  await p.click("#filter button");
+  await p.until("everything again", () => document.getElementById("filter").hidden);
   await p.click("#t3-open");
   await p.until("the projects", () => document.querySelectorAll(".place").length === 5);
   assert.deepEqual(await p.run(outside), [], "the T3 Code panel");
@@ -75,9 +80,12 @@ test("a conversation is told by its title, and its agent and model have readable
   const work = b.agent("builder"), card = await work("POST", "/api/cards", { title: "Rebuild the index" });
   await work("POST", `/api/cards/${card.id}/work`, { step: "Reading the logs" });
   const p = await open(t, {});
-  const agent = (id) => p.run((id) => { const e = document.querySelector(`[data-agent$="${id}"]`); return [".agent-name", ".agent-step"].map((s) => e.querySelector(s).textContent).concat(e.getAttribute("aria-label")); }, id);
+  const agent = (id) => p.run((id) => { const e = document.querySelector(`[data-agent$="${id}"]`); return [".agent-name", ".agent-doing"].map((s) => e.querySelector(s).textContent).concat(e.getAttribute("aria-label")); }, id);
   const title = "Make the importer resume after a crash (1)";
-  assert.deepEqual(await agent("t3-busy-0"), [title, "Claude · Opus 5.6", title + ", Working. Show only this conversation. Claude · Opus 5.6"]);
+  const [name, doing, label] = await agent("t3-busy-0"), start = title + ", Working", end = ". Show only this conversation. Claude · Opus 5.6";
+  assert.deepEqual([name, doing], [title, "Claude · Opus 5.6"]);
+  // Between the state and the rest, the label says for how long it has been at it, and nothing else.
+  assert.ok(label.startsWith(start) && label.endsWith(end) && /^(, (Just started|Working for \d+ [a-z]+))?$/.test(label.slice(start.length, -end.length)), label);
   assert.equal((await agent("t3-busy-9"))[1], "Codex · GPT-5.1 Codex Max");
   assert.equal((await agent("t3-busy-4"))[1], "Some New · model-x");
   assert.deepEqual((await agent("builder")).slice(0, 2), ["builder", "Reading the logs"]);
