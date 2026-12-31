@@ -357,6 +357,17 @@ async fn a_restart_moves_only_what_a_new_rule_says() {
     let b = open(&dir).await;
     assert_eq!(places(&all(&b).await), want, "before anybody answers");
     let life = Life::of(&b);
+    // The groups were turned off there while the board was closed.
+    f.at("m-attic", |m| {
+        m.threads[0].as_object_mut().unwrap().remove("group");
+        m.threads[0]["title"] = json!("attic chat again");
+        m.down = false;
+    });
+    let again = ["attic chat again@Attic>studio", "barn chat@Barn>main", "near chat@->main"];
+    until(&b, "the group it had is still known", |b| places(b) == again).await;
+    f.at("m-attic", |m| m.threads[0]["title"] = json!("attic chat"));
+    until(&b, "read once more", |b| places(b) == want).await;
+    f.at("m-attic", |m| m.down = true);
     until(&b, "one back, one lost", |b| card(b, "barn chat")["agent"]["state"] == "working" && card(b, "attic chat")["lostSince"].is_string()).await;
     assert_eq!(places(&all(&b).await), want);
     life.end().await;

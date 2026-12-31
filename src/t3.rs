@@ -38,6 +38,8 @@ const FAR_TIME: Duration = Duration::from_secs(30);
 const MACHINE_NAME: usize = 60;
 /// How long a conversation that was settled stays on the board. One that nobody settled has no such limit.
 const RECENT_S: i64 = 24 * 3600;
+/// A command that moves cards to where a new rule wants them is over by then.
+const SETTLED: Duration = Duration::from_secs(5);
 /// What the person is told when the other side was not trusted.
 fn distrust(s: Silence) -> Option<Notice> {
     match s {
@@ -185,6 +187,10 @@ struct Inner {
     /// What the boards were last cleaned by.
     rule: LeaveOut,
     machines: BTreeMap<String, Machine>,
+    /// The group each conversation was last known to have, by the id of its card. Only in memory. See `known_groups`.
+    groups: HashMap<String, String>,
+    /// When to tell the pages again about a rule that changed. See `T3::heed`.
+    tell_again: Option<Instant>,
     /// Linked, and more than `MACHINES`.
     left_out: usize,
     /// The list of machines arrived since the connection was made or the program started.
@@ -332,6 +338,23 @@ fn of_machine(key: &str, mut cards: Vec<Card>) -> Vec<Card> {
     }
     cards
 }
+/// T3 Code leaves `group` out of a conversation that has none, and out of all of them while its thread groups are turned off. When no
+/// conversation of a reading has it, nobody can tell which of the two it is. Then each one keeps the group it had: otherwise it would go to the
+/// space of its project, or to the main one, where others look.
+fn known_groups(rows: &[Value], cards: &mut [Card], groups: &mut HashMap<String, String>) {
+    let says = rows.iter().any(|r| r.get("group").is_some());
+    for c in cards {
+        match &c.t3_group {
+            Some(g) => {
+                groups.insert(c.id.clone(), g.clone());
+            }
+            None if says => {
+                groups.remove(&c.id);
+            }
+            None => c.t3_group = groups.get(&c.id).cloned(),
+        }
+    }
+}
 fn id_at(key: &str, id: String) -> String {
     if key.is_empty() {
         id
@@ -368,6 +391,7 @@ impl Inner {
     fn forget_machines(&mut self) {
         self.projects.clear();
         self.machines.clear();
+        self.groups.clear();
         self.hidden = Hidden::default();
         (self.me, self.unsure, self.cards, self.left_out, self.listed) = (None, false, None, 0, false);
     }
@@ -405,10 +429,13 @@ impl T3 {
         }
         let (home, me) = (access.home()?, saved.as_ref().map_or(Ok(None), |s| access.connected(&s.token))?);
         // What the other machines said the last time. Whoever does not answer now stays as it was, and one that was unlinked goes with the list.
-        let (machines, seen) = (Mutex::new(BTreeMap::new()), access.seen()?);
+        let (machines, groups, seen) = (Mutex::new(BTreeMap::new()), Mutex::new(HashMap::new()), access.seen()?);
         spaces
             .each(|s| {
                 for c in s.store.mirrored()? {
+                    if let Some(g) = &c.t3_group {
+                        lock(&groups).insert(c.id.clone(), g.clone());
+                    }
                     let key = c.t3_project.as_deref().map_or("", machine_in);
                     let id = if key.is_empty() { home.as_deref() } else { Some(key) };
                     // Without knowing who is connected, what is at home is taken for it.
@@ -425,10 +452,28 @@ impl T3 {
                 Ok(())
             })
             .or_else(only_log)?;
-        let machines = machines.into_inner().unwrap_or_default();
+        let (machines, groups) = (machines.into_inner().unwrap_or_default(), groups.into_inner().unwrap_or_default());
         let status = Status { state: if saved.is_some() { Link::Connecting } else { Link::NotFound }, origin: origin.as_ref().map(Origin::to_string), since: Some(util::now()), threads: 0, message: None, code: None };
-        let inner =
-            Inner { status, counts: HashMap::new(), projects: BTreeMap::new(), me, unsure: false, home, cards: None, hidden: Hidden::default(), rule, machines, left_out: 0, listed: false, origin, saved, turn: 0, pending: HashMap::new() };
+        let inner = Inner {
+            status,
+            counts: HashMap::new(),
+            projects: BTreeMap::new(),
+            me,
+            unsure: false,
+            home,
+            cards: None,
+            hidden: Hidden::default(),
+            rule,
+            machines,
+            groups,
+            tell_again: None,
+            left_out: 0,
+            listed: false,
+            origin,
+            saved,
+            turn: 0,
+            pending: HashMap::new(),
+        };
         Ok(Self { config, spaces, access, inner: Mutex::new(inner), wake: Notify::new(), turned: Notify::new() })
     }
     /// What a space may know: the number of conversations is its own. `None` counts them all.
@@ -509,7 +554,7 @@ impl T3 {
     pub fn follow_rule(&self) -> Res<()> {
         let rule = self.access.leave_out()?;
         let mut i = lock(&self.inner);
-        if rule.same(&i.rule) {
+        if rule.same(&i.rule) && i.tell_again.is_none_or(|t| t > Instant::now()) {
             return Ok(());
         }
         self.catch_up(&mut i)
@@ -527,8 +572,12 @@ impl T3 {
         if i.unsure {
             i.cards.iter_mut().for_each(|l| l.retain(|c| rule.sure(c)));
         }
-        if !rule.same(&i.rule) {
+        // The command that changed the rule moves the cards too. A page that reads the board between its two steps misses the ones that were
+        // nowhere at that moment, so the pages are told once more when it is surely over.
+        let changed = !rule.same(&i.rule);
+        if changed || i.tell_again.is_some_and(|t| t <= Instant::now()) {
             self.spaces.place(&rule, true)?;
+            i.tell_again = changed.then(|| Instant::now() + SETTLED);
         }
         i.rule = rule;
         Ok(())
@@ -1174,12 +1223,14 @@ impl T3 {
             return;
         }
         let key = i.key(id).to_string();
-        let Some(m) = i.machines.get_mut(id) else { return };
+        let Inner { machines, groups, .. } = &mut *i;
+        let Some(m) = machines.get_mut(id) else { return };
         match got {
             Ok(rows) => {
                 *fails = 0;
                 let (cards, subagents) = read_rows(&rows, projects, util::now_s());
                 m.cards = of_machine(&key, cards);
+                known_groups(&rows, &mut m.cards, groups);
                 m.hidden = Hidden { subagents: subagents.into_iter().map(|id| id_at(&key, id)).collect(), out: HashSet::new() };
                 m.projects = by_key(&key, projects);
                 let now = Some(util::now());
@@ -1214,7 +1265,8 @@ impl T3 {
                 *fails = 0;
                 let key = i.me.as_deref().map(|me| i.key(me).to_string()).unwrap_or_default();
                 let (cards, subagents) = read_rows(&rows, projects, util::now_s());
-                let cards = of_machine(&key, cards);
+                let mut cards = of_machine(&key, cards);
+                known_groups(&rows, &mut cards, &mut i.groups);
                 i.hidden = Hidden { subagents: subagents.into_iter().map(|id| id_at(&key, id)).collect(), out: HashSet::new() };
                 i.cards = Some(cards);
                 i.projects = by_key(&key, projects);

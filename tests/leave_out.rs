@@ -347,6 +347,22 @@ async fn a_conversation_goes_where_its_title_its_group_or_its_project_says() {
     placed(&b, &want).await;
     gone_from(&dir, "space-attic.db", "Door").await;
 
+    // T3 Code stops telling the groups, of all conversations at once: they were turned off there. Each one keeps the group it had.
+    let told: Vec<Value> = f.on.lock().unwrap().threads.iter().map(|t| t["group"].clone()).collect();
+    f.set(|f| {
+        f.threads.iter_mut().for_each(|t| drop(t.as_object_mut().unwrap().remove("group")));
+        f.threads.push(row("late", "running", "Late", json!({})));
+    });
+    let late = ["Door>main", "Frames>attic", "Lamp>studio", "Late>main", "[Plants]  Indoor ferns>studio", &roses];
+    placed(&b, &late).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(places(&all(&b).await), late, "and after more readings");
+    f.set(|f| {
+        f.threads.pop();
+        f.threads.iter_mut().zip(told).for_each(|(t, g)| t["group"] = g);
+    });
+    placed(&b, &want).await;
+
     // The rule changes in a terminal, while T3 Code does not answer.
     f.set(|f| f.down = true);
     b.until("lost", |b| b["t3"]["state"] == "lost").await;
@@ -374,6 +390,22 @@ async fn a_conversation_goes_where_its_title_its_group_or_its_project_says() {
     // Without its space a rule is gone, and the next one in order decides.
     b.app.access.delete_space("studio").unwrap();
     placed(&b, &["Door>main", "Frames>main", "Lamp>main", "Marker>main", "[Plants]  Indoor ferns>garden", &roses]).await;
+}
+/// The command and the board follow a new rule at the same time. Whoever read the board between the two steps of the command hears again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pages_hear_twice_of_a_new_rule() {
+    let f = t3_code().await;
+    let b = board(Setup { t3: Some(f.port), background: true, ..Default::default() }).await;
+    connect(&b, &f).await;
+    let from = b.state().await["seq"].clone();
+    let mut line = Live::open(b.port, &format!("/api/live?since={from}"), "").await;
+    terminal(&b.dir.0, Change { titles: vec!["[private]".into()], ..Default::default() });
+    line.until("\"reset\"").await;
+    // Time for the reading that follows, which tells too.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    b.send("POST", "/api/cards", json!({ "title": "Marker" })).await;
+    line.until("Marker").await;
+    line.until("\"reset\"").await;
 }
 /// Waits until a file and the log beside it do not have this word.
 async fn gone_from(dir: &Path, file: &str, word: &str) {

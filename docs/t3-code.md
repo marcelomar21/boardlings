@@ -72,6 +72,7 @@ Capitals, accents and extra spaces make no difference, in titles and in groups. 
 - It works with the board running or not, and also before you connect. The conversations that are already on the board move at once, and the file of the space they left is written again without them.
 - One that gets another title or another group moves with the next reading. Only the space the rule says ever gets it, so the title is never written in another one on the way.
 - A machine that does not answer keeps its conversations where they are, until you change the rule.
+- T3 Code tells the groups only while **Thread groups** is on there, under Settings, Labs. If no conversation of a machine comes with a group, each one keeps the group it last had, also after a restart, and stays in its space. A conversation that is new meanwhile, or that has no card on the board when Boardlings starts, goes with its project, or to the main space, until T3 Code tells the groups again. Where that would show something to the wrong people, use a title or a project. It also means that a conversation that leaves the last group there was stays where it is until another one has a group.
 - The name of the group is kept with the card, for the rule. Nobody sees it: neither the pages, nor an agent with a key.
 - If you delete a space, the rules that point to it go with it.
 
@@ -162,6 +163,8 @@ A T3 Code with many conversations takes longer to read, so it is read less often
 ## Going back to version 0.5.0 or earlier
 
 Going back loses no card and not the choice of what stays off the board. But those versions **do not know that choice**. They still leave out the projects, and they show and store the conversations left out by their titles, the ones that are not going on, and the subagents whose conversation is not in the list. When you come back, the ones left out go before the board opens, and those subagents go with the first reading of their machine. If it matters, disconnect before you go back.
+
+No version up to 0.6.0 knows `boardlings t3 route`. There, a conversation goes with its project or to the main space. If you change what stays off the board there, the beginnings of titles and the groups you gave to `route` are lost, and you have to give them again.
 
 ## Going back to version 0.2.0
 
