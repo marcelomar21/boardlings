@@ -6,7 +6,7 @@ Boardlings uses the door T3 Code documents for [outside agents](https://github.c
 
 ## What it reads
 
-Three tools, and no other: `t3_thread_list` (every project, every 3 seconds), `t3_project_list` (for project names) and `t3_environment_links` (which other machines are linked). **It never reads the messages of a conversation.** From each conversation it keeps the title, status, dates, provider, model, project name, links to the conversation and to its pull requests, and how many background tasks it has. The rest of the answer is thrown away.
+Three tools, and no other: `t3_thread_list` (every project, every 3 seconds), `t3_project_list` (for project names) and `t3_environment_links` (which other machines are linked). **It never reads the messages of a conversation.** From each conversation it keeps the title, status, dates, provider, model, project name, group name, links to the conversation and to its pull requests, and how many background tasks it has. The rest of the answer is thrown away.
 
 ## Connecting
 
@@ -48,6 +48,33 @@ What you give is added to what there was. `--title none` and `--project none` ta
 - Titles change. A conversation that gets another title is judged again in the next reading, by the new one. One that has no title yet shows as "Untitled" until T3 Code gives it one: if that matters, leave out its project.
 - Disconnecting and connecting again keeps the choice. So does a [copy](server.md#4-a-copy-in-a-safe-place): the rule goes in it, with the beginnings of titles as you wrote them.
 - A copy made before, and anything outside the data folder, still has what it had.
+
+## Which space a conversation is in
+
+If your board has [more than one space](../README.md#more-than-one-space), a conversation goes to the space you chose for its project, on the board. In a terminal you can also choose by how the title begins, or by the group the conversation has in T3 Code:
+
+```sh
+boardlings t3 route --title "[garden]" --space garden   # once for each beginning
+boardlings t3 route --group "Garden" --space garden     # once for each group
+boardlings t3 route                                     # says what there is
+```
+
+The first of these that fits decides:
+
+1. What stays off the board stays off it.
+2. How the title begins. If two beginnings fit, the longest one wins.
+3. The group.
+4. The project.
+5. Otherwise, the main space.
+
+Capitals, accents and extra spaces make no difference, in titles and in groups. What you give is added to what there was, and the same beginning or group with another `--space` moves it. `--title none` and `--group none` take away all there were, and can go in the same command as new ones.
+
+- It works with the board running or not, and also before you connect. The conversations that are already on the board move at once, and the file of the space they left is written again without them.
+- One that gets another title or another group moves with the next reading. Only the space the rule says ever gets it, so the title is never written in another one on the way.
+- A machine that does not answer keeps its conversations where they are, until you change the rule.
+- T3 Code tells the groups only while **Thread groups** is on there, under Settings, Labs. If no conversation of a machine comes with a group, each one keeps the group it last had, also after a restart, and stays in its space. A conversation that is new meanwhile, or that has no card on the board when Boardlings starts, goes with its project, or to the main space, until T3 Code tells the groups again. Where that would show something to the wrong people, use a title or a project. It also means that a conversation that leaves the last group there was stays where it is until another one has a group.
+- The name of the group is kept with the card, for the rule. Nobody sees it: neither the pages, nor an agent with a key.
+- If you delete a space, the rules that point to it go with it.
 
 ## Another address
 
@@ -136,6 +163,8 @@ A T3 Code with many conversations takes longer to read, so it is read less often
 ## Going back to version 0.5.0 or earlier
 
 Going back loses no card and not the choice of what stays off the board. But those versions **do not know that choice**. They still leave out the projects, and they show and store the conversations left out by their titles, the ones that are not going on, and the subagents whose conversation is not in the list. When you come back, the ones left out go before the board opens, and those subagents go with the first reading of their machine. If it matters, disconnect before you go back.
+
+No version up to 0.6.0 knows `boardlings t3 route`. There, a conversation goes with its project or to the main space. If you change what stays off the board there, the beginnings of titles and the groups you gave to `route` are lost, and you have to give them again.
 
 ## Going back to version 0.2.0
 

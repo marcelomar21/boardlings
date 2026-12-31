@@ -39,6 +39,10 @@ Works with T3 Code. Not affiliated with or endorsed by T3 Code.
       --project <id>            a project; once for each. With --machine <id>, of a machine linked in T3 Code
       --only-live <on or off>   show only what works, waits or asks for something
                                 what you give is added; --title none and --project none take away all there were
+  boardlings t3 route           in which space the conversations of T3 Code are, before their project is asked; also as above
+      --title <start>           those whose title begins like this, in --space <id>; the longest beginning wins
+      --group <name>            those of this group, in --space <id>, when no title decides
+                                what you give is added; --title none and --group none take away all there were
   boardlings key new <name>     create a key for an agent; --with-t3 lets it see the T3 Code cards,
                                 --space <id> puts it in another space
   boardlings key list           list the keys
@@ -120,6 +124,7 @@ struct Options {
     per_hour: Option<i64>,
     when_done: Option<WhenDone>,
     titles: Vec<String>,
+    groups: Vec<String>,
     projects: Vec<String>,
     machine: Option<String>,
     only_live: Option<bool>,
@@ -169,6 +174,7 @@ fn read(args: impl Iterator<Item = String>) -> Out<Options> {
             "--ask" => o.asks.push(value("something to ask")?),
             "--hide-tag" => o.hide.push(value("a tag")?),
             "--title" => o.titles.push(value("the beginning of a title")?),
+            "--group" => o.groups.push(value("the name of a group")?),
             "--project" => o.projects.push(value("the id of a project")?),
             "--machine" => o.machine = Some(value("the id of a machine")?),
             "--only-live" => o.only_live = Some(on_or_off(&name, &value("on or off")?)?),
@@ -212,10 +218,12 @@ async fn run(o: Options) -> Out<()> {
     if !o.serves() && (o.host.is_some() || o.public.is_some() || o.port.is_some() || o.no_open || o.require_key || o.new_key || signs)
         || (o.purge && words != ["uninstall"])
         || (o.with_t3 && !matches!(words.as_slice(), ["key", "new", _] | ["people", "add", _]))
-        || (o.space.is_some() && !matches!(words.as_slice(), ["key" | "door", "new", _] | ["people", "add", _]))
+        || (o.space.is_some() && !matches!(words.as_slice(), ["key" | "door", "new", _] | ["people", "add", _] | ["t3", "route"]))
         || ((o.per_hour.is_some() || o.when_done.is_some()) && !matches!(words.as_slice(), ["door", "new" | "set", _]))
         || ((o.owner.is_some() || o.person_tag.is_some() || o.proof.is_some() || !o.asks.is_empty() || !o.hide.is_empty()) && !matches!(words.as_slice(), ["space", "set", _]))
-        || ((!o.titles.is_empty() || !o.projects.is_empty() || o.machine.is_some() || o.only_live.is_some()) && words != ["t3", "leave-out"])
+        || (!o.titles.is_empty() && !matches!(words.as_slice(), ["t3", "leave-out" | "route"]))
+        || (!o.groups.is_empty() && words != ["t3", "route"])
+        || ((!o.projects.is_empty() || o.machine.is_some() || o.only_live.is_some()) && words != ["t3", "leave-out"])
     {
         return Err("This option does not go with this command. See boardlings --help.".into());
     }
@@ -225,6 +233,7 @@ async fn run(o: Options) -> Out<()> {
         ["status"] => status(),
         ["disconnect"] => disconnect().await,
         ["t3", "leave-out"] => leave_out(&o),
+        ["t3", "route"] => route(&o),
         ["key", "new", name] => {
             let (access, space) = (access()?, o.space.as_deref().unwrap_or(MAIN));
             let key = access.new_key(name, o.with_t3, space).map_err(say)?;
@@ -463,6 +472,7 @@ fn leave_out(o: &Options) -> Out<()> {
                 only_live: o.only_live,
                 forget_projects: none(&o.projects),
                 projects: o.projects.iter().filter(|p| *p != "none").map(|p| project_key(machine, p)).collect(),
+                ..Default::default()
             })
             .map_err(say)?;
         spaces::leave_out(&folder()?, &access).map_err(say)?;
@@ -476,6 +486,26 @@ fn leave_out(o: &Options) -> Out<()> {
     out!("Left out, by how the title begins: {}", list(rule.titles.clone()));
     out!("Projects left out: {}", list(rule.projects.iter().map(project).collect()));
     out!("Only what is going on: {}", if rule.only_live { "on" } else { "off" });
+    Ok(())
+}
+/// `boardlings t3 route`: says which titles and groups have a space of their own, after changing what was asked.
+fn route(o: &Options) -> Out<()> {
+    let none = |l: &[String]| l.iter().any(|x| x == "none");
+    let new = |l: &[String], space: &str| l.iter().filter(|x| *x != "none").map(|x| (x.clone(), space.to_string())).collect::<Vec<_>>();
+    let sends = o.titles.iter().chain(&o.groups).any(|x| x != "none");
+    if sends != o.space.is_some() {
+        return Err("--title and --group go with --space, and --space with one of them. See boardlings --help.".into());
+    }
+    let access = access()?;
+    if !o.titles.is_empty() || !o.groups.is_empty() {
+        let space = o.space.as_deref().unwrap_or(MAIN);
+        access.change_leave_out(&Change { forget_title_spaces: none(&o.titles), title_spaces: new(&o.titles, space), forget_group_spaces: none(&o.groups), group_spaces: new(&o.groups, space), ..Default::default() }).map_err(say)?;
+        spaces::leave_out(&folder()?, &access).map_err(say)?;
+    }
+    let rule = access.leave_out().map_err(say)?;
+    let list = |l: &[(String, String)]| if l.is_empty() { " none".into() } else { l.iter().map(|(name, space)| format!("\n  {name} -> {space}")).collect::<String>() };
+    out!("Space by how the title begins:{}", list(&rule.title_spaces));
+    out!("Space by group:{}", list(&rule.group_spaces));
     Ok(())
 }
 async fn delete_space(id: &str) -> Out<()> {

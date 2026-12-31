@@ -202,6 +202,7 @@ impl Access {
         t.execute("DELETE FROM t3_projects WHERE space=?1", [id])?;
         // One that is left out stays out.
         t.execute("UPDATE t3_projects SET space='-main' WHERE space='-'||?1", [id])?;
+        crate::leave_out::forget_space(&t)?;
         t.execute("DELETE FROM people_spaces WHERE space=?1", [id])?;
         Ok(t.commit()?)
     }

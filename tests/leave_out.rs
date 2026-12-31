@@ -272,17 +272,160 @@ async fn nothing_of_what_is_left_out_goes_anywhere() {
     assert_eq!(watch.found(), BTreeSet::new(), "not even for a moment");
 }
 
+/// Where each conversation is: `title>space`.
+fn places(b: &Value) -> Vec<String> {
+    let mut l: Vec<String> = b["cards"].as_array().unwrap().iter().map(|c| format!("{}>{}", c["title"].as_str().unwrap(), c["space"].as_str().unwrap())).collect();
+    l.sort();
+    l
+}
+async fn placed(b: &Board, want: &[&str]) {
+    let t = Instant::now();
+    loop {
+        let now = places(&all(b).await);
+        if now == want {
+            return;
+        }
+        assert!(t.elapsed() < Duration::from_secs(20), "wanted {want:?}, got {now:?}");
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+}
+fn to(l: &[(&str, &str)]) -> Vec<(String, String)> {
+    l.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+}
+
+/// A title is never in the file of a space that is not its own, not even for a moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_goes_where_its_title_its_group_or_its_project_says() {
+    let f = t3_code().await;
+    let group = json!({ "group": { "id": "g1", "name": format!("{WAS} group") }, "projectId": "p2" });
+    f.set(|f| {
+        f.threads = vec![
+            row("roses", "running", &format!("[plants] {MARK} roses"), group.clone()),
+            row("ferns", "running", "[Plants]  Indoor ferns", json!({})),
+            row("frames", "running", "Frames", group.clone()),
+            row("lamp", "running", "Lamp", json!({ "projectId": "p2", "group": null })),
+            row("door", "running", "Door", json!({})),
+            row("secret", "running", "[private] [plants] seeds", group.clone()),
+        ]
+    });
+    let b = board(Setup { t3: Some(f.port), background: true, ..Default::default() }).await;
+    let dir = b.dir.0.clone();
+    for name in ["Studio", "Garden", "Attic"] {
+        spaces::create(&dir, &b.app.access, name).unwrap();
+    }
+    b.app.spaces.sync().unwrap();
+    let watch = Watch::over(&dir, MARK);
+    let from = b.state().await["seq"].clone();
+    let mut line = Live::open(b.port, &format!("/api/live?since={from}"), "").await;
+    let groups = to(&[(&format!("{} GROUP", WAS.to_lowercase()), "attic")]);
+    terminal(&dir, Change { titles: vec!["[private]".into()], title_spaces: to(&[("[plants]", "garden"), ("[plants] indoor", "studio")]), group_spaces: groups, ..Default::default() });
+    connect(&b, &f).await;
+    let roses = format!("[plants] {MARK} roses>garden");
+    placed(&b, &["Door>main", "Frames>attic", "Lamp>main", "[Plants]  Indoor ferns>studio", &roses]).await;
+
+    // Only those that no other rule sends somewhere go with their project, there and back.
+    let project = async |id: &str, space: &str| assert_eq!(b.send("POST", "/api/t3/projects", json!({ "id": id, "space": space })).await.status, 200);
+    project("p2", "studio").await;
+    let want = ["Door>main", "Frames>attic", "Lamp>studio", "[Plants]  Indoor ferns>studio", &roses];
+    assert_eq!(places(&all(&b).await), want, "at once");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(places(&all(&b).await), want, "and after more readings");
+
+    // Another title.
+    let title = |n: usize, title: String| f.set(|f| f.threads[n]["title"] = json!(title));
+    title(3, format!("[plants] {MARK} lamp"));
+    let lamp = format!("[plants] {MARK} lamp>garden");
+    placed(&b, &["Door>main", "Frames>attic", "[Plants]  Indoor ferns>studio", &lamp, &roses]).await;
+    gone_from(&dir, "space-studio.db", "Lamp").await;
+    title(3, "Lamp".into());
+    placed(&b, &want).await;
+    // Another group, and none.
+    f.set(|f| f.threads[4]["group"] = group["group"].clone());
+    placed(&b, &["Door>attic", "Frames>attic", "Lamp>studio", "[Plants]  Indoor ferns>studio", &roses]).await;
+    gone_from(&dir, "board.db", "Door").await;
+    f.set(|f| f.threads[4]["group"] = json!(null));
+    placed(&b, &want).await;
+    gone_from(&dir, "space-attic.db", "Door").await;
+
+    // T3 Code stops telling the groups, of all conversations at once: they were turned off there. Each one keeps the group it had.
+    let told: Vec<Value> = f.on.lock().unwrap().threads.iter().map(|t| t["group"].clone()).collect();
+    f.set(|f| {
+        f.threads.iter_mut().for_each(|t| drop(t.as_object_mut().unwrap().remove("group")));
+        f.threads.push(row("late", "running", "Late", json!({})));
+    });
+    let late = ["Door>main", "Frames>attic", "Lamp>studio", "Late>main", "[Plants]  Indoor ferns>studio", &roses];
+    placed(&b, &late).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(places(&all(&b).await), late, "and after more readings");
+    f.set(|f| {
+        f.threads.pop();
+        f.threads.iter_mut().zip(told).for_each(|(t, g)| t["group"] = g);
+    });
+    placed(&b, &want).await;
+
+    // The rule changes in a terminal, while T3 Code does not answer.
+    f.set(|f| f.down = true);
+    b.until("lost", |b| b["t3"]["state"] == "lost").await;
+    terminal(&dir, Change { title_spaces: to(&[("door", "studio")]), ..Default::default() });
+    placed(&b, &["Door>studio", "Frames>attic", "Lamp>studio", "[Plants]  Indoor ferns>studio", &roses]).await;
+    gone_from(&dir, "board.db", "Door").await;
+    terminal(&dir, Change { forget_group_spaces: true, ..Default::default() });
+    placed(&b, &["Door>studio", "Frames>studio", "Lamp>studio", "[Plants]  Indoor ferns>studio", &roses]).await;
+    f.set(|f| f.down = false);
+    b.until("back", |b| b["t3"]["state"] == "connected").await;
+    let want = ["Door>studio", "Frames>studio", "Lamp>studio", "[Plants]  Indoor ferns>studio", &roses];
+    placed(&b, &want).await;
+
+    // Nobody hears of a group, nor of what went to another space.
+    let mut said = String::new();
+    for path in ["/api/board?space=all", "/api/t3/projects", "/api/cards/t3-frames/history?space=studio"] {
+        said += &b.get(path).await.body;
+    }
+    b.send("POST", "/api/cards", json!({ "title": "Marker" })).await;
+    let heard = line.until("Marker").await;
+    assert!(!said.contains(WAS) && !said.contains("t3Group") && !heard.contains(WAS) && !heard.contains(MARK), "{said}\n{heard}");
+    let found = watch.found();
+    assert!(found.iter().all(|f| f.starts_with("space-garden.db")), "{found:?}");
+
+    // Without its space a rule is gone, and the next one in order decides.
+    b.app.access.delete_space("studio").unwrap();
+    placed(&b, &["Door>main", "Frames>main", "Lamp>main", "Marker>main", "[Plants]  Indoor ferns>garden", &roses]).await;
+}
+/// The command and the board follow a new rule at the same time. Whoever read the board between the two steps of the command hears again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pages_hear_twice_of_a_new_rule() {
+    let f = t3_code().await;
+    let b = board(Setup { t3: Some(f.port), background: true, ..Default::default() }).await;
+    connect(&b, &f).await;
+    let from = b.state().await["seq"].clone();
+    let mut line = Live::open(b.port, &format!("/api/live?since={from}"), "").await;
+    terminal(&b.dir.0, Change { titles: vec!["[private]".into()], ..Default::default() });
+    line.until("\"reset\"").await;
+    // Time for the reading that follows, which tells too.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    b.send("POST", "/api/cards", json!({ "title": "Marker" })).await;
+    line.until("Marker").await;
+    line.until("\"reset\"").await;
+}
+/// Waits until a file and the log beside it do not have this word.
+async fn gone_from(dir: &Path, file: &str, word: &str) {
+    let t = Instant::now();
+    while holding(dir, word).iter().any(|f| f.starts_with(file)) {
+        assert!(t.elapsed() < Duration::from_secs(10), "{word} is still in {file}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// When SQLite moves rows inside a page it may leave a copy of one where no row is, and `secure_delete` does not know of it. That is rare, so
 /// here a row goes without `secure_delete`, which leaves the same. Then any conversation that leaves has to take it along.
 type Way = (&'static str, fn(&Store));
 #[test]
 fn the_file_keeps_no_piece_of_what_left() {
     let t3 = |id: &str| Card { t3_project: Some(format!("of-{id}")), ..Card::new(format!("t3-{id}"), Source::T3, format!("Conversation {id}"), Column::Working) };
-    let ways: [Way; 4] = [
-        ("another rule", |s| s.leave_out(|c| c.id == "t3-b", false).unwrap()),
+    let ways: [Way; 3] = [
+        ("another rule", |s| assert_eq!(s.take_out(|c| c.id == "t3-b", false).unwrap().len(), 1)),
         ("not in the reading", |s| s.mirror(Source::T3, s.mirrored().unwrap().into_iter().filter(|c| c.id != "t3-b").collect()).unwrap()),
         ("left out of the reading", |s| s.let_go(&["t3-b".to_string()].into()).unwrap()),
-        ("its project", |s| assert_eq!(s.take_project("of-b").unwrap().len(), 1)),
     ];
     for (way, leave) in ways {
         let t = Temp::new();
@@ -311,12 +454,8 @@ fn each_one_that_leaves_is_told() {
     let s = Store::open(Some(&t.0.join(paths::DATABASE))).unwrap();
     s.mirror(Source::T3, ["a", "b", "c", "d", "e"].map(t3).into()).unwrap();
     let last = || s.board().unwrap()["seq"].as_i64().unwrap();
-    let ways: [Way; 4] = [
-        ("the first", |s| s.let_go(&["t3-a".to_string()].into()).unwrap()),
-        ("the second", |s| s.let_go(&["t3-b".to_string()].into()).unwrap()),
-        ("its project", |s| assert_eq!(s.take_project("of-c").unwrap().len(), 1)),
-        ("another rule", |s| s.leave_out(|c| c.id == "t3-d", false).unwrap()),
-    ];
+    let ways: [Way; 3] =
+        [("the first", |s| s.let_go(&["t3-a".to_string()].into()).unwrap()), ("the second", |s| s.let_go(&["t3-b".to_string()].into()).unwrap()), ("another rule", |s| assert_eq!(s.take_out(|c| c.id == "t3-d", false).unwrap().len(), 1))];
     for (way, leave) in ways {
         let before = last();
         leave(&s);

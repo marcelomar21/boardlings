@@ -1,5 +1,7 @@
 //! Several machines behind one made-up T3 Code. Their ids repeat on purpose: what tells them apart is only the machine.
 mod common;
+use boardlings::access::Access;
+use boardlings::leave_out::Change;
 use boardlings::{paths, spaces, util};
 use common::*;
 use serde_json::{json, Value};
@@ -330,6 +332,75 @@ async fn a_restart_keeps_what_does_not_answer() {
     });
     let b = board_in(dir, Setup { t3: Some(f.port), background: true, ..Default::default() }).await;
     until(&b, "only this one", |b| places(b) == ["near chat@->main"]).await;
+}
+
+/// What the title and the group say holds for a machine that does not answer, also after the board was closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_moves_only_what_a_new_rule_says() {
+    let f = three().await;
+    let to = |name: &str, space: &str| vec![(name.to_string(), space.to_string())];
+    f.at("m-attic", |m| m.threads[0]["group"] = json!({ "id": "g", "name": "Paint" }));
+    let b = board(Setup { t3: Some(f.port), ..Default::default() }).await;
+    studio(&b);
+    spaces::create(&b.dir.0, &b.app.access, "Garden").unwrap();
+    b.app.spaces.sync().unwrap();
+    b.app.access.change_leave_out(&Change { group_spaces: to("paint", "studio"), ..Default::default() }).unwrap();
+    let life = Life::of(&b);
+    sign_in(&b, &f).await;
+    let want = ["attic chat@Attic>studio", "barn chat@Barn>main", "near chat@->main"];
+    until(&b, "three in their places", |b| places(b) == want).await;
+    let dir = b.dir.clone();
+    life.end().await;
+    drop(b);
+    f.at("m-attic", |m| m.down = true);
+    let open = async |dir: &std::sync::Arc<Temp>| board_in(dir.clone(), Setup { t3: Some(f.port), ..Default::default() }).await;
+    let b = open(&dir).await;
+    assert_eq!(places(&all(&b).await), want, "before anybody answers");
+    let life = Life::of(&b);
+    // The groups were turned off there while the board was closed.
+    f.at("m-attic", |m| {
+        m.threads[0].as_object_mut().unwrap().remove("group");
+        m.threads[0]["title"] = json!("attic chat again");
+        m.down = false;
+    });
+    let again = ["attic chat again@Attic>studio", "barn chat@Barn>main", "near chat@->main"];
+    until(&b, "the group it had is still known", |b| places(b) == again).await;
+    f.at("m-attic", |m| m.threads[0]["title"] = json!("attic chat"));
+    until(&b, "read once more", |b| places(b) == want).await;
+    f.at("m-attic", |m| m.down = true);
+    until(&b, "one back, one lost", |b| card(b, "barn chat")["agent"]["state"] == "working" && card(b, "attic chat")["lostSince"].is_string()).await;
+    assert_eq!(places(&all(&b).await), want);
+    life.end().await;
+    drop(b);
+    // The rule changes with the board closed, and nobody answers when it opens.
+    f.set(|f| f.down = true);
+    {
+        let access = Access::open(Some(&dir.0.join(paths::DATABASE))).unwrap();
+        access.change_leave_out(&Change { group_spaces: to("Paint", "garden"), title_spaces: to("barn", "studio"), ..Default::default() }).unwrap();
+        spaces::leave_out(&dir.0, &access).unwrap();
+    }
+    // With the write-ahead log: what just arrived may still be only there, and what left must not be there either.
+    let holds = |file: &str, title: &str| {
+        let read = |end: &str| std::fs::read(dir.0.join(format!("{file}{end}"))).unwrap_or_default();
+        [read(""), read("-wal")].iter().any(|b| b.windows(title.len()).any(|w| w == title.as_bytes()))
+    };
+    assert!(!holds("board.db", "barn chat"), "it left the main space");
+    assert!(!holds("space-studio.db", "attic chat"), "it left Studio");
+    assert!(holds("space-garden.db", "attic chat") && holds("space-studio.db", "barn chat"), "each one arrived");
+    let want = ["attic chat@Attic>garden", "barn chat@Barn>studio", "near chat@->main"];
+    let b = open(&dir).await;
+    assert_eq!(places(&all(&b).await), want);
+    drop(b);
+    // The command stopped half way: the board that opens finishes it.
+    Access::open(Some(&dir.0.join(paths::DATABASE))).unwrap().change_leave_out(&Change { title_spaces: to("near", "studio"), ..Default::default() }).unwrap();
+    let b = open(&dir).await;
+    let want = ["attic chat@Attic>garden", "barn chat@Barn>studio", "near chat@->studio"];
+    assert_eq!(places(&all(&b).await), want);
+    f.set(|f| f.down = false);
+    let life = Life::of(&b);
+    until(&b, "back", |b| card(b, "near chat")["agent"]["state"] == "working").await;
+    assert_eq!(places(&all(&b).await), want);
+    life.end().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

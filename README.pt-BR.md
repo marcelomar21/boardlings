@@ -105,12 +105,12 @@ boardlings space rename studio "Gráfica"
 boardlings space delete studio                # pergunta antes; cartões e chaves vão junto
 ```
 
-Com dois ou mais, eles aparecem no topo do painel, com quantos cartões estão com você em cada um. **Tudo** junta os espaços, só para você: um agente nunca vê outro espaço, nem sabe que ele existe. Os cartões que você já tinha ficam no espaço principal. Em **T3 Code** você escolhe para onde vai cada projeto; os outros vão para o principal.
+Com dois ou mais, eles aparecem no topo do painel, com quantos cartões estão com você em cada um. **Tudo** junta os espaços, só para você: um agente nunca vê outro espaço, nem sabe que ele existe. Os cartões que você já tinha ficam no espaço principal. Em **T3 Code** você escolhe para onde vai cada projeto; os outros vão para o principal. `boardlings t3 route` também escolhe pelo começo do título ou pelo grupo: veja [em que espaço fica uma conversa](docs/t3-code.md#which-space-a-conversation-is-in) (em inglês).
 
 ## Privacidade
 
 - O painel só escuta em `127.0.0.1`: outros computadores não chegam a ele. Outras contas deste mesmo computador chegam: se ele é compartilhado, pare o painel e abra com `boardlings --require-key`.
-- Do T3 Code ele lê título, estado, datas, projeto, modelo e links de pull request de cada conversa. **Ele nunca lê suas mensagens.** Veja [docs/t3-code.md](docs/t3-code.md) (em inglês).
+- Do T3 Code ele lê título, estado, datas, projeto, grupo, modelo e links de pull request de cada conversa. **Ele nunca lê suas mensagens.** Veja [docs/t3-code.md](docs/t3-code.md) (em inglês).
 - Ele usa três ferramentas do T3 Code, para listar conversas, projetos e máquinas ligadas. Pede só acesso de leitura e recusa qualquer coisa além disso.
 - A chave de acesso fica em um arquivo que só você pode ler.
 - **O Boardlings não envia nada para fora**: sem telemetria e sem busca de atualização. Só com `--sign-in`, em um servidor, ele também pergunta ao provedor de contas que você escolheu quem está entrando. Um agente a quem você der uma chave pode ler o painel, e o que ele lê vai para onde esse agente mandar.

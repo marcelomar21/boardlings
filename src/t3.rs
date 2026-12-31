@@ -3,7 +3,7 @@
 //!
 //! T3 Code answers for the other machines the person linked to it, so one connection shows them all. Each of those is read on its own
 //! (`follow`), so that one that is slow or gone holds up nobody.
-use crate::access::{machine_in, project_in, project_key, Access, MAIN};
+use crate::access::{machine_in, project_key, Access, MAIN};
 use crate::client::{self, Answer, Bad, Line, Origin, Owner, Silence};
 use crate::leave_out::{space_in, Change, LeaveOut};
 use crate::paths;
@@ -38,6 +38,8 @@ const FAR_TIME: Duration = Duration::from_secs(30);
 const MACHINE_NAME: usize = 60;
 /// How long a conversation that was settled stays on the board. One that nobody settled has no such limit.
 const RECENT_S: i64 = 24 * 3600;
+/// A command that moves cards to where a new rule wants them is over by then.
+const SETTLED: Duration = Duration::from_secs(5);
 /// What the person is told when the other side was not trusted.
 fn distrust(s: Silence) -> Option<Notice> {
     match s {
@@ -185,6 +187,10 @@ struct Inner {
     /// What the boards were last cleaned by.
     rule: LeaveOut,
     machines: BTreeMap<String, Machine>,
+    /// The group each conversation was last known to have, by the id of its card. Only in memory. See `known_groups`.
+    groups: HashMap<String, String>,
+    /// When to tell the pages again about a rule that changed. See `T3::heed`.
+    tell_again: Option<Instant>,
     /// Linked, and more than `MACHINES`.
     left_out: usize,
     /// The list of machines arrived since the connection was made or the program started.
@@ -332,6 +338,23 @@ fn of_machine(key: &str, mut cards: Vec<Card>) -> Vec<Card> {
     }
     cards
 }
+/// T3 Code leaves `group` out of a conversation that has none, and out of all of them while its thread groups are turned off. When no
+/// conversation of a reading has it, nobody can tell which of the two it is. Then each one keeps the group it had: otherwise it would go to the
+/// space of its project, or to the main one, where others look.
+fn known_groups(rows: &[Value], cards: &mut [Card], groups: &mut HashMap<String, String>) {
+    let says = rows.iter().any(|r| r.get("group").is_some());
+    for c in cards {
+        match &c.t3_group {
+            Some(g) => {
+                groups.insert(c.id.clone(), g.clone());
+            }
+            None if says => {
+                groups.remove(&c.id);
+            }
+            None => c.t3_group = groups.get(&c.id).cloned(),
+        }
+    }
+}
 fn id_at(key: &str, id: String) -> String {
     if key.is_empty() {
         id
@@ -368,6 +391,7 @@ impl Inner {
     fn forget_machines(&mut self) {
         self.projects.clear();
         self.machines.clear();
+        self.groups.clear();
         self.hidden = Hidden::default();
         (self.me, self.unsure, self.cards, self.left_out, self.listed) = (None, false, None, 0, false);
     }
@@ -385,8 +409,8 @@ impl T3 {
         let mut rule = access.leave_out()?;
         // An earlier version, which does not know what to leave out, may have used this folder in between.
         if rule.any() {
-            if let Err(e) = spaces.each(|s| s.store.leave_out(|c| rule.takes(c), false)) {
-                only_log(e)?;
+            let all = spaces.place(&rule, false).or_else(|e| only_log(e).map(|()| false))?;
+            if !all {
                 // Then the first reading does it.
                 rule = LeaveOut::default();
             }
@@ -405,10 +429,13 @@ impl T3 {
         }
         let (home, me) = (access.home()?, saved.as_ref().map_or(Ok(None), |s| access.connected(&s.token))?);
         // What the other machines said the last time. Whoever does not answer now stays as it was, and one that was unlinked goes with the list.
-        let (machines, seen) = (Mutex::new(BTreeMap::new()), access.seen()?);
+        let (machines, groups, seen) = (Mutex::new(BTreeMap::new()), Mutex::new(HashMap::new()), access.seen()?);
         spaces
             .each(|s| {
                 for c in s.store.mirrored()? {
+                    if let Some(g) = &c.t3_group {
+                        lock(&groups).insert(c.id.clone(), g.clone());
+                    }
                     let key = c.t3_project.as_deref().map_or("", machine_in);
                     let id = if key.is_empty() { home.as_deref() } else { Some(key) };
                     // Without knowing who is connected, what is at home is taken for it.
@@ -425,10 +452,28 @@ impl T3 {
                 Ok(())
             })
             .or_else(only_log)?;
-        let machines = machines.into_inner().unwrap_or_default();
+        let (machines, groups) = (machines.into_inner().unwrap_or_default(), groups.into_inner().unwrap_or_default());
         let status = Status { state: if saved.is_some() { Link::Connecting } else { Link::NotFound }, origin: origin.as_ref().map(Origin::to_string), since: Some(util::now()), threads: 0, message: None, code: None };
-        let inner =
-            Inner { status, counts: HashMap::new(), projects: BTreeMap::new(), me, unsure: false, home, cards: None, hidden: Hidden::default(), rule, machines, left_out: 0, listed: false, origin, saved, turn: 0, pending: HashMap::new() };
+        let inner = Inner {
+            status,
+            counts: HashMap::new(),
+            projects: BTreeMap::new(),
+            me,
+            unsure: false,
+            home,
+            cards: None,
+            hidden: Hidden::default(),
+            rule,
+            machines,
+            groups,
+            tell_again: None,
+            left_out: 0,
+            listed: false,
+            origin,
+            saved,
+            turn: 0,
+            pending: HashMap::new(),
+        };
         Ok(Self { config, spaces, access, inner: Mutex::new(inner), wake: Notify::new(), turned: Notify::new() })
     }
     /// What a space may know: the number of conversations is its own. `None` counts them all.
@@ -509,7 +554,7 @@ impl T3 {
     pub fn follow_rule(&self) -> Res<()> {
         let rule = self.access.leave_out()?;
         let mut i = lock(&self.inner);
-        if rule.same(&i.rule) {
+        if rule.same(&i.rule) && i.tell_again.is_none_or(|t| t > Instant::now()) {
             return Ok(());
         }
         self.catch_up(&mut i)
@@ -519,15 +564,20 @@ impl T3 {
         self.wake.notify_one();
         self.recount(i)
     }
-    /// Takes what the person leaves out from what was read and, when that changed, from the boards. Nothing goes to a board before this.
+    /// Takes what the person leaves out from what was read. When the rule changed, the boards follow it too. Nothing goes to a board before this.
     fn heed(&self, i: &mut Inner) -> Res<()> {
         let rule = self.access.leave_out()?;
         sift(i.cards.as_mut().unwrap_or(&mut vec![]), &mut i.hidden, &rule);
         i.machines.values_mut().for_each(|m| sift(&mut m.cards, &mut m.hidden, &rule));
-        if !rule.same(&i.rule) {
-            for s in self.spaces.all()?.0 {
-                s.store.leave_out(|c| rule.takes(c), true)?;
-            }
+        if i.unsure {
+            i.cards.iter_mut().for_each(|l| l.retain(|c| rule.sure(c)));
+        }
+        // The command that changed the rule moves the cards too. A page that reads the board between its two steps misses the ones that were
+        // nowhere at that moment, so the pages are told once more when it is surely over.
+        let changed = !rule.same(&i.rule);
+        if changed || i.tell_again.is_some_and(|t| t <= Instant::now()) {
+            self.spaces.place(&rule, true)?;
+            i.tell_again = changed.then(|| Instant::now() + SETTLED);
         }
         i.rule = rule;
         Ok(())
@@ -560,9 +610,10 @@ impl T3 {
             return fail(503, "storage", "A space did not open, so nothing was changed.");
         }
         self.access.send_project(project, space)?;
-        let mut cards = vec![];
+        // Those that a title or a group sends somewhere else stay there.
+        let (rule, mut cards) = (self.access.leave_out()?, vec![]);
         for s in open.iter().filter(|s| s.id != space) {
-            cards.append(&mut s.store.take_project(project)?);
+            cards.append(&mut s.store.take_out(|c| c.t3_project.as_deref() == Some(project) && rule.space_of(c) == Some(space), false)?);
         }
         to.store.adopt(&cards)?;
         if left {
@@ -581,7 +632,7 @@ impl T3 {
             let now = util::now_s();
             cards.extend(i.machines.values().flat_map(|m| m.shown(now)));
             let hidden = i.machines.values().map(|m| &m.hidden).chain([&i.hidden]).flat_map(|h| h.subagents.iter().chain(&h.out)).cloned().collect();
-            let counts = self.deal(cards, hidden)?;
+            let counts = self.deal(&i.rule, cards, hidden)?;
             // `boardlings t3 leave-out` does not wait for this lock, so the rule may have changed meanwhile.
             if self.access.leave_out()?.same(&i.rule) {
                 return Ok(counts);
@@ -595,14 +646,16 @@ impl T3 {
         });
         self.set(i, Link::Connected, counts, None);
     }
-    /// Puts each conversation in the space of its project, and only there. Those in `hidden` leave every space, if they ever were in one.
+    /// Puts each conversation in the space that the rule says, and only there. Those in `hidden` leave every space, if they ever were in one.
     /// Returns how many each space has.
-    fn deal(&self, cards: Vec<Card>, hidden: HashSet<String>) -> Res<HashMap<String, usize>> {
-        let to = self.access.projects()?;
+    fn deal(&self, rule: &LeaveOut, cards: Vec<Card>, mut hidden: HashSet<String>) -> Res<HashMap<String, usize>> {
         let (open, bad) = self.spaces.all()?;
         let mut hands: HashMap<&str, Vec<Card>> = HashMap::new();
         for c in cards {
-            let space = c.t3_project.as_ref().and_then(|p| to.get(p)).map_or(MAIN, String::as_str);
+            let Some(space) = rule.space_of(&c) else {
+                hidden.insert(c.id);
+                continue;
+            };
             // The conversations of a space that did not open wait for it: no other space gets them.
             if !bad.iter().any(|b| b == space) {
                 hands.entry(space).or_default().push(c);
@@ -930,7 +983,7 @@ impl T3 {
                     self.drop_token(&mut i);
                     // It may have emptied the spaces already, and then nothing here would tell the open pages.
                     let _ = self.purge();
-                    let _ = self.spaces.each(|s| s.store.leave_out(|_| true, true));
+                    let _ = self.spaces.each(|s| s.store.take_out(|_| true, true).map(drop));
                     self.set(&mut i, Link::Found, HashMap::new(), None);
                 }
                 let origin = i.saved.as_ref().and_then(|s| Origin::parse(&s.origin));
@@ -1002,7 +1055,7 @@ impl T3 {
             Err(t @ (Trouble::Refused | Trouble::Untrusted | Trouble::Stranger | Trouble::Unproven)) => return Err(t),
             // Nobody else has rules yet, so there is nothing to mistake. It says who it is when it can.
             Err(_) if o.local() && i.home.is_none() => String::new(),
-            // The other machines do not hold up this one. What could go to a space of somebody else waits: see `sure`.
+            // The other machines do not hold up this one. What could go to a space of somebody else waits: see `LeaveOut::sure`.
             Err(_) => {
                 (i.me, i.unsure) = (Some(format!("@{o}")), true);
                 return Ok(());
@@ -1013,13 +1066,6 @@ impl T3 {
         }
         i.me = Some(me);
         Ok(())
-    }
-    /// The conversations that may be shown before it is known whose they are: those of a project that no machine has a rule for, or that the
-    /// person placed since. Any of the others could end up in a space that is not its own.
-    fn sure(&self, cards: Vec<Card>) -> Vec<Card> {
-        let Ok(to) = self.access.projects() else { return vec![] };
-        let ruled: HashSet<&str> = to.keys().map(|k| project_in(k)).collect();
-        cards.into_iter().filter(|c| c.t3_project.as_deref().is_none_or(|p| to.contains_key(p) || !ruled.contains(project_in(p)))).collect()
     }
     /// Takes in the list of machines. The caller looks at `turn`.
     fn learn(&self, i: &mut Inner, l: Links) -> Result<(), Trouble> {
@@ -1177,12 +1223,14 @@ impl T3 {
             return;
         }
         let key = i.key(id).to_string();
-        let Some(m) = i.machines.get_mut(id) else { return };
+        let Inner { machines, groups, .. } = &mut *i;
+        let Some(m) = machines.get_mut(id) else { return };
         match got {
             Ok(rows) => {
                 *fails = 0;
                 let (cards, subagents) = read_rows(&rows, projects, util::now_s());
                 m.cards = of_machine(&key, cards);
+                known_groups(&rows, &mut m.cards, groups);
                 m.hidden = Hidden { subagents: subagents.into_iter().map(|id| id_at(&key, id)).collect(), out: HashSet::new() };
                 m.projects = by_key(&key, projects);
                 let now = Some(util::now());
@@ -1217,9 +1265,10 @@ impl T3 {
                 *fails = 0;
                 let key = i.me.as_deref().map(|me| i.key(me).to_string()).unwrap_or_default();
                 let (cards, subagents) = read_rows(&rows, projects, util::now_s());
-                let cards = of_machine(&key, cards);
+                let mut cards = of_machine(&key, cards);
+                known_groups(&rows, &mut cards, &mut i.groups);
                 i.hidden = Hidden { subagents: subagents.into_iter().map(|id| id_at(&key, id)).collect(), out: HashSet::new() };
-                i.cards = Some(if i.unsure { self.sure(cards) } else { cards });
+                i.cards = Some(cards);
                 i.projects = by_key(&key, projects);
                 self.show(&mut i);
                 // A large T3 Code is read less often, so reading never takes more than a tenth of the time.
@@ -1616,6 +1665,7 @@ fn read_rows(rows: &[Value], projects: &HashMap<String, String>, now: i64) -> (V
         let mut c = Card::new(card_id.clone(), Source::T3, title.unwrap_or("Untitled".into()), column);
         (c.untitled, c.resting) = (untitled, resting);
         c.t3_project = r["projectId"].as_str().filter(|p| !p.is_empty()).map(String::from);
+        c.t3_group = first(&r["group"], &["name"]).map(|g| clip(&g, 200));
         c.project = r["projectId"].as_str().and_then(|p| projects.get(p)).map(|n| clip(n, 80));
         c.link = r["link"].as_str().and_then(util::web_link);
         c.reason = reason;
