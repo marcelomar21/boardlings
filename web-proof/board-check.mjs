@@ -282,6 +282,47 @@ const CHECKS = [
     return [light.filter(([out]) => out === "true").length >= 4 && flat(light, "brightness") && flat(dark, "invert(1)") && whole(light),
       `${light.filter(([out]) => out === "true").length} pieces are out: filter "${light.find(([out]) => out === "true")[1]}" at ${light.find(([out]) => out === "true")[2]}, in the dark "${dark.find(([out]) => out === "true")[1]}" at ${dark.find(([out]) => out === "true")[2]}; who is at home keeps its colors: ${whole(light)}`];
   }],
+  ["19 approve all of several spaces: they stay together, in the order they had, also after the answer", "full", DESK, async (p) => {
+    const ids = await p.run(() => [...document.querySelectorAll('.column[data-column="ready"] .card')].map((el) => el.dataset.id));
+    const { before, frames } = await trace(p, ids, 3800, CLICK(".approve-all"));
+    const top = () => p.run((n) => [...document.querySelectorAll('.column[data-column="done"] .card')].slice(0, n).map((el) => el.dataset.id), ids.length);
+    await calm(p);
+    const seen = ids.map((id, i) => i).filter((i) => before[i][1] < 900), jump = Math.max(...seen.map((i) => trip(frames, i, before[i]).jump));
+    const kept = (await top()).join() === ids.slice(0, (await top()).length).join();
+    await p.go(await p.run(() => location.href)); await ready(p); await calm(p);
+    const again = await top(), same = again.join() === ids.slice(0, again.length).join(), spaces = new Set(ids.map((id) => id.split("/")[0])).size;
+    return [spaces === 3 && kept && same && jump < 90, `${ids.length} cards of ${spaces} spaces; on top of Shipped in the order of Ready: ${kept}, and after a reload: ${same}; biggest step in a frame ${jump} px`];
+  }],
+  ["20 a card whose new place is out of sight goes to that edge", "full", DESK, async (p) => {
+    await p.run(() => scrollTo(0, 1000));
+    await sleep(200);
+    const id = await p.run(() => [...document.querySelectorAll('.column[data-column="ready"] .card')].find((el) => { const r = el.getBoundingClientRect(); return r.top > 150 && r.bottom < innerHeight; })?.dataset.id);
+    const { frames } = await trace(p, [id], 1800, CLICK(`.card[data-id="${id}"] [data-part="approve"]`));
+    const flying = frames.map((f) => f[1]).filter((s) => s && s[3] === "fixed"), left = flying.length ? flying[flying.length - 1][0] - flying[0][0] : 0;
+    return [flying.length > 20 && left > 200, `${id} is on a trip for ${flying.length} frames and goes ${left} px to the right`];
+  }],
+  ["21 when an approval fails the keyboard is back on what was pressed", "normal", DESK, async (p, board) => {
+    const said = [];
+    for (const selector of ['.card[data-id="main/c-13"] [data-part="approve"]', ".approve-all"]) {
+      board.knobs.approve = 503;
+      await p.run((s) => { const el = document.querySelector(s); el.focus(); el.click(); }, selector);
+      await p.until("the notice", () => document.querySelector(".toast.bad"));
+      await sleep(150);
+      said.push(await p.run((s) => document.activeElement === document.querySelector(s), selector));
+      await calm(p);
+    }
+    return [said.every(Boolean), `one card: ${said[0]}; all of them: ${said[1]}`, /503/];
+  }],
+  ["22 on a phone, the line of the crew goes to the lane its agents are in", "t3", PHONE, async (p) => {
+    const seen = [];
+    for (const from of ["ready", "next"]) {
+      await p.click(`.tab[data-view="${from}"]`); await sleep(150);
+      await p.click("#crew-calls"); await sleep(250);
+      seen.push(await p.run(() => document.body.dataset.view));
+      await p.click("#crew-calls"); await sleep(150);
+    }
+    return [seen.every((x) => x === "working"), `from Ready it shows "${seen[0]}", from To do "${seen[1]}"`];
+  }],
   ["with less motion, approving all still moves them, at once", "normal", { ...DESK, still: true }, async (p) => {
     await p.click(".approve-all");
     await sleep(200);

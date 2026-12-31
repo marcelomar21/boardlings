@@ -156,7 +156,7 @@ const MAKE = { normal, t3, full, empty: nothing, error: nothing, offline: normal
 // ---------- the board ----------
 export async function start({ scene = "normal", port = 0, story = true } = {}) {
   let name, it, seq, lines = new Set(), timers = [], playing = false, approved = 0;
-  const knobs = { pulse: 0 }; // `pulse`: the status the last 24 hours answer with instead of the numbers, for a look at a board that fails there
+  const knobs = { pulse: 0, approve: 0 }; // `approve`: the status an approval fails with. `pulse`: the status the last 24 hours answer with instead of the numbers, for a look at a board that fails there
   const clear = () => { for (const timer of timers.splice(0)) clearTimeout(timer); playing = false; };
   function set(to) {
     clear();
@@ -221,13 +221,14 @@ export async function start({ scene = "normal", port = 0, story = true } = {}) {
   /** Approves, or takes the approval away. A card that is not there, or not done, is left as it is. */
   function approve(space, ids, back) {
     const changed = [], at = new Date().toISOString(); // one moment for all that were approved together
-    for (const id of Array.isArray(ids) ? ids : []) {
-      const c = find(id, space);
+    for (const asked of Array.isArray(ids) ? ids : []) {
+      // Of every space at once, an id has its space in front.
+      const cut = space === "all" ? String(asked).indexOf("/") : -1, home = cut < 0 ? space : asked.slice(0, cut), c = find(asked.slice(cut + 1), home);
       if (!c || c.column !== "done" || c.resting || !!c.ready === back) continue;
       touch(c, { ready: back || undefined, approvedAt: back ? undefined : at });
       approved += back ? -1 : 1;
-      changed.push(c);
-      emit(space, { type: "moved", card: c, before: { column: "done" } });
+      changed.push({ ...c, space: home });
+      emit(home, { type: "moved", card: c, before: { column: "done" } });
     }
     return changed;
   }
@@ -260,7 +261,8 @@ export async function start({ scene = "normal", port = 0, story = true } = {}) {
       return begin();
     }
     if (path === "/api/pulse") return knobs.pulse ? fail(res, knobs.pulse, knobs.pulse === 404 ? "not_found" : "busy") : send(res, 200, { hours: hours() });
-    if (path === "/api/approve" && space !== "all") return send(res, 200, { cards: approve(space, body.ids, req.method === "DELETE") });
+    if (path === "/api/approve" && knobs.approve) return fail(res, knobs.approve, "busy");
+    if (path === "/api/approve") return send(res, 200, { cards: approve(space, body.ids, req.method === "DELETE") });
     if (path === "/api/archive") return send(res, 200, req.method === "GET" ? { total: 0, cards: [] } : { archived: 0 });
     if (path === "/api/rules") return send(res, 200, it.rules[space] || RULES);
     if (path === "/api/t3/projects") return send(res, 200, { projects: [], machines: [], leftOut: 0, leaveOut: { titles: [], onlyLive: false, conversations: 0 } });

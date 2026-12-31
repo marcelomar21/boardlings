@@ -48,6 +48,7 @@ export const S = {
   homing: new Set(), // agents whose piece is on its way home by itself
   pressed: null, opened: null, // the card under a finger or the mouse button, and the one open in the panel
   own: null, // the card the person has just changed: it goes to its new place at once
+  sent: new Map(), // when each card was approved from this page, by its clock: the answer does not reshuffle Shipped in the middle of a trip
 };
 const PAGE = 40, FEW = 10; // FEW: of what is done, until the person asks for all
 const TAGS = 2; // tags on a closed card
@@ -102,12 +103,13 @@ export function says(card, search) {
   return words.every((word) => text.includes(word));
 }
 const time = (iso) => Date.parse(iso) || 0;
+const shipped = (card) => time(S.sent.get(card.id) || shippedAt(card));
 /** When a card was shipped: when somebody approved it. A card from before there were approvals only says when it was finished. */
 export const shippedAt = (card) => card.approvedAt || card.doneAt || card.updatedAt;
 function cardsIn(id) {
   const list = [...S.cards.values()].filter((card) => lane(card) === id && matches(card));
   // What was approved together keeps the order it had in Ready.
-  if (id === "done") return list.sort((a, b) => time(shippedAt(b)) - time(shippedAt(a)) || time(b.doneAt || b.updatedAt) - time(a.doneAt || a.updatedAt) || (a.id < b.id ? -1 : 1));
+  if (id === "done") return list.sort((a, b) => shipped(b) - shipped(a) || time(b.doneAt || b.updatedAt) - time(a.doneAt || a.updatedAt) || (a.id < b.id ? -1 : 1));
   // What just got ready lands on top, where its arrival is seen. The card in use keeps its place meanwhile: see `steady`.
   if (id === "ready") return list.sort((a, b) => time(b.doneAt || b.updatedAt) - time(a.doneAt || a.updatedAt) || (a.id < b.id ? -1 : 1));
   const day = today(), rank = new Map(list.map((card) => [card, id === "working" ? company(card) : card.column === "you" ? urgency(card, day) : "9"])), order = (a, b) => (rank.get(a) === rank.get(b) ? 0 : rank.get(a) < rank.get(b) ? -1 : 1);
@@ -370,7 +372,7 @@ export function seen(el) {
 }
 
 const PEEK = 92; // how much of a card that starts out of sight shows at the edge of the window
-/** Where the trip of a card starts: its place, or the edge of the window in its lane when it is above or below what is in sight,
+/** Where the trip of a card starts, or ends: its place, or the edge of the window in its lane when it is above or below what is in sight,
  *  or not on the page yet. Null where the lane itself is not on the screen. */
 export function comesFrom(id, where) {
   const el = cardEl(id), r = el && el.getBoundingClientRect(), box = !r?.width && nodes.columns.get(where)?.el.getBoundingClientRect();
@@ -566,13 +568,13 @@ function crewEdges() {
   if (more.textContent !== text) { more.textContent = text; more.title = t("crewMore", { n: past }); }
 }
 /** On a phone one lane shows at a time: when a filter leaves the one in sight empty, the first lane with something in it shows. */
-function inSight() {
-  if (!isPhone() || !(S.needs || S.agent) || cardsIn(S.view).length) return;
-  const first = LANES.find((x) => cardsIn(x.id).length);
+function inSight(best) {
+  if (!isPhone() || !(S.needs || S.agent) || (!best && cardsIn(S.view).length)) return;
+  const first = LANES.find((x) => x.id === best && cardsIn(best).length) || LANES.find((x) => cardsIn(x.id).length);
   if (first) show(first.id);
 }
-/** Leaves on the board only what needs the person, or everything again. */
-function onlyNeeds(on) { S.needs = on; render(); inSight(); }
+/** Leaves on the board only what needs the person, or everything again. `best`: the lane to show first on a phone. */
+function onlyNeeds(on, best) { S.needs = on; render(); inSight(best); }
 
 // ---------- what is going on, in four numbers ----------
 const STATS = ["shipped", "working", "ready", "you"];
@@ -786,7 +788,8 @@ export function toast(text, { bad = false, action = null, focus = false, back = 
   const end = () => { if (el.isConnected && el.matches(":focus-within, :hover")) timer = setTimeout(end, 2000); else leave(); };
   if (button) { el.append(button); el.addEventListener("keydown", (event) => { if (event.key === "Escape") { event.stopPropagation(); clearTimeout(timer); leave(); } }); }
   // Inside the open dialog, otherwise the rest of the page is inert and the notice could not be reached.
-  (document.querySelector("dialog[open]") || document.body).append(byId("toasts"));
+  const place = document.querySelector("dialog[open]") || document.body, box = byId("toasts");
+  if (box.parentNode !== place) place.append(box); // putting it where it already is would take the keyboard off an older notice
   byId("toasts").append(el);
   let timer = setTimeout(end, action ? 9000 : 5000);
   if (button && focus) button.focus({ preventScroll: true });
@@ -820,7 +823,7 @@ export function mount(actions) {
   for (const column of LANES) columnNode(column);
   show("next");
   byId("resting").addEventListener("click", () => act.resting(""));
-  byId("crew-calls").addEventListener("click", () => onlyNeeds(!S.needs));
+  byId("crew-calls").addEventListener("click", () => onlyNeeds(!S.needs, "working")); // it counts agents, and that is where they are
   const crew = byId("agent-list"), point = (event) => { const id = event.type === "pointerleave" || event.type === "focusout" ? null : event.target.closest?.(".agent")?.dataset.agent ?? null; if (id !== pointed) { pointed = id; renderAgents(); } };
   for (const name of ["pointerover", "pointerleave", "focusin", "focusout"]) crew.addEventListener(name, point);
   let edging = 0;

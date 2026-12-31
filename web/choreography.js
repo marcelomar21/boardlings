@@ -298,9 +298,10 @@ export function halt(card) {
  * first hops from there onto the card, where the card still is.
  * With `after`, the card waits that long where it was before it leaves, so
  * cards that go together leave one after the other. With `emerge`, it comes
- * into sight first: it started where nobody could see it.
+ * into sight first: it started where nobody could see it. With `sink`, its
+ * new place is out of sight: `to` is the edge on that side, where it fades.
  */
-export function carry(card, from, to, characterEl, { home = null, after = 0, emerge = false } = {}) {
+export function carry(card, from, to, characterEl, { home = null, after = 0, emerge = false, sink = false } = {}) {
   return queued(card, async (run) => {
     // Whatever else was moving it, a neighbour making room for one, would show over the place it leaves from.
     for (const motion of card.getAnimations()) motion.cancel();
@@ -319,7 +320,7 @@ export function carry(card, from, to, characterEl, { home = null, after = 0, eme
     const unpin = pin(card, b);
     pose(card, { x: dx, y: dy });
     // Its place may move while it is on its way: the page scrolls, or the line it is headed for changes. It lands where its place is by then.
-    const drift = () => { const now = unpin.slot.getBoundingClientRect(); return now.width ? [now.left - b.left, now.top - b.top] : [0, 0]; };
+    const drift = () => { if (sink) return [0, 0]; const now = unpin.slot.getBoundingClientRect(); return now.width ? [now.left - b.left, now.top - b.top] : [0, 0]; };
 
     if (piece) {
       piece.dataset.blBusy = "";
@@ -374,6 +375,8 @@ export function carry(card, from, to, characterEl, { home = null, after = 0, eme
       }
     }, shove);
 
+    if (sink && !still()) await run(180, (e) => { card.style.opacity = String(1 - e); }, outCubic);
+    card.style.opacity = "";
     unpin();
     pose(card, { s: 1.03 });
     if (pushed) pose(piece, { x: ox, y: oy, r: heading * 4 });

@@ -151,7 +151,7 @@ function showAll(items, quiet = false) {
   S.glide = calm && plans.some(({ card, old, moved, busy, acts }) => (acts || !busy) && (!old || moved || card.column === "you" || old.column !== card.column || old.stays || old.agent?.state !== card.agent?.state));
   render();
   S.glide = false;
-  for (const plan of plans) if (plan.acts) plan.spot = seen(cardEl(plan.card.id)); // all of them, before the first one is taken out of the flow
+  for (const plan of plans) if (plan.acts) { const el = cardEl(plan.card.id); plan.spot = seen(el) || (el && plan.moved && plan.from && !plan.from.edge ? comesFrom(plan.card.id, plan.to) : null); } // all of them, before the first one is taken out of the flow
   let turn = 0;
   for (const { card, type, dropped, old, to, moved, arrives, acts, from, spot } of plans) {
     if (acts) {
@@ -161,7 +161,7 @@ function showAll(items, quiet = false) {
         const home = arrives && moved && from && !dropped && S.agents.has(card.agent.id) ? agentSpot(card.agent.id) : null;
         const after = moved && from ? Math.min(turn++, 10) * STAGGER : 0;
         if (moved && cardEl(card.id).dataset.blOutcome) gestures.clearMark(cardEl(card.id));
-        if (moved && from) steps.push((el) => gestures.carry(el, from, spot, piece, { home, after, emerge: !!from.edge }));
+        if (moved && from) steps.push((el) => gestures.carry(el, from, spot, piece, { home, after, emerge: !!from.edge, sink: !!spot.edge }));
         if (!old || moved) steps.push((el) => gestures.settle(el, piece));
         if (moved && to === "done") steps.push((el) => gestures.complete(el)); // the seal is the approval
         else if (moved && to === "ready") steps.push((el) => gestures.cheer(el));
@@ -321,7 +321,12 @@ const actions = {
       byId("head-ready").focus({ preventScroll: true });
       if (await sent && await pass(cards.map((card) => S.cards.get(card.id)).filter(Boolean), true)) toast(t("approvedBack", { n }));
     } } });
-    if (!(await sent)) note.remove();
+    if (!(await sent)) {
+      const had = note.contains(document.activeElement);
+      note.remove();
+      // The keyboard goes back to what was pressed.
+      if (had) ((n > 1 ? document.querySelector(".approve-all:not([hidden])") : cardEl(cards[0].id)?.querySelector('[data-part="approve"]')) || byId("head-ready")).focus({ preventScroll: true });
+    }
     return sent;
   },
   async toggleDone(id) {
@@ -380,21 +385,22 @@ const actions = {
   async t3Disconnect() { const answer = await source.ask("POST", "/api/t3/disconnect"); await load(); return answer; },
 };
 const clean = (values) => Object.fromEntries(Object.entries(values).filter(([, value]) => value != null && value !== ""));
-/** Approves `cards`, or with `back` takes the approval away. The page shows it first; each space is asked on its own, since an id is of one space. */
+/** Approves `cards`, or with `back` takes the approval away. The page shows it first. One request for all of them, whatever their spaces, so they have
+ *  one moment. */
 async function pass(cards, back, dropped) {
   const live = cards.filter((card) => S.cards.has(card.id)), at = new Date(Date.now() + S.skew).toISOString(); // the others left meanwhile
   const before = new Map(live.map((card) => [card.id, S.cards.get(card.id)]));
   const guess = new Map(live.map((card) => [card.id, { ...card, ready: back || undefined, approvedAt: back ? undefined : at }]));
+  for (const { id } of live) { if (back) S.sent.delete(id); else S.sent.set(id, at); }
   S.own = live.length === 1 ? live[0].id : null;
   try { showAll([...guess.values()].map((card) => ({ card, type: "moved", dropped: live.length === 1 ? dropped : undefined })), true); } finally { S.own = null; }
   try {
-    for (const space of new Set(live.map((card) => card.space))) {
-      const answer = await source.ask(back ? "DELETE" : "POST", inTheSpace("/api/approve", space), { ids: live.filter((card) => card.space === space).map((card) => card.own) });
-      showAll((answer?.cards || []).map((card) => ({ card: cardIn(card, space), type: "moved" })), true);
-    }
+    const answer = await source.ask(back ? "DELETE" : "POST", inTheSpace("/api/approve", "all"), { ids: live.map((card) => card.id) });
+    showAll((answer?.cards || []).map((card) => ({ card: cardIn(card, card.space), type: "moved" })), true);
     beatSoon();
     return true;
   } catch (error) {
+    if (!back) for (const { id } of live) S.sent.delete(id);
     showAll([...before].filter(([id, card]) => card && S.cards.get(id) === guess.get(id)).map(([, card]) => ({ card, type: "moved" })), true);
     if (error.status === 401) status("locked");
     else if (error.status === 409) load();
