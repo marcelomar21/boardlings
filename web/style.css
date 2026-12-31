@@ -26,46 +26,114 @@
 .bar p { flex: 1 1 300px; text-wrap: pretty; }
 
 /* ---------- layout ---------- */
-.body { display: grid; grid-template-columns: 208px minmax(0, 1fr); gap: 12px; padding: 0 24px 40px; align-items: start; }
-.agents { background: var(--sunk); border-radius: 16px; padding: 12px; position: sticky; top: 12px; max-height: calc(100dvh - 24px); overflow-y: auto; scrollbar-width: thin; }
-.agents h2 { font-size: 13.5px; padding: 2px 4px 8px; }
-.agents > .quiet { padding: 0 4px; }
-.agent { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; align-items: start; width: 100%; padding: 8px 6px; border: 0; border-radius: 10px; background: none; text-align: left; }
-/* Who works is the one to look at. The box of a piece is mostly air at the sides, so its lane is narrower. */
-.busy .agent { grid-template-columns: 44px minmax(0, 1fr); gap: 6px; align-items: center; }
-.busy .agent > .bl { margin-inline: -6px -14px; }
-.busy .agent-name { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.25; overflow-wrap: anywhere; }
+.body { display: grid; grid-template-columns: 252px minmax(0, 1fr); gap: 12px; padding: 0 24px 40px; align-items: start; }
+/* Beside the lanes: what is going on, who is here and the last day. It stays in sight while the lanes scroll, and scrolls by itself when it is taller than the window. */
+.side { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-content: start; position: sticky; top: 12px; max-height: calc(100dvh - 24px); overflow-y: auto; scrollbar-width: thin; }
+
+/* ---------- four numbers ---------- */
+#stat-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.stat { display: grid; gap: 2px; align-content: start; width: 100%; min-height: 62px; padding: 9px 12px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--ink); text-align: left; }
+.stat-n { font-size: 26px; font-weight: 700; line-height: 1.05; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.stat-name { font-size: 12.5px; font-weight: 600; line-height: 1.25; color: var(--muted); }
+button.stat:hover:not(:disabled) { border-color: var(--edge); }
+button.stat:disabled { cursor: default; }
+[data-stat="you"][data-some="true"] .stat-n, [data-stat="you"][data-some="true"] .stat-name { color: var(--accent); }
+[data-stat="you"][data-some="true"] .stat { border-color: var(--accent); }
+.stat[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); }
+[data-stat="you"] .stat[aria-pressed="true"] .stat-n, [data-stat="you"] .stat[aria-pressed="true"] .stat-name { color: var(--surface); }
+
+/* ---------- the crew ---------- */
+.agents { background: var(--sunk); border-radius: 16px; padding: 12px 8px 8px; }
+.agents-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; padding: 0 6px 6px; }
+.agents h2 { font-size: 13.5px; }
+.agents-top .stored-open { margin: -6px -4px; min-height: 32px; }
+.agents > .quiet { padding: 2px 6px 6px; }
+/* A long crew scrolls in its own box, so the last day below stays on the first screen. */
+#agent-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; max-height: max(212px, calc(100dvh - 540px)); overflow-y: auto; scrollbar-width: thin; overscroll-behavior: contain; }
+.agent { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; align-content: start; gap: 2px; width: 100%; padding: 8px 3px 7px; border: 0; border-radius: 12px; background: none; color: var(--ink); text-align: center; }
 .agent:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
 .agent[aria-pressed="true"] { background: var(--surface); box-shadow: inset 0 0 0 1.5px var(--ink); }
-.agent-text { display: grid; grid-template-columns: minmax(0, 1fr); }
-.agent-name { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.agent-state { display: flex; align-items: baseline; gap: 4px; font-size: 12.5px; color: var(--muted); }
-.agent-state .icon { width: 12px; height: 12px; }
-.agent-machine { font-size: 12.5px; line-height: 1.35; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The place of a piece, and the ring around it. An arc is what the agent said. Dots mean at work, how far is not known. */
+.ring { position: relative; display: grid; place-items: center; width: 52px; height: 52px; margin-bottom: 2px; }
+.ring-art { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.ring-track, .ring-arc { fill: none; stroke-width: 3; }
+.ring-track { stroke: var(--line); }
+.ring-arc { stroke: var(--wood); stroke-linecap: round; transition: stroke-dasharray .5s ease; }
+.ring:not([data-ring="known"]) .ring-arc { visibility: hidden; }
+.ring[data-ring="known"] .ring-track { stroke: color-mix(in srgb, var(--wood) 28%, var(--line)); }
+.ring[data-ring="unknown"] .ring-track { stroke: var(--wood); stroke-linecap: round; stroke-dasharray: .1 6.81; }
+.ring[data-ring="ask"] .ring-track { stroke: var(--accent); }
+.ring[data-ring="waiting"] .ring-track { stroke: var(--edge); stroke-dasharray: 5 3.64; }
+.ring[data-ring="away"] .ring-track, .ring[data-ring="lost"] .ring-track { stroke: var(--edge); stroke-width: 1.5; stroke-dasharray: 2 4.91; }
+.ring-in { position: relative; display: grid; place-items: center; width: 40px; height: 40px; }
+.ring-in > .bl { margin-top: -3px; } /* a piece stands on the lower part of its box */
+.ring[data-out="true"] .bl { opacity: .58; filter: saturate(.5); } /* it is out on a card: this is only its place */
+.agent-name { max-width: 100%; font-size: 12.5px; font-weight: 600; line-height: 1.25; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.agent-state { max-width: 100%; font-size: 12px; line-height: 1.3; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent-state[data-known="true"] { color: var(--ink); font-weight: 700; font-variant-numeric: tabular-nums; }
 .agent.alert .agent-state { color: var(--accent); font-weight: 600; }
-.agent-step { font-size: 12.5px; line-height: 1.35; color: var(--muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-.agent.conversation .agent-step { display: block; white-space: nowrap; text-overflow: ellipsis; }
+
+/* ---------- the last 24 hours ---------- */
+.pulse { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px 12px 8px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+.pulse-top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px; }
+.pulse h2 { font-size: 13.5px; }
+.pulse-key { display: flex; gap: 10px; font-size: 12px; color: var(--muted); }
+.pulse-key li { display: inline-flex; align-items: center; gap: 4px; }
+.pulse-swatch { width: 18px; height: 10px; overflow: visible; }
+.pulse-plot { position: relative; border-radius: 8px; }
+.pulse-art { display: block; width: 100%; height: auto; overflow: visible; }
+.pulse-grid { stroke: var(--line); stroke-width: 1; stroke-dasharray: 2 3; fill: none; }
+.pulse-floor { stroke: var(--edge); stroke-width: 1; fill: none; }
+.pulse-bar { fill: var(--ink); }
+.pulse-line { fill: none; stroke: var(--wood); stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+.pulse-dot { fill: var(--surface); stroke: var(--wood); stroke-width: 1.6; }
+.pulse-label { fill: var(--muted); font-size: 9.5px; font-variant-numeric: tabular-nums; }
+.pulse-hit { fill: transparent; }
+.pulse-hit.on { fill: color-mix(in srgb, var(--ink) 9%, transparent); }
+/* The tip hangs under the hour it tells, over the strip of the hours: it never covers the title, the key or the drawing. */
+.pulse-tip { position: absolute; z-index: 2; top: calc(74.2% + 2px); left: var(--at, 50%); transform: translateX(-50%); display: grid; width: max-content; max-width: 100%; padding: 4px 8px; border-radius: 8px; background: var(--ink); color: var(--bg); font-size: 11.5px; line-height: 1.3; pointer-events: none; }
+.pulse-tip[data-side="start"] { left: 0; transform: none; }
+.pulse-tip[data-side="end"] { left: auto; right: 0; transform: none; }
+.pulse > .quiet { padding: 6px 0 8px; }
+.pulse > .quiet:empty { min-height: 96px; border-radius: 8px; background: color-mix(in srgb, var(--ink) 6%, transparent); animation: ghost 1.6s ease-in-out infinite alternate; }
+
 #board { min-width: 0; outline: none; }
 .filter > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .filter > .button { flex: none; }
 .filter { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-weight: 600; }
 
-.columns { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; align-items: stretch; }
+.columns { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; align-items: stretch; }
 .columns > .quiet, .failed { grid-column: 1 / -1; padding: 60px 20px; text-align: center; }
 .failed { display: grid; justify-items: center; gap: 10px; }
 .failed h2 { font-size: 20px; }
-.column { background: var(--sunk); border-radius: 16px; padding: 12px 10px; min-height: calc(100dvh - 160px); }
-.column h2 { display: flex; align-items: center; gap: 7px; font-size: 13.5px; padding: 2px 6px 10px; }
+/* The board did not open: four dashes, an empty crew and an empty chart would only be noise around the one thing to do. */
+.body:has(.failed) { grid-template-columns: minmax(0, 1fr); }
+.body:has(.failed) :is(.side, .stats, .agents, .pulse) { display: none; }
+.column { background: var(--sunk); border-radius: 16px; padding: 10px 10px 12px; min-height: calc(100dvh - 160px); }
+.column-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 40px; padding: 0 2px 8px 6px; }
+.column h2 { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 13.5px; }
 .count { color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; }
-.column[data-column="you"]:has(.card:not(.lost)) h2 .icon, .column[data-column="you"]:has(.card:not(.lost)) .count { color: var(--accent); }
-.column[data-column="you"]:has(.card:not(.lost)) .count { font-weight: 700; }
+/* How many in this lane are up to the person, wherever in it they are. */
+.calls { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px 1px 5px; border-radius: 999px; background: var(--accent); color: var(--surface); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.calls .icon { width: 12px; height: 12px; }
+.approve-all { flex: none; min-height: 32px; padding: 4px 14px; }
+.column-head .stored-open { flex: none; margin: 0 -4px 0 0; min-height: 32px; }
 .column > .quiet { padding: 4px 6px; }
 .column.target { box-shadow: inset 0 0 0 2px var(--ink); }
 .list { display: grid; gap: 10px; align-content: start; }
 .more { width: 100%; margin-top: 10px; }
+/* Before the board answers: the shape of what is to come. */
+.ghost { border-radius: var(--radius); background: color-mix(in srgb, var(--ink) 6%, transparent); height: 92px; animation: ghost 1.6s ease-in-out infinite alternate; }
+.ghost[data-n="1"] { height: 74px; animation-delay: -.5s; }
+.ghost[data-n="2"] { height: 110px; animation-delay: -1s; }
+/* And three places in the crew, as round as the ones to come. */
+.body:has([data-opening]) #agent-list:empty { display: block; height: 84px; background: radial-gradient(circle 24px at 16.67% 38px, color-mix(in srgb, var(--ink) 7%, transparent) 97%, transparent), radial-gradient(circle 24px at 50% 38px, color-mix(in srgb, var(--ink) 7%, transparent) 97%, transparent), radial-gradient(circle 24px at 83.33% 38px, color-mix(in srgb, var(--ink) 7%, transparent) 97%, transparent); animation: ghost 1.6s ease-in-out infinite alternate; }
+@keyframes ghost { from { opacity: 1; } to { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .ghost, .pulse > .quiet:empty, #agent-list:empty { animation: none; } .ring-arc { transition: none; } }
 
 /* ---------- drawers: the way in, and the rows inside ---------- */
-.stored-open { display: flex; align-items: center; gap: 6px; margin: -6px 0 4px; padding-inline: 6px; }
+.stored-open { display: flex; align-items: center; gap: 6px; padding-inline: 6px; }
+.stored-open .count { margin-left: 2px; }
 .stored-open .icon { width: 14px; height: 14px; }
 .stored { display: grid; margin: 0; padding: 0; list-style: none; }
 .stored:empty { display: none; }
@@ -80,6 +148,10 @@
 /* ---------- cards ---------- */
 .card { position: relative; min-width: 0; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 1px 2px rgb(0 0 0 / .05); color: var(--ink); --bl-seal-size: 26px; }
 .card:hover { border-color: var(--edge); }
+/* An agent stopped and it is up to the person: the card stays where the work is, and stands out. */
+.card.alert, .card.alert:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 6%, var(--surface)); box-shadow: 0 0 0 1px var(--accent), 0 1px 2px rgb(0 0 0 / .05); }
+.flag { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; padding: 0 8px 0 6px; border-radius: 999px; background: var(--accent); color: var(--surface); font-weight: 700; white-space: nowrap; }
+.flag .icon { width: 12px; height: 12px; }
 .card.movable .card-top, .card.movable h3, .card[data-bl-outcome] .card-top, .card[data-bl-outcome] h3 { padding-right: 26px; }
 .card > .bl-seat { inset-block: 8px auto; block-size: var(--bl-piece); } /* a square, however tall the card */
 .card[data-bl-outcome="returned"] .stamp { top: 40px; }
@@ -115,6 +187,31 @@
 .machine { overflow-wrap: anywhere; }
 .step { font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .reason[data-reason="only-you"], .reason[data-reason="draft"], .reason[data-reason="unknown"] { color: var(--accent); }
+/* On a card the mark Needs you already says it in red: the line below it only says why. */
+.card.needs .reason[data-reason="only-you"], .card.needs .reason[data-reason="draft"] { color: var(--ink); }
+.reason[data-reason="waiting"], .reason[data-reason="background"] { color: var(--muted); }
+/* How far the agent says it is. Without that, for how long, and no bar. */
+.progress { display: flex; align-items: center; gap: 8px; min-height: 18px; }
+.gauge { flex: 1 1 auto; min-width: 0; height: 6px; appearance: none; border: 0; border-radius: 3px; background: var(--line); overflow: hidden; }
+.gauge::-webkit-progress-bar { background: var(--line); border-radius: 3px; }
+.gauge::-webkit-progress-value { background: var(--wood); border-radius: 3px; transition: inline-size .5s ease; }
+.gauge::-moz-progress-bar { background: var(--wood); border-radius: 3px; }
+.progress-n { flex: none; min-width: 4ch; font-size: 12.5px; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
+.effort { display: flex; align-items: center; gap: 5px; font-size: 13px; line-height: 1.35; color: var(--muted); }
+.effort .icon { width: 13px; height: 13px; color: var(--wood); }
+/* What came out of it, in a few words. */
+.result { display: flex; gap: 5px; font-size: 13px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.result .icon { margin-top: 1px; }
+.result[data-plain="true"], .card[data-column="done"] .result { font-weight: 500; color: var(--muted); }
+.card-foot .result { flex: 1 1 60%; min-width: 0; align-self: center; }
+.card-foot .result ~ .chip:not(.act) { order: 2; } /* the links go on a line of their own, below what came out of it */
+.card-foot:has(.result ~ .chip:not(.act)) .result { flex-basis: 100%; }
+.card-foot:has(.result ~ .chip:not(.act)) .chip.act { order: 3; }
+.approve { position: relative; z-index: 1; margin-left: auto; min-height: 30px; padding: 3px 12px 3px 10px; font-size: 13px; }
+.card[data-column="ready"] .chip.act { margin-left: 0; } /* the way back goes with the links, and Approve is alone at the end */
+.approve .icon { width: 13px; height: 13px; }
+.more-pulls { color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { .gauge::-webkit-progress-value { transition: none; } }
 .card-more { display: flex; flex-wrap: wrap; gap: 3px 6px; font-size: 12.5px; line-height: 1.35; color: var(--muted); }
 .card-more > :not(.tagged) { margin-right: 4px; } /* tags are close to each other, so two and a number fit in a line */
 .card-more li { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; overflow-wrap: anywhere; }
@@ -284,21 +381,30 @@ legend { padding: 0; font-size: 13.5px; font-weight: 600; }
 .toast > span { overflow-wrap: anywhere; padding-right: 6px; }
 
 /* ---------- less room ---------- */
-@media (max-width: 1319px) {
+/* The lanes take the whole width. The numbers and the crew are two rows above them, never taller than that however many agents
+   there are, and the last 24 hours go below. */
+@media (max-width: 1199px) {
   .top { padding-inline: 16px; }
   .bar { margin-inline: 16px; }
   .spaces { margin-inline: 12px; }
   .body { grid-template-columns: minmax(0, 1fr); padding-inline: 16px; }
-  .agents { position: static; max-height: none; padding: 8px 10px; }
-  .agents h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .side { display: contents; }
+  .stats { order: 1; }
+  .agents { order: 2; padding: 6px 8px; }
+  #board { order: 3; }
+  .pulse { order: 4; justify-self: start; width: min(100%, 460px); }
+  #stat-list { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .agents-top { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .agents-top:has(.stored-open:not([hidden])) { position: static; width: auto; height: auto; overflow: visible; clip-path: none; justify-content: flex-end; padding: 0; min-height: 0; }
+  .agents-top:has(.stored-open:not([hidden])) h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .agents > .quiet { padding: 6px; }
-  #agent-list { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; padding: 3px; margin: -3px; }
-  #agent-list li { flex: 0 0 200px; }
-  .agent { padding: 6px; }
-  .agent-step { display: none; }
+  #agent-list { display: flex; gap: 2px; max-height: none; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding: 3px; margin: -3px; }
+  #agent-list li { flex: 0 0 84px; }
+  .agent { padding: 6px 3px 5px; }
+  .agent-name { -webkit-line-clamp: 1; }
   /* However many come before, the first who works is in sight: it waits at the edge until its place in the line gets there. */
-  #agent-list li.busy:not(li.busy ~ li) { position: sticky; inset-inline-end: 0; z-index: 1; background: var(--sunk); border-radius: 10px; box-shadow: 3px 0 0 var(--sunk), -10px 0 10px -2px var(--sunk); }
-  #agent-list:has(.busy) { scroll-padding-inline-end: 210px; }
+  #agent-list li.busy:not(li.busy ~ li) { position: sticky; inset-inline-end: 0; z-index: 1; background: var(--sunk); border-radius: 12px; box-shadow: 3px 0 0 var(--sunk), -10px 0 10px -2px var(--sunk); }
+  #agent-list:has(.busy) { scroll-padding-inline-end: 94px; }
 }
 @media (max-width: 999px) {
   .top { flex-wrap: wrap; gap: 8px; padding-top: calc(12px + env(safe-area-inset-top, 0px)); }
@@ -319,28 +425,39 @@ legend { padding: 0; font-size: 13.5px; font-weight: 600; }
   .button.small { width: 44px; min-height: 44px; }
   .columns { grid-template-columns: minmax(0, 1fr); }
   .column { display: none; min-height: 0; }
-  [data-view="you"] .column[data-column="you"], [data-view="next"] .column[data-column="next"], [data-view="working"] .column[data-column="working"],
-  [data-view="waiting"] .column[data-column="waiting"], [data-view="done"] .column[data-column="done"] { display: block; }
+  [data-view="next"] .column[data-column="next"], [data-view="working"] .column[data-column="working"],
+  [data-view="ready"] .column[data-column="ready"], [data-view="done"] .column[data-column="done"], [data-opening] .column { display: block; }
+  [data-opening] .column:not(:first-of-type) { display: none; }
+  .column-head { height: 52px; }
+  .column-head .stored-open { min-height: 44px; }
+  .approve-all, .approve { min-height: 44px; padding-inline: 16px; }
   .card h3 { font-size: 15.5px; }
   .chip { min-height: 36px; padding-inline: 10px; font-size: 13px; }
   .chip.act { width: 40px; justify-content: center; }
   .stamp { width: 36px; height: 36px; }
   .stamp::before { content: ""; position: absolute; inset: -5px; }
   .card.movable .card-top, .card.movable h3 { padding-right: 34px; }
-  .tabs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); position: fixed; z-index: 45; inset: auto 0 0; padding: 5px 6px calc(5px + env(safe-area-inset-bottom, 0px)); background: var(--surface); border-top: 1px solid var(--line); }
+  .tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); position: fixed; z-index: 45; inset: auto 0 0; padding: 5px 6px calc(5px + env(safe-area-inset-bottom, 0px)); background: var(--surface); border-top: 1px solid var(--line); }
   .tab { position: relative; display: grid; justify-items: center; align-content: center; gap: 2px; min-height: 52px; padding: 4px 0; border: 0; border-radius: 10px; background: none; color: var(--muted); font-size: 12px; font-weight: 600; line-height: 1.2; }
   .tab .icon { width: 18px; height: 18px; }
   .tab[aria-current="true"] { background: var(--sunk); color: var(--ink); }
   .tab-count { position: absolute; top: 3px; left: calc(50% + 12px); font-size: 12px; font-variant-numeric: tabular-nums; }
   .tab-count[data-zero="true"] { display: none; }
-  .tab[data-view="you"]:has([data-zero="false"]) .icon, .tab[data-view="you"] .tab-count { color: var(--accent); }
+  /* Something in that lane is up to the person. */
+  .tab[data-calls="true"] .tab-count { color: var(--accent); font-weight: 700; }
+  .tab[data-calls="true"] .tab-count::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 3px; border-radius: 50%; background: var(--accent); vertical-align: 1px; }
   .toasts { bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
+  .pulse { width: 100%; }
 }
 @media (max-width: 520px) {
-  #agent-list li { flex-basis: 46%; } /* two fit, and the third shows that there are more */
-  #agent-list:has(.busy) { scroll-padding-inline-end: 56%; } /* and whoever gets the keyboard comes out from under it */
+  #stat-list { gap: 6px; }
+  .stat { min-height: 58px; padding: 7px 8px 8px; border-radius: 12px; }
+  .stat-n { font-size: 21px; }
+  .stat-name { font-size: 12px; overflow-wrap: anywhere; }
+  #agent-list li { flex-basis: 76px; }
+  #agent-list:has(.busy) { scroll-padding-inline-end: 86px; } /* and whoever gets the keyboard comes out from under it */
   .drawer { width: 100vw; border-left: 0; }
   #new span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   #new { width: 44px; padding: 0; flex: none; }
 }
-@media (forced-colors: active) { .card, .column, .agent, .space-pick { border: 1px solid; } .space-pick[aria-pressed="true"] { border-width: 3px; } }
+@media (forced-colors: active) { .card, .column, .agent, .space-pick, .stat { border: 1px solid; } .space-pick[aria-pressed="true"], .stat[aria-pressed="true"], .card.alert { border-width: 3px; } .ring-arc, .pulse-line { stroke: Highlight; } .pulse-bar { fill: CanvasText; } }

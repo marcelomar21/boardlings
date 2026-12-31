@@ -1,6 +1,6 @@
 // Start here: ties the server, the board and the panel together, and carries out what the person asks.
 import { Source, RequestError, cardIn, inTheSpace } from "/data.js";
-import { S, current, here, guest, showPick, mount, render, say, hush, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, columnName, missingNames, works, letGo } from "/board.js";
+import { S, current, here, guest, showPick, mount, render, opening, say, hush, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, cardOwner, agentSpot, startedNow, lane, columnName, missingNames, works, letGo } from "/board.js";
 import { mountPanel, openCard, openNew, openT3, openSettings, openFinish, openArchive, openResting, refresh, explain } from "/panel.js";
 import { author } from "/talk.js";
 import { forgetText } from "/form.js";
@@ -56,17 +56,31 @@ async function load() {
     S.stale = false;
     render(); refresh(true);
     if (first) showPick();
-    if (first && isPhone() && (S.spaces.some((x) => x.demo && here({ space: x.id })) || !count("you")) && count("working")) show("working");
+    if (first && isPhone() && count("working")) show("working"); // where the work is, and whoever stopped to ask
+    beat();
     if (!listening) { listening = true; source.listen({ change: receive, reload: load, status }); if (document.hidden) source.hidden(true); }
   } catch (error) { failed(error); }
 }
-const count = (column) => [...S.cards.values()].filter((card) => card.column === column && here(card) && counts(card)).length;
+const count = (id) => [...S.cards.values()].filter((card) => lane(card) === id && here(card) && counts(card)).length;
+/** The last 24 hours. A board that does not keep them yet answers 404, and the page says that there is no record. */
+let beating = 0;
+async function beat() {
+  const turn = ++beating, space = current();
+  let hours = null;
+  try { hours = (await source.ask("GET", inTheSpace("/api/pulse", space ?? "all"))).hours ?? null; } catch { /* no record */ }
+  if (turn !== beating) return; // another space was asked for meanwhile
+  S.pulse = hours;
+  render();
+}
+let soon = null;
+/** Something was shipped: the numbers of this hour changed. */
+const beatSoon = () => { clearTimeout(soon); soon = setTimeout(beat, 1500); };
 function failed(error) {
   if (error.status === 401) return status("locked");
   if (!(error instanceof RequestError)) console.error(error);
   if (S.loaded) return setStale(true);
   status("error");
-  const retry = h("button", { type: "button", class: "button strong", text: t("retry"), on: { click: () => { status("starting"); byId("columns").replaceChildren(h("p", { class: "quiet", text: t("loading") })); load(); } } });
+  const retry = h("button", { type: "button", class: "button strong", text: t("retry"), on: { click: () => { status("starting"); opening(); load(); } } });
   byId("columns").replaceChildren(h("div", { class: "failed", role: "alert" }, h("h2", { text: t("openFailed") }), h("p", { text: explain(error) }), retry));
   retry.focus();
 }
@@ -86,8 +100,8 @@ async function gesture(id, steps) {
   catch (error) { console.error(error); }
   finally {
     const el = cardEl(id), card = S.cards.get(id);
-    // Nobody is on it any more: the piece is picked up at the end, not in the middle of the trip.
-    if (el && el.hasAttribute("data-bl-worker") && !(card && card.agent && card.column !== "done" && card.column !== "next")) await gestures.leave(el);
+    // Nobody is on it any more: the piece goes home at the end, not in the middle of the trip. Home is its place in the crew, when that is in sight.
+    if (el && el.hasAttribute("data-bl-worker") && !(card && card.agent && card.column !== "done" && card.column !== "next")) await gestures.leave(el, undefined, { home: S.agents.has(cardOwner(id)) ? agentSpot(cardOwner(id)) : null });
     S.acting.delete(id);
     render();
   }
@@ -99,32 +113,39 @@ function place(card, type, dropped) {
   settled("card " + card.id);
   const rested = old?.column === "resting"; // it was in the drawer, so it comes out from there, and nobody sent it back
   if (rested && type === "sent_back") type = "moved";
-  const from = old && (dropped || seen(rested ? byId("resting") : cardEl(card.id))), moved = !!old && old.column !== card.column;
+  // A trip is from one lane to another. Inside a lane a card only changes what it says, and maybe its place in the line.
+  const to = lane(card), from = old && (dropped || seen(rested ? byId("resting") : cardEl(card.id))), moved = !!old && lane(old) !== to;
   const arrives = card.column === "working" && card.agent && !(old && old.agent && old.agent.id === card.agent.id);
+  // Whoever takes a card from the line comes for it from its place in the crew.
+  const home = arrives && moved && from && !dropped && S.agents.has(card.agent.id) ? agentSpot(card.agent.id) : null;
+  if (arrives) startedNow(card);
   const free = !gestures.still() && !S.acting.has(card.id), acts = free && (!old || moved || type === "sent_back" || arrives);
   if (acts) S.acting.add(card.id);
-  S.glide = free && (!old || moved || card.column === "you" || old.stays || old.agent?.state !== card.agent?.state); // there a date or a rule changes the order too, and elsewhere who works
+  S.glide = free && (!old || moved || card.column === "you" || old.column !== card.column || old.stays || old.agent?.state !== card.agent?.state); // there a date or a rule changes the order too, and elsewhere who works
   S.cards.set(card.id, card);
   render();
   S.glide = false;
   if (acts) {
-    const el = cardEl(card.id), to = seen(el), piece = cardCharacter(card.id), steps = [];
-    if (to) {
+    const el = cardEl(card.id), spot = seen(el), piece = cardCharacter(card.id), steps = [];
+    if (spot) {
       if (moved && el.dataset.blOutcome) gestures.clearMark(el);
-      if (moved && from) steps.push((el) => gestures.carry(el, from, to, piece));
+      if (moved && from) steps.push((el) => gestures.carry(el, from, spot, piece, { home }));
       if (!old || moved) steps.push((el) => gestures.settle(el, piece));
-      if (moved && card.column === "done") steps.push((el) => gestures.complete(el));
+      if (moved && to === "done") steps.push((el) => gestures.complete(el)); // the seal is the approval
+      else if (moved && to === "ready") steps.push((el) => gestures.cheer(el));
       else if (type === "sent_back") steps.push((el) => gestures.sendBack(el));
       if (arrives && !(moved && from)) steps.push((el) => gestures.workOn(el, piece));
     }
     gesture(card.id, steps);
   }
   if (!here(card)) return; // the number next to its space says enough
-  const words = { title: card.title, column: columnName(card.column) };
+  if (to === "done" && (!old || moved)) beatSoon();
+  const words = { title: card.title, column: columnName(to) };
   if (type === "commented") return;
   if (!old) say(t(type === "unarchived" ? "sayBrought" : "sayCreated", words));
   else if (type === "sent_back") say(t("saySentBack", words));
-  else if (moved) say(t(card.column === "done" ? "sayDone" : "sayMoved", words));
+  else if (moved) say(t(to === "done" ? "sayDone" : "sayMoved", words));
+  else if (card.column === "you" && old.column !== "you") say(t("sayNeeds", words)); // it stays in its lane, and now it calls
 }
 /** The same for what the person did here: the card does not wait to go to its new place. */
 function mine(card, type, dropped) { S.own = card.id; try { place(card, type, dropped); } finally { S.own = null; } }
@@ -196,7 +217,7 @@ const actions = {
   late() { for (const event of late.splice(0)) receive(event); },
   open: openCard, t3: openT3, archived: openArchive, resting: openResting, reload: load,
   /** `null` shows every space. */
-  space(id) { S.space = id; memory.set("space", id ?? "all"); render(); showPick(); },
+  space(id) { S.space = id; memory.set("space", id ?? "all"); S.pulse = undefined; render(); showPick(); beat(); },
   async create({ space, ...values }) {
     const card = cardIn(await source.ask("POST", inTheSpace("/api/cards", space), clean(values)), space);
     memory.set("last-space", space);
@@ -213,7 +234,9 @@ const actions = {
   /** Where the space asks what shows that a card is done, the page asks before it moves anything. */
   async move(id, column, dropped) {
     const card = actual(id);
-    if (!card || card.readOnly || S.cards.get(id).column === column) return false;
+    // The lanes are where a card may be dropped. Ready is not one of them: what is there was finished, and waits for an approval.
+    if (!card || card.readOnly || column === "ready" || lane(S.cards.get(id)) === column) return false;
+    if (column === "done" && card.column === "done") return actions.approve([id], dropped);
     if (card.column === column) { mine(card, "moved", dropped); return true; } // it was about to go there by itself
     if (column === "done" && S.rules[card.space]?.proof && card.source !== "demo") { openFinish(id); return false; }
     try { return await actions.put(id, column, { dropped }); }
@@ -235,7 +258,7 @@ const actions = {
   /** Shows at once, and goes back if the server refuses. */
   async put(id, column, { dropped, proof }) {
     const card = actual(id);
-    const guess = { ...card, why: undefined, missing: undefined, waitingFor: undefined, proof, column, doneAt: column === "done" ? new Date(Date.now() + S.skew).toISOString() : null };
+    const guess = { ...card, why: undefined, missing: undefined, waitingFor: undefined, ready: undefined, proof, column, doneAt: column === "done" ? new Date(Date.now() + S.skew).toISOString() : null };
     mine(guess, "moved", dropped);
     try {
       const now = cardIn(await source.ask("PATCH", path(card), { column, version: card.version, ...(proof && { proof }) }), card.space);
@@ -249,6 +272,14 @@ const actions = {
       if (error.status === 409 || error.status === 404) load();
       throw error;
     }
+  },
+  /** Says that the person saw what is ready, one card or all of them: they go to Shipped at once, and come back if the server refuses. */
+  async approve(ids, dropped) {
+    const cards = ids.map(actual).filter((card) => card && card.ready && card.column === "done");
+    if (!cards.length) return false;
+    const sent = await pass(cards, false, dropped);
+    if (sent) toast(t("approved", { n: cards.length }), { action: { name: t("undo"), run: async () => { if (await pass(cards.map((card) => ({ ...S.cards.get(card.id), ready: true })).filter((card) => card.id), true)) toast(t("approvedBack", { n: cards.length })); } } });
+    return sent;
   },
   async toggleDone(id) {
     const card = actual(id);
@@ -306,6 +337,30 @@ const actions = {
   async t3Disconnect() { const answer = await source.ask("POST", "/api/t3/disconnect"); await load(); return answer; },
 };
 const clean = (values) => Object.fromEntries(Object.entries(values).filter(([, value]) => value != null && value !== ""));
+/** Approves `cards`, or with `back` takes the approval away. The page shows it first; each space is asked on its own, since an id is of one space. */
+async function pass(cards, back, dropped) {
+  const before = new Map(cards.map((card) => [card.id, S.cards.get(card.id)])), guess = new Map();
+  for (const [i, card] of cards.entries()) {
+    if (!S.cards.has(card.id)) continue; // it left meanwhile
+    guess.set(card.id, { ...card, ready: back || undefined });
+    mine(guess.get(card.id), "moved", cards.length === 1 ? dropped : undefined);
+    if (i < 8 && !gestures.still() && seen(cardEl(card.id))) await new Promise((ok) => setTimeout(ok, 70)); // one after the other, where it can be seen
+  }
+  try {
+    for (const space of new Set(cards.map((card) => card.space))) {
+      const answer = await source.ask(back ? "DELETE" : "POST", inTheSpace("/api/approve", space), { ids: cards.filter((card) => card.space === space).map((card) => card.own) });
+      for (const card of answer?.cards || []) place(cardIn(card, space), "moved");
+    }
+    beatSoon();
+    return true;
+  } catch (error) {
+    for (const [id, card] of before) if (card && S.cards.get(id) === guess.get(id)) place(card, "moved");
+    if (error.status === 401) status("locked");
+    else if (error.status === 409) load();
+    toast(explain(error), { bad: true });
+    return false;
+  }
+}
 
 // ---------- dragging with a mouse; the keyboard and touch use the Column field ----------
 function dragging() {
@@ -330,7 +385,7 @@ function dragging() {
       d.card.classList.add("lifted");
     }
     d.copy.style.transform = `translate(${event.clientX - d.x}px, ${event.clientY - d.y}px)`;
-    const over = document.elementFromPoint(event.clientX, event.clientY)?.closest(".column") || null;
+    const under = document.elementFromPoint(event.clientX, event.clientY)?.closest(".column") || null, over = under?.dataset.column === "ready" ? null : under; // nothing is dropped into Ready
     if (over !== d.over) { d.over?.classList.remove("target"); over?.classList.add("target"); d.over = over; }
   });
   const end = (drop) => {
@@ -360,6 +415,7 @@ byId("leave-all").addEventListener("click", () => leave(true));
 mountPeople((method, path, body) => source.ask(method, path, body));
 byId("theme").addEventListener("click", (event) => toggleTheme(event.currentTarget));
 addEventListener("online", () => source.hurry());
+setInterval(() => { if (!document.hidden && S.loaded) beat(); }, 300000);
 document.addEventListener("visibilitychange", () => source.hidden(document.hidden));
 render();
 load();

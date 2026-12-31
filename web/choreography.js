@@ -192,10 +192,32 @@ export function workOn(card, characterEl) {
   });
 }
 
-/** The piece is picked up and the card gets its lane back. */
-export function leave(card, characterEl = pieceOn(card)) {
+// From its place in the crew to its square on the card, or back: one hop over the board, growing or shrinking on the way.
+// `e` runs from the card (0) to the place in the crew (1).
+function across(piece, home) {
+  const at = piece.getBoundingClientRect(), to = rectOf(home);
+  const x = to.left + to.width / 2 - (at.left + at.width / 2), y = to.top + to.height / 2 - (at.top + at.height / 2);
+  const far = Math.hypot(x, y), small = clamp((to.width * 0.78) / (at.width || 1), 0.35, 1), high = Math.min(70, 18 + far * 0.14), lean = x < 0 ? 9 : -9;
+  const sink = at.height * 0.385 * (1 - small); // a piece shrinks towards its base, so its middle goes down by this much
+  return { ms: clamp(260 + far * 0.6, 340, 760), to: (e, p) => pose(piece, { x: x * e, y: (y - sink) * e - high * Math.sin(Math.PI * p), s: 1 + (small - 1) * e, r: lean * Math.sin(Math.PI * p) }) };
+}
+
+/**
+ * The piece is picked up and the card gets its lane back. With `home`, the
+ * rectangle of its place in the crew, it hops back there instead of being lifted away.
+ */
+export function leave(card, characterEl = pieceOn(card), { home = null } = {}) {
   return queued(card, async () => {
-    if (characterEl) {
+    if (characterEl && home && !still()) {
+      const trip = across(characterEl, home);
+      characterEl.dataset.blBusy = "";
+      card.dataset.blAway = "";
+      await tween(trip.ms, (e, p) => trip.to(e, p), inOutCubic);
+      characterEl.remove();
+      pose(characterEl);
+      delete characterEl.dataset.blBusy;
+      delete card.dataset.blAway;
+    } else if (characterEl) {
       const lift = sizeOf(characterEl) * 0.4;
       await tween(200, (e) => {
         pose(characterEl, { y: -lift * e, s: 1 + 0.08 * e });
@@ -216,11 +238,14 @@ const held = new WeakMap();
 /**
  * Slides a card from where it was to where it now is. `from` and `to` are
  * rectangles (or elements); `to` defaults to the card's current place. The
- * card stays level. On a sideways trip its piece hops off the square and
- * shoves the card from behind; on a short or vertical one it rides along.
+ * card stays level, but for a slight lean into a sideways trip. There its
+ * piece hops off the square and shoves the card from behind; on a short or
+ * vertical one it rides along.
  * Resolves with the card raised over its new place: call `settle` next.
+ * With `home`, the rectangle of the piece's place in the crew, the piece
+ * first hops from there onto the card, where the card still is.
  */
-export function carry(card, from, to, characterEl) {
+export function carry(card, from, to, characterEl, { home = null } = {}) {
   return queued(card, async () => {
     const a = rectOf(from);
     const b = rectOf(to ?? card);
@@ -251,6 +276,16 @@ export function carry(card, from, to, characterEl) {
     const { ox, oy, pushed } = state;
     const high = piece ? sizeOf(piece) * 0.2 : 0;
 
+    // the piece comes over from the crew, and lands on its square
+    if (piece && home && !still()) {
+      const trip = across(piece, home);
+      trip.to(1, 0);
+      await tween(trip.ms, (e, p) => trip.to(1 - e, p), inOutCubic);
+      pose(piece);
+      tok(piece);
+      await wobble(piece, 7, 300);
+    }
+
     // lift, and the piece jumps down behind the card
     await tween(190, (e, p) => {
       pose(card, { x: dx, y: dy, s: 1 + 0.03 * e });
@@ -261,7 +296,7 @@ export function carry(card, from, to, characterEl) {
     const ms = clamp(260 + distance * 0.9, 380, 900);
     const hops = Math.max(2, Math.round(ms / 175));
     await tween(ms, (e, p) => {
-      pose(card, { x: dx * (1 - e), y: dy * (1 - e), s: 1.03 });
+      pose(card, { x: dx * (1 - e), y: dy * (1 - e), s: 1.03, r: pushed ? heading * 1.5 * Math.sin(Math.PI * p) : 0 });
       if (pushed) {
         const bounce = Math.abs(Math.sin(Math.PI * hops * p));
         pose(piece, { x: ox, y: oy - high * bounce, r: heading * (11 - 7 * bounce) });
@@ -372,6 +407,18 @@ export function complete(card) {
       ink.style.opacity = String(0.55 * (1 - e));
     }, outCubic);
     pose(card);
+    delete card.dataset.blMoving;
+  });
+}
+
+/** The work is ready and waits for an approval: no seal yet, only the piece that cheers. */
+export function cheer(card) {
+  return queued(card, async () => {
+    const piece = pieceOn(card);
+    if (!piece || still()) return;
+    card.dataset.blMoving = "";
+    react(piece, "happy");
+    await tween(780, () => {});
     delete card.dataset.blMoving;
   });
 }

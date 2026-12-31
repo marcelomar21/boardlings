@@ -1,10 +1,12 @@
 // What is on the screen: state, columns, cards, agents and notices. It reads the state and draws; app.js changes it.
-import { h, icon, byId, plain, reconcile, redraw, isLink, linkIn, safeUrl, externalLink } from "/util.js";
-import { t, ago, when, day, list as listed } from "/strings.js";
+import { h, icon, draw, byId, plain, reconcile, redraw, isLink, linkIn, safeUrl, externalLink } from "/util.js";
+import { t, ago, when, day, lately, span, list as listed } from "/strings.js";
 import { kindFor, create, wordmark } from "/characters.js";
 import { seat, mark, clearMark } from "/choreography.js";
 import { machineOf, lostText, counts } from "/machines.js";
+import { drawPulse } from "/pulse.js";
 
+/** What the server knows. The form and the history name these. */
 export const COLUMNS = [
   { id: "you", name: "colYou", empty: "emptyYou" },
   { id: "next", name: "colNext", empty: "emptyNext" },
@@ -12,7 +14,23 @@ export const COLUMNS = [
   { id: "waiting", name: "colWaiting", empty: "emptyWaiting" },
   { id: "done", name: "colDone", empty: "emptyDone" },
 ];
-export const columnName = (id) => { if (id === "resting") return t("resting"); const c = COLUMNS.find((x) => x.id === id); return c ? t(c.name) : String(id); };
+/** What the page shows. `you` and `waiting` are a mark on a card and not a place, and what is done waits in Ready until somebody approves it. */
+export const LANES = [
+  { id: "next", name: "colNext", empty: "emptyNext" },
+  { id: "working", name: "colWorking", empty: "emptyWorking" },
+  { id: "ready", name: "colReady", empty: "emptyReady" },
+  { id: "done", name: "colDone", empty: "emptyDone" },
+];
+export const columnName = (id) => { if (id === "resting") return t("resting"); if (id === "ready") return t("colReady"); const c = COLUMNS.find((x) => x.id === id); return c ? t(c.name) : String(id); };
+/** An agent stopped to ask, or stopped with an error: the card stays where the work is, and calls. */
+export const asks = (card) => card.column === "you" && (card.reason === "input" || card.reason === "failed");
+/** The lane of a card. What only the person settles waits at the top of To do. */
+export function lane(card) {
+  if (card.column === "resting") return "resting";
+  if (card.column === "done") return card.ready ? "ready" : "done";
+  if (card.column === "working" || card.column === "waiting") return "working";
+  return asks(card) ? "working" : "next";
+}
 
 export const S = {
   cards: new Map(), agents: new Map(), t3: { state: "not_found", origin: null, since: null, threads: 0, message: null },
@@ -21,7 +39,9 @@ export const S = {
   spaces: [], space: null, // the space on the screen; null shows them all
   me: null, signIn: false, // who entered with an account, and whether there is such a door
   locked: false, loaded: false, line: "starting", skew: 0,
-  search: "", agent: null, view: "you", more: {},
+  search: "", agent: null, view: "next", more: {},
+  needs: false, // only what needs the person
+  pulse: undefined, // the last 24 hours: undefined while nobody answered, null when the board has no record
   away: new Set(), // cards that went to the archive while this page was open
   stored: 0, // goes up when the archive may have changed
   acting: new Set(), // cards in the middle of a gesture: their piece and stamp wait for it to end
@@ -69,19 +89,24 @@ const demo = () => { const id = current(); return S.spaces.some((x) => x.demo &&
 function matches(card) {
   if (!here(card)) return false;
   if (S.agent && !(card.agent && card.agent.id === S.agent) && !(card.column === "resting" && card.id === S.agent)) return false; // a conversation and its agent have the same id
+  if (S.needs && !needs(card)) return false;
   return says(card, S.search);
 }
+/** What the counter counts: it is up to the person, and somebody would hear the answer. */
+export const needs = (card) => card.column === "you" && counts(card);
 export function says(card, search) {
   const words = plain(search).split(/\s+/).filter(Boolean);
   if (!words.length) return true;
-  const a = card.agent || {}, text = plain([card.title, card.note, card.project, a.name, a.model, a.modelName, a.step, machineOf(card), card.nextStep, card.waitingFor, card.assignee, card.proof, card.door?.name, ...(card.tags || []), ...Object.values(card.brief || {})].join(" "));
+  const a = card.agent || {}, text = plain([card.title, card.note, card.project, a.name, a.model, a.modelName, a.step, machineOf(card), card.nextStep, card.waitingFor, card.assignee, card.proof, card.result, card.door?.name, ...(card.tags || []), ...Object.values(card.brief || {})].join(" "));
   return words.every((word) => text.includes(word));
 }
 const time = (iso) => Date.parse(iso) || 0;
-function cardsIn(column) {
-  const list = [...S.cards.values()].filter((card) => card.column === column && matches(card));
-  if (column === "done") return list.sort((a, b) => time(b.doneAt || b.updatedAt) - time(a.doneAt || a.updatedAt));
-  const day = today(), rank = new Map(list.map((card) => [card, column === "you" ? urgency(card, day) : company(card)])), order = (a, b) => (rank.get(a) === rank.get(b) ? 0 : rank.get(a) < rank.get(b) ? -1 : 1);
+function cardsIn(id) {
+  const list = [...S.cards.values()].filter((card) => lane(card) === id && matches(card));
+  if (id === "done") return list.sort((a, b) => time(b.doneAt || b.updatedAt) - time(a.doneAt || a.updatedAt));
+  // What just got ready lands on top, where its arrival is seen. The card in use keeps its place meanwhile: see `steady`.
+  if (id === "ready") return list.sort((a, b) => time(b.doneAt || b.updatedAt) - time(a.doneAt || a.updatedAt) || (a.id < b.id ? -1 : 1));
+  const day = today(), rank = new Map(list.map((card) => [card, id === "working" ? company(card) : card.column === "you" ? urgency(card, day) : "9"])), order = (a, b) => (rank.get(a) === rank.get(b) ? 0 : rank.get(a) < rank.get(b) ? -1 : 1);
   return list.sort((a, b) => order(a, b) || !!a.lostSince - !!b.lostSince || time(a.createdAt) - time(b.createdAt) || (a.id < b.id ? -1 : 1)); // steady: progress never reshuffles a column
 }
 /** The place of a card in Needs you, as a text to sort by: a date that passed or is today, an agent that stopped to ask, a date to
@@ -96,10 +121,11 @@ function urgency(card, day) {
 }
 /** Who works, and who stopped a moment ago and may go on: web/app.js says for how long. Out of reach, nobody knows. */
 export const works = (x, state) => !x.lostSince && (state === "working" || !!x.stays);
-/** In Working, who works goes first. There and in Waiting, a card with an agent goes before one without. */
+/** In Working, who works goes first, so the work is in sight however many wait for the person. Then who asks, who has an agent, and the rest. */
 function company(card) {
   if (card.column === "working" && works(card, card.agent?.state)) return "0";
-  return card.column === "next" || card.agent ? "1" : "2";
+  if (needs(card)) return "1";
+  return card.agent ? "2" : "3";
 }
 const AWAY = 120000;
 let touched = 0; // when the person last did something here
@@ -171,11 +197,33 @@ export function dueOf(card) {
   const late = card.column !== "done" && card.due < today();
   return { late, text: late ? t("overdue", { day: day(card.due) }) : card.due === today() && card.column !== "done" ? t("dueToday") : t("dueOn", { day: day(card.due) }) };
 }
-/** Whom a waiting card waits for. Where nobody set up the space, a missing name is not pointed out. */
+/** What a waiting card waits for. The lane does not say it any more, so the card always does. Where nobody set up the space, a missing name is not pointed out. */
 export function waitOf(card) {
-  if (card.column !== "waiting" || card.readOnly) return null;
+  if (card.column !== "waiting") return null;
   if (card.waitingFor) return { text: t("waitingFor", { name: card.waitingFor }) };
-  return S.rules[card.space]?.owner && !card.reason ? { text: t("waitingWho"), unknown: true } : null;
+  if (!card.readOnly && S.rules[card.space]?.owner && !card.reason) return { text: t("waitingWho"), unknown: true };
+  return { text: reasonName(card.reason) || agentStateName("waiting") };
+}
+/** How far the agent says it is, from 0 to 100. Null when it did not say: the page never guesses. */
+export function progressOf(card) {
+  const n = card.agent?.progress;
+  return typeof n === "number" && n >= 0 && n <= 100 ? Math.round(n) : null;
+}
+const began = new Map(); // when this page saw an agent start on a card, for a server that does not say since when
+const startKey = (card) => card.id + " " + card.agent?.id;
+export function startedNow(card) { if (card.agent && !began.has(startKey(card))) began.set(startKey(card), new Date(now()).toISOString()); }
+/** Since when the agent is on the card, or null when nobody knows. */
+export const sinceOf = (card) => (card.agent ? card.agent.since || began.get(startKey(card)) || null : null);
+/** For how long, in words, from a moment on. Empty when it is unknown. */
+const forHowLong = (since, short) => { const ms = since ? now() - time(since) : NaN; return Number.isNaN(ms) || !since ? "" : ms < 60000 ? t("justStarted") : short ? span(ms) : t("workingFor", { time: span(ms) }); };
+/** What came out of a card that is finished, in a few words: what the agent said, else the start of the proof, else what was merged. */
+export function resultOf(card) {
+  const cut = (text) => { const words = text.replace(/\s+/g, " ").trim(); return [...words].length > 60 ? [...words].slice(0, 59).join("").trimEnd() + "…" : words; };
+  if (typeof card.result === "string" && card.result.trim()) return { text: cut(card.result) };
+  if (card.proof && !isLink(card.proof)) return { text: cut(card.proof), proof: true };
+  const merged = (card.pulls || []).filter((pull) => pull.state === "merged").length;
+  if (merged) return { text: t("pullsMerged", { n: merged }) };
+  return { text: t("finishedAt", { when: lately(card.doneAt || card.updatedAt, now()) }), plain: true };
 }
 /** The tags of a closed card: the ones the space does not hide, without the one that "Only you can settle this" already says. */
 export function tagsOf(card) {
@@ -192,9 +240,11 @@ export function whyLines(card) {
   if (wait) lines.push(h("p", { class: "reason", data: { reason: wait.unknown ? "unknown" : "waiting" } }, icon("waiting"), h("span", { text: wait.text })));
   return lines;
 }
+const PULLS = 3; // links to pull requests on a closed card
 function fillCard(node, card) {
-  const agent = card.agent, reason = !card.lostSince && reasonName(card.reason), machine = machineOf(card);
+  const agent = card.agent, where = lane(card), alert = asks(card) && !card.lostSince, reason = !card.lostSince && reasonName(card.reason), machine = machineOf(card);
   const top = h("div", { class: "card-top" },
+    needs(card) && h("span", { class: "flag" }, icon("you"), h("span", { text: t("colYou") })),
     many() && S.space === null && h("span", { class: "space", text: spaceName(card.space) }),
     card.project && h("span", { class: "project", text: card.project }),
     h("span", { class: "at" }, machine && h("span", { class: "machine", text: machine }), h("time", { datetime: card.doneAt || card.updatedAt, title: when(card.doneAt || card.updatedAt) })),
@@ -202,11 +252,19 @@ function fillCard(node, card) {
   const open = h("button", { type: "button", class: "card-open", data: { part: "open" }, "aria-haspopup": "dialog", text: card.title, on: { click: () => act.open(card.id) } });
   const parts = [top, h("h3", {}, open)];
   if (card.lostSince) parts.push(h("p", { class: "reason", data: { reason: "lost" } }, icon("plug"), h("span", { text: lostText(card) })));
-  if (reason && card.column !== "done") parts.push(h("p", { class: "reason", data: { reason: card.reason } }, icon(REASON_ICON[card.reason]), h("span", { text: reason })));
+  // In Waiting, the line of what it waits for says the same.
+  if (reason && where !== "done" && where !== "ready" && !(card.column === "waiting" && card.reason === "background")) parts.push(h("p", { class: "reason", data: { reason: card.reason } }, icon(REASON_ICON[card.reason]), h("span", { text: reason })));
   parts.push(...whyLines(card));
   const step = stepOf(card), due = dueOf(card), tags = tagsOf(card), rest = tags.slice(TAGS), others = rest.length > 0 && t("tagsLeft", { n: rest.length, tags: listed(rest) });
-  if (step && card.column !== "done") parts.push(h("p", { class: "step", text: step }));
-  if (card.nextStep && card.column !== "done") parts.push(h("p", { class: "step", text: t("nextIs", { step: card.nextStep }) }));
+  const live = where === "working" || where === "next", busy = where === "working" && agent && works(card, agent.state) && !alert, done = progressOf(card);
+  if (step && live) parts.push(h("p", { class: "step", text: step }));
+  // A bar only for what the agent said. Otherwise the card says for how long, which the page does know.
+  if (busy && done !== null) parts.push(h("p", { class: "progress" }, h("progress", { class: "gauge", max: 100, value: done, "aria-label": t("progressOf", { n: done }) }), h("span", { class: "progress-n", "aria-hidden": "true", text: t("percent", { n: done }) })));
+  else if (busy) parts.push(h("p", { class: "effort" }, icon("working"), h("span", { class: "effort-text", data: { since: sinceOf(card) || "" } })));
+  if (card.nextStep && live) parts.push(h("p", { class: "step", text: t("nextIs", { step: card.nextStep }) }));
+  const result = (where === "ready" || where === "done") && resultOf(card);
+  const outcome = result && h("p", { class: "result", data: { plain: String(!!result.plain) } }, icon(where === "ready" ? "ready" : "shipped"), h("span", { text: result.text }));
+  if (outcome && where === "ready") parts.push(outcome);
   const small = [
     card.for === "agent" && card.column === "next" && h("li", {}, icon("working"), h("span", { text: t("forAgents") })),
     due && h("li", { class: "due", data: { late: String(due.late) } }, icon(due.late ? "failed" : "day"), h("span", { text: due.text })),
@@ -216,24 +274,29 @@ function fillCard(node, card) {
     card.door && h("li", { class: "from-door" }, icon("door"), h("span", { class: "sr", text: t("doorCame", { name: card.door.name }) + " " }), h("span", { "aria-hidden": "true", text: card.door.name }), h("span", { class: "times", text: t("doorTimes", { n: card.door.times }) })),
     card.comments && h("li", { class: "talked" }, icon("comment"), h("span", { "aria-hidden": "true", text: card.comments }), h("span", { class: "sr", text: t("commentCount", { n: card.comments }) })),
   ].filter(Boolean);
-  if (card.proof && !isLink(card.proof)) parts.push(h("p", { class: "step", text: t("proofIs", { proof: card.proof }) }));
+  // The proof in words shows once: as the result, when nothing shorter was said.
+  if (card.proof && !isLink(card.proof) && !(result && result.proof)) parts.push(h("p", { class: "step", text: t("proofIs", { proof: card.proof }) }));
   if (small.length) parts.push(h("ul", { class: "card-more" }, ...small));
-  const foot = [];
-  for (const pull of (card.pulls || []).slice(0, 3)) {
+  const foot = outcome && where === "done" ? [outcome] : [], pulls = card.pulls || []; // in Shipped it shares the line with the way back, so the lane stays short
+  for (const pull of pulls.slice(0, PULLS)) {
     const link = externalLink(pull.url, { class: "chip", data: { pull: pull.state || "unknown" }, "aria-label": `${t("pull")} ${pullLabel(pull)}, ${t("newTab")}` }, icon("pull"), h("span", { text: pullLabel(pull) }));
     if (link) foot.push(link);
   }
+  if (pulls.length > PULLS) foot.push(h("span", { class: "chip more-pulls", title: t("pullsLeft", { n: pulls.length - PULLS }) }, h("span", { "aria-hidden": "true", text: "+" + (pulls.length - PULLS) }), h("span", { class: "sr", text: t("pullsLeft", { n: pulls.length - PULLS }) })));
   const link = externalLink(card.link, { class: "chip", "aria-label": `${linkName(card)}: ${card.title}, ${t("newTab")}` }, icon("out"), h("span", { text: t(card.source === "t3" ? "conversation" : "link") }));
   if (link) foot.push(link);
   const proof = externalLink(linkIn(card.proof), { class: "chip", "aria-label": `${t("openProof")}: ${card.title}, ${t("newTab")}` }, icon("done"), h("span", { text: t("fieldProof") }));
   if (proof) foot.push(proof);
+  const over = card.column === "done";
   const finish = !card.readOnly && settles(card) && h("button", {
-    type: "button", class: card.column === "done" ? "chip act" : "stamp", data: { part: "done" }, "aria-label": `${t(card.column === "done" ? "reopen" : "complete")}: ${card.title}`, title: t(card.column === "done" ? "reopen" : "complete"),
+    type: "button", class: over ? "chip act" : "stamp", data: { part: "done" }, "aria-label": `${t(over ? "reopen" : "complete")}: ${card.title}`, title: t(over ? "reopen" : "complete"),
     on: { click: () => act.toggleDone(card.id) },
-  }, icon(card.column === "done" ? "retry" : "done"));
-  if (finish && card.column === "done") foot.push(finish);
+  }, icon(over ? "retry" : "done"));
+  if (finish && over) foot.push(finish);
+  // Approving is saying that the person saw it. It changes nothing in a conversation, so a mirror takes it too.
+  if (where === "ready" && settles(card)) foot.push(h("button", { type: "button", class: "button strong approve", data: { part: "approve" }, "aria-label": `${t("approve")}: ${card.title}`, on: { click: () => act.approve([card.id]) } }, icon("done"), h("span", { text: t("approve") })));
   if (foot.length) parts.push(h("div", { class: "card-foot" }, ...foot));
-  if (finish && card.column !== "done") parts.push(finish); // where the seal lands once it is done
+  if (finish && !over) parts.push(finish); // where the seal lands once it is done
   redraw(node, ...parts);
 }
 /** Pieces are decoration for a screen reader: the agent's name and state are in the text. */
@@ -259,24 +322,39 @@ function cardNode(card) {
     quiet(r.character);
     seat(r.el, r.character);
   }
-  if (r.character && present) r.character.dataset.state = agentState(card.agent.state);
+  const where = lane(card), alert = asks(card) && !card.lostSince;
+  if (r.character && present) {
+    r.character.dataset.state = agentState(card.agent.state);
+    // The piece calls: the mark over its head goes red. Not a pose of its own, so the state underneath stays true.
+    if (alert) r.character.dataset.ask = ""; else delete r.character.dataset.ask;
+  }
   if (!acting) {
     const stamp = r.el.dataset.blOutcome;
-    if (card.column === "done") { if (stamp !== "done") mark(r.el, "done"); } else if (stamp === "done") clearMark(r.el);
+    // The seal is the approval: what is only ready does not have it yet.
+    if (where === "done") { if (stamp !== "done") mark(r.el, "done"); } else if (stamp === "done") clearMark(r.el);
   }
-  const sig = JSON.stringify([card, many() && S.space === null && spaceName(card.space), machineOf(card), dueOf(card), card.missing && missingNames(card), waitOf(card), tagsOf(card), settles(card) || S.rules[card.space].owner]);
+  const sig = JSON.stringify([card, many() && S.space === null && spaceName(card.space), machineOf(card), dueOf(card), card.missing && missingNames(card), waitOf(card), tagsOf(card), settles(card) || S.rules[card.space].owner, sinceOf(card)]);
   if (sig !== r.sig) { r.sig = sig; fillCard(r.body, card); }
-  r.el.dataset.column = card.column;
+  r.el.dataset.column = where;
   r.el.classList.toggle("movable", !card.readOnly && settles(card));
   r.el.classList.toggle("lost", !!card.lostSince);
-  const stamp = r.el.querySelector("time");
-  stamp.textContent = ago(stamp.dateTime, now());
+  r.el.classList.toggle("alert", alert);
+  r.el.classList.toggle("needs", needs(card));
+  clocks(r.el);
   return r.el;
+}
+/** The texts that depend on the clock: how long ago, and for how long. */
+function clocks(el) {
+  const stamp = el.querySelector("time"), effort = el.querySelector(".effort-text");
+  if (stamp) stamp.textContent = ago(stamp.dateTime, now());
+  if (effort) { const text = forHowLong(effort.dataset.since) || agentStateName("working"); if (effort.textContent !== text) effort.textContent = text; }
 }
 export const cardEl = (id) => { const r = nodes.cards.get(id); return r && r.el.isConnected ? r.el : null; };
 export const cardCharacter = (id) => { const r = nodes.cards.get(id); return r ? r.character : null; };
+/** Whose piece is on the card, also while a gesture keeps it there after the agent left. */
+export const cardOwner = (id) => nodes.cards.get(id)?.owner ?? null;
 /** Pieces are smaller where columns are narrow. */
-const pieceSize = () => (innerWidth >= 1800 ? 96 : innerWidth >= 1000 && innerWidth < 1200 ? 48 : 72);
+const pieceSize = () => (innerWidth >= 1800 ? 96 : innerWidth >= 1000 && innerWidth < 1400 ? 56 : 72);
 /** The rectangle when any part of it can be seen, otherwise null. */
 export function seen(el) {
   if (!el || !el.isConnected) return null;
@@ -289,15 +367,19 @@ function columnNode(column) {
   let r = nodes.columns.get(column.id);
   if (r) return r;
   const count = h("span", { class: "count" }), list = h("ul", { class: "list" }), empty = h("p", { class: "quiet" });
+  const calls = h("span", { class: "calls", hidden: true }); // how many in here are up to the person, also below what is in sight
   const more = h("button", { type: "button", class: "button more", hidden: true, on: { click: () => { S.more[column.id] = column.id === "done" ? Infinity : (S.more[column.id] || PAGE) + PAGE; render(); } } });
+  const all = column.id === "ready" && h("button", { type: "button", class: "button strong approve-all", hidden: true, on: { click: () => act.approve(cardsIn("ready").filter(settles).map((card) => card.id)) } });
   const el = h("section", { class: "column", id: "column-" + column.id, data: { column: column.id }, "aria-labelledby": "head-" + column.id },
-    h("h2", { id: "head-" + column.id }, icon(column.id), h("span", { text: t(column.name) }), count),
-    column.id === "done" && h("button", { type: "button", class: "plain stored-open", "aria-haspopup": "dialog", on: { click: () => act.archived() } }, icon("archive"), h("span", { text: t("archive") })),
+    h("div", { class: "column-head" },
+      h("h2", { id: "head-" + column.id }, icon(column.id), h("span", { text: t(column.name) }), count, calls),
+      all,
+      column.id === "done" && h("button", { type: "button", class: "plain stored-open", "aria-haspopup": "dialog", on: { click: () => act.archived() } }, icon("archive"), h("span", { text: t("archive") }))),
     list, empty, more);
   const tabCount = h("span", { class: "tab-count" });
   const tab = h("button", { type: "button", class: "tab", data: { view: column.id }, on: { click: () => show(column.id) } }, icon(column.id), h("span", { text: t(column.name) }), tabCount);
   byId("tabs").append(tab);
-  nodes.columns.set(column.id, (r = { el, count, list, empty, more, tab, tabCount }));
+  nodes.columns.set(column.id, (r = { el, count, calls, all, list, empty, more, tab, tabCount }));
   return r;
 }
 /** On a phone one column shows at a time. */
@@ -306,78 +388,107 @@ export function show(id) {
   document.body.dataset.view = id;
   for (const [key, r] of nodes.columns) r.tab.setAttribute("aria-current", String(key === id));
 }
+const MOVING = ["next", "working", "ready"]; // where news changes the order
 function renderColumns() {
   if (S.pressed) return refill();
-  const els = [], on = document.activeElement?.closest(".card")?.dataset.id, moving = ["you", "working", "waiting"]; // where news changes the order
+  const els = [], on = document.activeElement?.closest(".card")?.dataset.id;
   waits = false;
-  for (const column of COLUMNS) {
-    const r = columnNode(column), sorted = cardsIn(column.id), cards = moving.includes(column.id) ? steady(sorted, r.list) : sorted;
+  for (const column of LANES) {
+    const r = columnNode(column), sorted = cardsIn(column.id), cards = MOVING.includes(column.id) ? steady(sorted, r.list) : sorted;
     // A card with the keyboard on it stays on the page, however many go before it.
-    const limit = Math.max(S.more[column.id] || (column.id === "done" ? FEW : PAGE), moving.includes(column.id) ? cards.findIndex((x) => x.id === on) + 1 : 0);
+    const limit = Math.max(S.more[column.id] || (column.id === "done" ? FEW : PAGE), MOVING.includes(column.id) ? cards.findIndex((x) => x.id === on) + 1 : 0);
     // A card on a trip is out of the flow, and the choreography keeps its place with a slot just before it.
     reconcile(r.list, cards.slice(0, limit).map(cardNode).flatMap((el) => (el.previousSibling?.className === "bl-slot" ? [el.previousSibling, el] : [el])));
     r.list.hidden = !cards.length;
-    const n = cards.filter(counts).length;
+    const n = cards.filter(counts).length, mine = cards.filter(needs).length;
     r.count.textContent = r.tabCount.textContent = n;
     r.count.setAttribute("aria-label", t("count", { n }));
     r.count.setAttribute("role", "img");
     r.tabCount.dataset.zero = String(!n);
+    r.tab.dataset.calls = String(mine > 0);
+    r.calls.hidden = !mine;
+    if (r.calls.dataset.n !== String(mine)) { r.calls.dataset.n = mine; redraw(r.calls, icon("you"), h("span", { "aria-hidden": "true", text: String(mine) }), h("span", { class: "sr", text: t("callsYou", { n: mine }) })); }
+    if (r.all) {
+      const can = cards.filter(settles).length;
+      r.all.hidden = !can;
+      if (r.all.dataset.n !== String(can)) { r.all.dataset.n = can; r.all.textContent = t("approveAll", { n: can }); r.all.setAttribute("aria-label", t("approveAllOf", { n: can })); }
+    }
     r.empty.hidden = !!cards.length;
-    r.empty.textContent = t(S.search.trim() || S.agent ? "emptySearch" : column.empty);
+    r.empty.textContent = t(S.search.trim() || S.agent || S.needs ? "emptySearch" : column.empty);
     r.more.hidden = cards.length <= limit;
     r.more.textContent = column.id === "done" ? t("seeAll", { n: cards.length }) : t("showMore", { n: Math.min(PAGE, cards.length - limit) });
     els.push(r.el);
   }
-  reconcile(byId("columns"), els);
+  const columns = byId("columns");
+  delete columns.dataset.opening;
+  reconcile(columns, els);
   for (const [id, r] of nodes.cards) if (!S.cards.has(id)) { r.el.remove(); nodes.cards.delete(id); }
 }
+/** Before the board answers: the four lanes are there, with the shape of what is to come. */
+function renderOpening() {
+  const columns = byId("columns");
+  if (columns.dataset.opening || columns.querySelector(".failed")) return;
+  columns.dataset.opening = "true";
+  const ghost = (n) => h("li", { class: "ghost", data: { n: String(n) }, "aria-hidden": "true" });
+  columns.replaceChildren(h("p", { class: "sr", role: "status", id: "loading", text: t("loading") }), ...LANES.map((column, at) => h("section", { class: "column", data: { column: column.id }, "aria-hidden": "true" },
+    h("div", { class: "column-head" }, h("h2", {}, icon(column.id), h("span", { text: t(column.name) }))), h("ul", { class: "list" }, ...Array.from({ length: [3, 2, 1, 2][at] }, (_, n) => ghost(n))))));
+}
 
-// ---------- agents ----------
+// ---------- the crew ----------
 const ORDER = { working: 1, waiting: 2, idle: 3, away: 4 };
-const SMALL = 28, LARGE = 64; // who works is the one to look at
+const HOME = 40, RING = 52, RADIUS = 22, AROUND = 2 * Math.PI * RADIUS; // the piece at home, and the ring around its place
 /** What the list says about an agent: the same words, icon and color as its card. */
 function standing(agent) {
   const card = S.cards.get(agent.card), state = agentState(agent.state);
   if (card && card.lostSince) return { sign: "plug", text: t("machineLost"), alert: false, last: true };
-  if (card && card.column === "you" && state !== "away") return { sign: REASON_ICON[card.reason] || "you", text: reasonName(card.reason) || columnName("you"), alert: true };
+  if (card && card.column === "you" && state !== "away") return { sign: REASON_ICON[card.reason] || "you", text: reasonName(card.reason) || columnName("you"), short: t(card.reason === "failed" ? "crewFailed" : "crewAsks"), alert: true };
   return { sign: state, text: agentStateName(state), alert: false };
 }
 /** The conversation of an agent that came from T3 Code. Many share a name and a model, so its title is what tells them apart. */
 const conversationOf = (agent) => { const card = S.cards.get(agent.card); return card && card.source === "t3" ? card.title : null; };
 const calledAs = (agent) => conversationOf(agent) ?? String(agent.name);
+/** Where the piece of an agent is at home, when that can be seen: a trip to a card starts here, and the way back ends here. */
+export function agentSpot(id) { const r = nodes.agents.get(id); return r ? seen(r.ring) : null; }
 function renderAgents() {
   const busy = (agent) => { const s = standing(agent); return works(agent, agent.state) && !s.alert && !s.last; };
   const rank = (agent) => { const s = standing(agent); return s.alert ? 0 : s.last ? 5 : busy(agent) ? ORDER.working : ORDER[s.sign]; };
   const called = (agent) => nodes.agents.get(agent.id)?.called ?? calledAs(agent); // another title does not change its place
   const list = [...S.agents.values()].filter(here).sort((a, b) => rank(a) - rank(b) || called(a).localeCompare(called(b)) || (a.id < b.id ? -1 : 1)), focused = document.activeElement;
+  // While a piece is on a card in a lane, its place here keeps the ring and says how far it is.
+  const out = new Set([...nodes.cards.values()].filter((r) => r.owner && r.character && r.el.isConnected).map((r) => r.owner));
   const els = list.map((agent) => {
     let r = nodes.agents.get(agent.id);
     if (!r) {
-      const name = h("span", { class: "agent-name" }), state = h("span", { class: "agent-state" }), place = h("span", { class: "agent-machine" }), step = h("span", { class: "agent-step" });
-      const button = h("button", { type: "button", class: "agent", data: { agent: agent.id }, on: { click: () => { S.agent = S.agent === agent.id ? null : agent.id; render(); } } }, h("span", { class: "agent-text" }, name, state, step));
-      nodes.agents.set(agent.id, (r = { el: h("li", {}, button), button, character: null, size: 0, called: calledAs(agent), name, state, place, step, drawn: null }));
+      const name = h("span", { class: "agent-name" }), state = h("span", { class: "agent-state" }), inside = h("span", { class: "ring-in" });
+      const arc = draw("circle", { class: "ring-arc", cx: RING / 2, cy: RING / 2, r: RADIUS, transform: `rotate(-90 ${RING / 2} ${RING / 2})`, "stroke-dasharray": `0 ${AROUND.toFixed(1)}` });
+      const ring = h("span", { class: "ring" }, draw("svg", { class: "ring-art", viewBox: `0 0 ${RING} ${RING}`, "aria-hidden": "true", focusable: "false" }, draw("circle", { class: "ring-track", cx: RING / 2, cy: RING / 2, r: RADIUS }), arc), inside);
+      const button = h("button", { type: "button", class: "agent", data: { agent: agent.id }, on: { click: () => { S.agent = S.agent === agent.id ? null : agent.id; render(); } } }, ring, name, state);
+      nodes.agents.set(agent.id, (r = { el: h("li", {}, button), button, ring, arc, inside, character: null, called: calledAs(agent), name, state }));
     }
-    const state = agentState(agent.state), now = standing(agent), on = S.cards.get(agent.card), machine = on && machineOf(on), key = now.sign + now.text, size = busy(agent) ? LARGE : SMALL;
-    if (r.size !== size) {
-      r.size = size;
-      r.character?.remove();
-      r.character = create(kindFor(agent.own), { size });
-      quiet(r.character);
-      r.button.prepend(r.character);
-      r.el.classList.toggle("busy", size === LARGE);
-    }
-    r.character.dataset.state = state;
+    const state = agentState(agent.state), now = standing(agent), on = S.cards.get(agent.card), machine = on && machineOf(on), works = busy(agent);
+    const away = out.has(agent.id), done = on && works ? progressOf(on) : null, since = on && works ? forHowLong(sinceOf(on)) : "", brief = on && works ? forHowLong(sinceOf(on), true) : "";
+    // The ring: an arc for what the agent said, dots when it works and nobody knows how far, and a plain line otherwise.
+    const kind = now.alert ? "ask" : now.last ? "lost" : works ? (done === null ? "unknown" : "known") : state;
+    r.ring.dataset.ring = kind;
+    r.arc.setAttribute("stroke-dasharray", `${(((done ?? 0) / 100) * AROUND).toFixed(1)} ${AROUND.toFixed(1)}`);
+    // Its place keeps its shape while it is out on a card, pale and still, so a row of rings still says who is who.
+    if (!r.character) { r.character = create(kindFor(agent.own), { size: HOME }); quiet(r.character); r.inside.replaceChildren(r.character); }
+    r.ring.dataset.out = String(away);
+    r.character.dataset.state = away ? "idle" : state;
+    if (now.alert && !away) r.character.dataset.ask = ""; else delete r.character.dataset.ask;
+    r.el.classList.toggle("busy", works);
     r.button.classList.toggle("alert", now.alert);
     const title = conversationOf(agent), name = title ?? agent.name;
     r.button.classList.toggle("conversation", title !== null);
-    r.name.textContent = r.name.title = name;
-    r.place.textContent = r.place.title = machine || "";
-    if (!machine) r.place.remove(); else if (!r.place.parentNode) r.state.after(r.place);
-    if (r.drawn !== key) { r.drawn = key; redraw(r.state, icon(now.sign), h("span", { text: now.text })); }
+    r.name.textContent = name;
+    const fact = now.alert ? now.short : now.last ? now.text : works ? (done !== null ? t("percent", { n: done }) : brief || now.text) : now.text; // the ring says that it works, so the line says how far, or for how long
+    r.state.dataset.known = String(works && done !== null);
+    if (r.state.textContent !== fact) r.state.textContent = fact;
     const step = title === null ? agent.step || "" : [agent.name, agent.modelName].filter(Boolean).join(" · ");
-    r.step.textContent = step;
+    const how = [now.text, done !== null && t("progressOf", { n: done }), since].filter(Boolean).join(", ");
+    r.button.title = [name, machine, how, step].filter(Boolean).join(" · ");
     r.button.setAttribute("aria-pressed", String(S.agent === agent.id));
-    r.button.setAttribute("aria-label", t(title === null ? "agentFilter" : "conversationFilter", { name: [name, machine].filter(Boolean).join(", "), state: now.text }) + (step ? " " + step : ""));
+    r.button.setAttribute("aria-label", t(title === null ? "agentFilter" : "conversationFilter", { name: [name, machine].filter(Boolean).join(", "), state: how }) + (step ? " " + step : ""));
     return r.el;
   });
   reconcile(byId("agent-list"), els);
@@ -385,6 +496,34 @@ function renderAgents() {
   for (const [id] of nodes.agents) if (!S.agents.has(id)) nodes.agents.delete(id);
   byId("agents-none").hidden = !!list.length;
   byId("agents").classList.toggle("none", !list.length);
+}
+
+// ---------- what is going on, in four numbers ----------
+const STATS = ["shipped", "working", "ready", "you"];
+function renderStats() {
+  const el = byId("stat-list"), cards = [...S.cards.values()].filter(here), midnight = new Date().setHours(0, 0, 0, 0) + S.skew;
+  const n = {
+    shipped: cards.filter((card) => lane(card) === "done" && time(card.doneAt) >= midnight).length,
+    working: cards.filter((card) => card.column === "working" && works(card, card.agent?.state) && counts(card)).length,
+    ready: cards.filter((card) => lane(card) === "ready").length,
+    you: cards.filter(needs).length,
+  };
+  if (S.needs && !n.you) S.needs = false; // nothing is left of what was asked for
+  if (!el.children.length) {
+    el.append(...STATS.map((id) => {
+      const inside = [h("span", { class: "stat-n" }), h("span", { class: "stat-name", text: t("stat_" + id) })];
+      // Only this one is something to press: it leaves on the board what is up to the person.
+      return h("li", { data: { stat: id } }, id === "you" ? h("button", { type: "button", class: "stat", id: "needs", "aria-pressed": "false", on: { click: () => { S.needs = !S.needs; render(); } } }, ...inside) : h("div", { class: "stat" }, ...inside));
+    }));
+  }
+  for (const li of el.children) {
+    const id = li.dataset.stat, number = li.querySelector(".stat-n"), text = S.loaded ? String(n[id]) : "–";
+    if (number.textContent !== text) number.textContent = text;
+    li.dataset.some = String(S.loaded && n[id] > 0);
+  }
+  const button = byId("needs");
+  button.setAttribute("aria-pressed", String(S.needs));
+  button.disabled = !n.you && !S.needs;
 }
 
 // ---------- header, notices ----------
@@ -473,8 +612,10 @@ function renderFilter() {
   const rests = S.cards.get(S.agent)?.column === "resting" && S.cards.get(S.agent); // its agent left, but the conversation is still what was asked for
   const known = S.agent && (S.agents.get(S.agent) || (rests && { ...rests, card: rests.id })), agent = known && here(known) ? known : null, el = byId("filter");
   if (S.agent && !agent) S.agent = null;
-  el.hidden = !agent;
-  once("filter", agent ? agent.id + calledAs(agent) : "", () => redraw(el, ...(agent ? [h("span", { text: t(conversationOf(agent) === null ? "agentFiltered" : "conversationFiltered", { name: calledAs(agent) }) }), h("button", { type: "button", class: "button", text: t("showAll"), on: { click: () => { S.agent = null; render(); byId("board").focus(); } } })] : [])));
+  el.hidden = !agent && !S.needs;
+  const words = agent ? t(conversationOf(agent) === null ? "agentFiltered" : "conversationFiltered", { name: calledAs(agent) }) + (S.needs ? " · " + t("needsFiltered") : "") : S.needs ? t("needsFiltered") : "";
+  // One button for both: it stays through a redraw, with the listener it got first.
+  once("filter", words, () => redraw(el, ...(words ? [h("span", { text: words }), h("button", { type: "button", class: "button", text: t("showAll"), on: { click: () => { S.agent = null; S.needs = false; render(); byId("board").focus(); } } })] : [])));
 }
 
 /** The way into the drawer, and what a search or a filter finds in there. */
@@ -512,12 +653,15 @@ function renderStored() {
 }
 
 // ---------- all of it ----------
+/** The shape of the board again, for another try at opening it. */
+export function opening() { const columns = byId("columns"); delete columns.dataset.opening; columns.replaceChildren(); render(); }
 export function render() {
-  if (!S.loaded) return renderTop();
+  if (!S.loaded) { renderTop(); renderStats(); renderOpening(); drawPulse(byId("pulse"), undefined, now()); return; }
   const active = document.activeElement, card = active && active.closest(".card"), id = card && card.dataset.id, part = id && active.dataset.part;
   const before = new Map(), held = inUse(), kept = held && held !== S.own ? cardEl(held) : null, spot = kept?.getBoundingClientRect().top, place = kept?.parentNode;
   if (S.glide) for (const [key, r] of nodes.cards) { const rect = seen(r.el); if (rect) before.set(key, [rect, r.el.parentNode]); }
-  renderFilter(); renderTop(); renderBar(); renderAgents(); renderResting(); renderStored(); renderColumns();
+  // The crew comes after the lanes: whose piece is on a card is not at home.
+  renderStats(); renderFilter(); renderTop(); renderBar(); renderResting(); renderStored(); renderColumns(); renderAgents(); drawPulse(byId("pulse"), S.pulse, now());
   // Something above it came, left or grew: the page follows, so the card in use stays under the eyes.
   if (place && kept.parentNode === place && !S.acting.has(held)) { const moved = kept.getBoundingClientRect().top - spot; if (Math.abs(moved) > 1) scrollBy(0, moved); }
   // Neighbours make room. Only for cards that stayed in their column; the one that moved is carried by the choreography.
@@ -537,7 +681,8 @@ export function render() {
 let drawnDay = null;
 export function tick() {
   if (drawnDay !== today() || waits) { drawnDay = today(); render(); } // a date may have passed, or the person left the card they were on
-  for (const r of nodes.cards.values()) { const stamp = r.el.querySelector("time"); if (stamp) stamp.textContent = ago(stamp.dateTime, now()); }
+  for (const r of nodes.cards.values()) clocks(r.el);
+  if (S.loaded) { renderStats(); renderAgents(); drawPulse(byId("pulse"), S.pulse, now()); } // for how long, and what was shipped today
 }
 
 let saying = null;
@@ -576,7 +721,7 @@ function walk(event) {
   else if (event.key === "ArrowUp") to = list[at - 1];
   else {
     const step = event.key === "ArrowRight" ? 1 : -1;
-    for (let i = columns.indexOf(card.parentNode) + step; i >= 0 && i < columns.length && !to; i += step) if (columns[i].children.length) { to = cardsOf(columns[i])[Math.min(at, cardsOf(columns[i]).length - 1)]; if (isPhone()) show(COLUMNS[i].id); }
+    for (let i = columns.indexOf(card.parentNode) + step; i >= 0 && i < columns.length && !to; i += step) if (columns[i].children.length) { to = cardsOf(columns[i])[Math.min(at, cardsOf(columns[i]).length - 1)]; if (isPhone()) show(LANES[i].id); }
   }
   event.preventDefault();
   if (to) to.querySelector(".card-open").focus();
@@ -589,8 +734,8 @@ export function mount(actions) {
   byId("settings").append(icon("rules"));
   byId("new").append(icon("plus"), h("span", { text: t("newCard") }));
   byId("new").setAttribute("aria-label", t("newCard"));
-  for (const column of COLUMNS) columnNode(column);
-  show("you");
+  for (const column of LANES) columnNode(column);
+  show("next");
   byId("resting").addEventListener("click", () => act.resting(""));
   const columns = byId("columns");
   columns.addEventListener("keydown", walk);

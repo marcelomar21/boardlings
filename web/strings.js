@@ -3,13 +3,23 @@ const en = {
   skip: "Skip to the board",
   loading: "Opening the board…",
   columns: "Columns", board: "Board",
-  colYou: "Needs you", colNext: "Up next", colWorking: "Working", colWaiting: "Waiting", colDone: "Done",
+  colYou: "Needs you", colNext: "To do", colWorking: "Working", colWaiting: "Waiting", colReady: "Ready", colDone: "Shipped",
   emptyYou: "Nothing needs you.", emptyNext: "Nothing lined up.", emptyWorking: "No one is working right now.",
-  emptyWaiting: "Nothing is waiting.", emptyDone: "Nothing finished yet.", emptySearch: "No match here.",
+  emptyWaiting: "Nothing is waiting.", emptyReady: "Nothing to approve.", emptyDone: "Nothing shipped yet.", emptySearch: "No match here.",
+  callsYou: { one: "{n} card here needs you", other: "{n} cards here need you" }, needsFiltered: "Only what needs you", sayNeeds: "Needs you: {title}",
+  statsHead: "Right now", stat_shipped: "Shipped today", stat_working: "Working", stat_ready: "To approve", stat_you: "Needs you",
+  percent: "{n}%", progressOf: "{n}% done", workingFor: "Working for {time}", justStarted: "Just started",
+  finishedAt: "Finished {when}", pullsMerged: { one: "{n} pull request merged", other: "{n} pull requests merged" }, pullsLeft: { one: "{n} more pull request", other: "{n} more pull requests" },
+  approve: "Approve", approveAll: "Approve {n}", approveAllOf: { one: "Approve the {n} card that is ready", other: "Approve the {n} cards that are ready" },
+  approved: { one: "{n} card approved. It is in Shipped.", other: "{n} cards approved. They are in Shipped." }, approvedBack: { one: "It is back in Ready.", other: "They are back in Ready." },
+  crewAsks: "Asks you", crewFailed: "Error", fieldResult: "Result", fieldProgress: "Progress",
+  pulseHead: "Last 24 hours", pulseKeyShipped: "shipped", pulseKeyWorking: "at work", pulseNone: "No record of these hours yet.", pulseGap: "no record", pulseNow: "now", pulseHour: "Hour",
+  pulseSpan: "{from} to {to}", pulseShipped: { one: "{n} shipped", other: "{n} shipped" }, pulseWorking: { one: "{n} at work", other: "{n} at work" },
+  pulseSum: "Last 24 hours: {shipped} shipped, up to {working} at work at once. The arrow keys read each hour.",
   showMore: "Show {n} more", seeAll: "See all ({n})",
   count: { one: "{n} card", other: "{n} cards" },
 
-  agents: "Agents", agentsNone: "No live agents.", agentFilter: "{name}, {state}. Show only this agent's cards.",
+  agents: "Crew", agentsNone: "No live agents.", agentFilter: "{name}, {state}. Show only this agent's cards.",
   agentFiltered: "Only cards by {name}", showAll: "Show all",
   conversationFilter: "{name}, {state}. Show only this conversation.", conversationFiltered: "Only this conversation: {name}",
   stateWorking: "Working", stateWaiting: "Waiting", stateIdle: "Idle", stateAway: "Away",
@@ -51,7 +61,7 @@ const en = {
   pull: "Pull request", pullOpen: "open", pullMerged: "merged", pullClosed: "closed",
   step: "Now",
 
-  sayCreated: "New card: {title}", sayMoved: "{title} moved to {column}", sayDone: "Done: {title}",
+  sayCreated: "New card: {title}", sayMoved: "{title} moved to {column}", sayDone: "Shipped: {title}",
   saySentBack: "Sent back: {title}, now in {column}", sayRemoved: "Card removed",
 
   close: "Close", card: "Card", editCard: "Edit card",
@@ -72,8 +82,8 @@ const en = {
   whoFor: "Who is it for?", forMe: "For me", forMeHint: "A reminder, or something you do.", forAgent: "For an agent", forAgentHint: "Work that an agent picks up from the queue.",
   missingMark: "missing", readyMark: "ready", exampleIs: "For example: {example}",
   stillMissing: "Still missing: {what}. Save it as a draft now and finish later. No agent takes it until then.",
-  allThere: "It is complete. An agent can take it from Up next.",
-  addDraft: "Save as a draft", addQueue: "Add to the queue", addedDraft: "Draft saved. It is in Needs you until it is complete.", addedQueue: "Added to the queue.",
+  allThere: "It is complete. An agent can take it from To do.",
+  addDraft: "Save as a draft", addQueue: "Add to the queue", addedDraft: "Draft saved. It is marked Needs you until it is complete.", addedQueue: "Added to the queue.",
   textKept: "Your text is kept. New card brings it back.", textBack: "This is what you were writing.", startOver: "Start over",
   askContext: "Context", askContextLike: "Customers ask for the opening hours by phone. The page does not show them.",
   askDeliver: "What to deliver", askDeliverLike: "A page with the opening hours, linked from the menu.",
@@ -85,7 +95,7 @@ const en = {
   spaceSettings: "Space settings", settingsAsk: "What a card for an agent has to say",
   settingsAskHint: "A card without all of it stays as a draft, and no agent takes it. This also holds for the cards already in the queue.",
   askName: "Question {n}", askLike: "Example for question {n}", askAdd: "Add a question", askRemove: "Remove question {n}", askNeedsName: "Write the question, or remove it.",
-  settingsYou: "What only you can settle", settingsYouHint: "A card that nobody has started, with this tag and with you in charge, goes to Needs you. No agent takes it from the queue. Leave both empty to turn it off.",
+  settingsYou: "What only you can settle", settingsYouHint: "A card that nobody has started, with this tag and with you in charge, is marked Needs you. No agent takes it from the queue. Leave both empty to turn it off.",
   fieldOwner: "Your name, as on the cards", fieldPersonTag: "Tag that asks for a person", settingsHalf: "Fill in both, or leave both empty.",
   settingsTags: "Tags on the board", settingsTagsHint: "A closed card shows up to two tags, and how many more it has. The ones you write here do not show there. They stay in the open card, in the archive and in the search.",
   fieldHiddenTags: "Tags to leave out", fieldHiddenTagsHint: "With a comma between them. An asterisk at the end takes all that begin the same way: size-* also takes size-a4.",
@@ -100,7 +110,7 @@ const en = {
   fieldProof: "Proof", fieldProofHint: "A link, or a sentence that says how it was checked.", needProof: "This space asks for proof: a link, or a sentence that says how it was checked.",
   finishCard: "Finish the card", finishedElsewhere: "Someone else already finished this card. Your text was not saved and is still here: copy it if you need it.", openProof: "Open the proof", proofIs: "Proof: {proof}",
   settingsDone: "When a card is done", settingsProof: "Ask for proof", settingsProofHint: "A link, or a sentence that says how it was checked. You and the agents have to give it. Cards that are already done stay as they are.",
-  archive: "Archive", archiveIt: "Put in the archive", archivedNow: "It is in the archive.", archivedOn: "archived {when}", bringBack: "Bring back", broughtBack: "It is back in Done.",
+  archive: "Archive", archiveIt: "Put in the archive", archivedNow: "It is in the archive.", archivedOn: "archived {when}", bringBack: "Bring back", broughtBack: "It is back in Shipped.",
   archiveSearch: "Search the archive", archiveEmpty: "The archive is empty. A card that is done can be put here, out of the way.", archiveFound: { one: "{n} card in here", other: "{n} cards in here" }, archiveHas: { one: "{n} card found in the archive", other: "{n} cards found in the archive" },
   archiveAll: "Archive everything done", archiveAllAsk: { one: "Put the {n} card that is done in the archive?", other: "Put the {n} cards that are done in the archive?" }, archivedMany: { one: "{n} card went to the archive.", other: "{n} cards went to the archive." }, notNow: "Not now",
   saveFirst: "Save what you changed first.", awayElsewhere: "This card went to the archive. Bring it back to change it.", errArchiveFull: "The archive is full. Delete some of its cards first.",
@@ -120,7 +130,7 @@ const en = {
   leftBusy: { one: "{n} error from the door {name} was lost since {when}: it did not finish arriving, or came with too many others.", other: "{n} errors from the door {name} were lost since {when}. The last one did not finish arriving, or came with too many others." }, leftSeen: "Got it", sayLeft: "Errors from the door {name} are being left out",
 
   agent: "Agent", model: "Model", state: "State", created: "Created", createdBy: "Created by", updated: "Updated", updatedBy: "Updated by", finished: "Finished",
-  saved: "Saved.", added: "Added.", removed: "Deleted.", completed: "Done: {title}", undo: "Undo",
+  saved: "Saved.", added: "Added.", removed: "Deleted.", completed: "Shipped: {title}", undo: "Undo",
 
   err0: "Boardlings is not answering. Is it still running?", err401: "Enter the access key again.",
   err403: "Boardlings refused this request.", err404: "This card no longer exists.",
@@ -238,13 +248,23 @@ const pt = {
   skip: "Ir para o painel",
   loading: "Abrindo o painel…",
   columns: "Colunas", board: "Painel",
-  colYou: "Com você", colNext: "A seguir", colWorking: "Fazendo", colWaiting: "Esperando", colDone: "Feito",
+  colYou: "Precisa de você", colNext: "A fazer", colWorking: "Fazendo", colWaiting: "Esperando", colReady: "Pronto", colDone: "Entregue",
   emptyYou: "Nada depende de você.", emptyNext: "Nada na fila.", emptyWorking: "Ninguém trabalhando agora.",
-  emptyWaiting: "Nada esperando.", emptyDone: "Nada concluído ainda.", emptySearch: "Nada encontrado aqui.",
+  emptyWaiting: "Nada esperando.", emptyReady: "Nada para aprovar.", emptyDone: "Nada entregue ainda.", emptySearch: "Nada encontrado aqui.",
+  callsYou: { one: "{n} cartão aqui precisa de você", other: "{n} cartões aqui precisam de você" }, needsFiltered: "Só o que precisa de você", sayNeeds: "Precisa de você: {title}",
+  statsHead: "Agora", stat_shipped: "Entregues hoje", stat_working: "Trabalhando", stat_ready: "Para aprovar", stat_you: "Precisa de você",
+  percent: "{n}%", progressOf: "{n}% feito", workingFor: "Trabalhando há {time}", justStarted: "Começou agora",
+  finishedAt: "Terminou {when}", pullsMerged: { one: "{n} pull request mesclado", other: "{n} pull requests mesclados" }, pullsLeft: { one: "mais {n} pull request", other: "mais {n} pull requests" },
+  approve: "Aprovar", approveAll: "Aprovar {n}", approveAllOf: { one: "Aprovar o {n} cartão que está pronto", other: "Aprovar os {n} cartões que estão prontos" },
+  approved: { one: "{n} cartão aprovado. Está em Entregue.", other: "{n} cartões aprovados. Estão em Entregue." }, approvedBack: { one: "Voltou para Pronto.", other: "Voltaram para Pronto." },
+  crewAsks: "Pergunta", crewFailed: "Erro", fieldResult: "Resultado", fieldProgress: "Progresso",
+  pulseHead: "Últimas 24 horas", pulseKeyShipped: "entregues", pulseKeyWorking: "trabalhando", pulseNone: "Ainda sem registro destas horas.", pulseGap: "sem registro", pulseNow: "agora", pulseHour: "Hora",
+  pulseSpan: "{from} às {to}", pulseShipped: { one: "{n} entregue", other: "{n} entregues" }, pulseWorking: { one: "{n} trabalhando", other: "{n} trabalhando" },
+  pulseSum: "Últimas 24 horas: {shipped} entregues, até {working} trabalhando ao mesmo tempo. As setas leem cada hora.",
   showMore: "Mostrar mais {n}", seeAll: "Ver todas ({n})",
   count: { one: "{n} cartão", other: "{n} cartões" },
 
-  agents: "Agentes", agentsNone: "Nenhum agente ativo.", agentFilter: "{name}, {state}. Mostrar só os cartões deste agente.",
+  agents: "Equipe", agentsNone: "Nenhum agente ativo.", agentFilter: "{name}, {state}. Mostrar só os cartões deste agente.",
   agentFiltered: "Só os cartões de {name}", showAll: "Mostrar todos",
   conversationFilter: "{name}, {state}. Mostrar só esta conversa.", conversationFiltered: "Só esta conversa: {name}",
   stateWorking: "Trabalhando", stateWaiting: "Esperando", stateIdle: "Livre", stateAway: "Fora",
@@ -286,7 +306,7 @@ const pt = {
   pull: "Pull request", pullOpen: "aberto", pullMerged: "mesclado", pullClosed: "fechado",
   step: "Agora",
 
-  sayCreated: "Cartão novo: {title}", sayMoved: "{title} foi para {column}", sayDone: "Feito: {title}",
+  sayCreated: "Cartão novo: {title}", sayMoved: "{title} foi para {column}", sayDone: "Entregue: {title}",
   saySentBack: "Voltou: {title}, agora em {column}", sayRemoved: "Cartão removido",
 
   close: "Fechar", card: "Cartão", editCard: "Editar cartão",
@@ -307,8 +327,8 @@ const pt = {
   whoFor: "Para quem é?", forMe: "Para mim", forMeHint: "Um lembrete, ou algo que você faz.", forAgent: "Para um agente", forAgentHint: "Trabalho que um agente pega na fila.",
   missingMark: "falta", readyMark: "pronto", exampleIs: "Por exemplo: {example}",
   stillMissing: "Ainda falta: {what}. Guarde como rascunho agora e termine depois. Nenhum agente pega antes disso.",
-  allThere: "Está completo. Um agente pode pegar em A seguir.",
-  addDraft: "Guardar rascunho", addQueue: "Pôr na fila", addedDraft: "Rascunho guardado. Ele fica em Com você até ficar completo.", addedQueue: "Está na fila.",
+  allThere: "Está completo. Um agente pode pegar em A fazer.",
+  addDraft: "Guardar rascunho", addQueue: "Pôr na fila", addedDraft: "Rascunho guardado. Ele fica marcado como Precisa de você até ficar completo.", addedQueue: "Está na fila.",
   textKept: "Seu texto está guardado. Novo cartão traz de volta.", textBack: "Isto é o que você estava escrevendo.", startOver: "Começar de novo",
   askContext: "Contexto", askContextLike: "Os clientes ligam para saber o horário. A página não mostra.",
   askDeliver: "O que entregar", askDeliverLike: "Uma página com o horário de funcionamento, com link no menu.",
@@ -320,7 +340,7 @@ const pt = {
   spaceSettings: "Configurar o espaço", settingsAsk: "O que um cartão para agente precisa dizer",
   settingsAskHint: "Sem tudo isso, o cartão fica como rascunho e nenhum agente pega. Vale também para os cartões que já estão na fila.",
   askName: "Pergunta {n}", askLike: "Exemplo da pergunta {n}", askAdd: "Acrescentar pergunta", askRemove: "Tirar a pergunta {n}", askNeedsName: "Escreva a pergunta, ou tire-a.",
-  settingsYou: "O que só você resolve", settingsYouHint: "Um cartão que ninguém começou, com esta etiqueta e com você como responsável, vai para Com você. Nenhum agente o pega na fila. Deixe os dois vazios para desligar.",
+  settingsYou: "O que só você resolve", settingsYouHint: "Um cartão que ninguém começou, com esta etiqueta e com você como responsável, fica marcado como Precisa de você. Nenhum agente o pega na fila. Deixe os dois vazios para desligar.",
   fieldOwner: "Seu nome, como nos cartões", fieldPersonTag: "Etiqueta que pede uma pessoa", settingsHalf: "Preencha os dois, ou deixe os dois vazios.",
   settingsTags: "Etiquetas no painel", settingsTagsHint: "Um cartão fechado mostra até duas etiquetas e quantas mais ele tem. As que você escrever aqui não aparecem ali. Elas continuam no cartão aberto, no arquivo e na busca.",
   fieldHiddenTags: "Etiquetas que não aparecem", fieldHiddenTagsHint: "Separadas por vírgula. Um asterisco no fim vale para todas que começam igual: tamanho-* inclui tamanho-a4.",
@@ -335,7 +355,7 @@ const pt = {
   fieldProof: "Prova", fieldProofHint: "Um link, ou uma frase que diga como foi conferido.", needProof: "Este espaço pede uma prova: um link, ou uma frase que diga como foi conferido.",
   finishCard: "Concluir o cartão", finishedElsewhere: "Outra pessoa ou agente já concluiu este cartão. Seu texto não foi salvo e continua aqui: copie se precisar dele.", openProof: "Abrir a prova", proofIs: "Prova: {proof}",
   settingsDone: "Quando um cartão fica pronto", settingsProof: "Pedir uma prova", settingsProofHint: "Um link, ou uma frase que diga como foi conferido. Você e os agentes precisam dar. Os cartões que já estão feitos ficam como estão.",
-  archive: "Arquivo", archiveIt: "Guardar no arquivo", archivedNow: "Está no arquivo.", archivedOn: "guardado em {when}", bringBack: "Trazer de volta", broughtBack: "Voltou para Feito.",
+  archive: "Arquivo", archiveIt: "Guardar no arquivo", archivedNow: "Está no arquivo.", archivedOn: "guardado em {when}", bringBack: "Trazer de volta", broughtBack: "Voltou para Entregue.",
   archiveSearch: "Buscar no arquivo", archiveEmpty: "O arquivo está vazio. Um cartão feito pode ser guardado aqui, fora do caminho.", archiveFound: { one: "{n} cartão aqui", other: "{n} cartões aqui" }, archiveHas: { one: "{n} cartão encontrado no arquivo", other: "{n} cartões encontrados no arquivo" },
   archiveAll: "Guardar tudo que está feito", archiveAllAsk: { one: "Guardar no arquivo o {n} cartão que está feito?", other: "Guardar no arquivo os {n} cartões que estão feitos?" }, archivedMany: { one: "{n} cartão foi para o arquivo.", other: "{n} cartões foram para o arquivo." }, notNow: "Agora não",
   saveFirst: "Salve antes o que você mudou.", awayElsewhere: "Este cartão foi para o arquivo. Traga-o de volta para mudar.", errArchiveFull: "O arquivo está cheio. Apague alguns cartões dele primeiro.",
@@ -355,7 +375,7 @@ const pt = {
   leftBusy: { one: "{n} erro da porta {name} se perdeu desde {when}: não terminou de chegar, ou veio junto com muitos outros.", other: "{n} erros da porta {name} se perderam desde {when}. O último não terminou de chegar, ou veio junto com muitos outros." }, leftSeen: "Entendi", sayLeft: "Erros da porta {name} estão ficando de fora",
 
   agent: "Agente", model: "Modelo", state: "Estado", created: "Criado", createdBy: "Criado por", updated: "Atualizado", updatedBy: "Atualizado por", finished: "Concluído",
-  saved: "Salvo.", added: "Criado.", removed: "Apagado.", completed: "Feito: {title}", undo: "Desfazer",
+  saved: "Salvo.", added: "Criado.", removed: "Apagado.", completed: "Entregue: {title}", undo: "Desfazer",
 
   err0: "O Boardlings não está respondendo. Ele ainda está aberto?", err401: "Digite a chave de acesso de novo.",
   err403: "O Boardlings recusou este pedido.", err404: "Este cartão não existe mais.",
@@ -509,6 +529,15 @@ export function ago(iso, now) {
   return relative.format(Math.round(seconds / 86400), "day");
 }
 const clock = new Intl.DateTimeFormat(locale, { timeStyle: "short" });
+/** The time of day, without the date. */
+export const clockTime = (iso) => clock.format(new Date(iso));
+const hourOnly = new Intl.DateTimeFormat(locale, { hour: "numeric" });
+/** The hour alone, as short as the language writes it: "2 PM", "14h". */
+export const hour = (iso) => { const text = hourOnly.format(new Date(iso)); return /^\d+$/.test(text) ? text + "h" : text; };
+const unit = (name) => new Intl.NumberFormat(locale, { style: "unit", unit: name, unitDisplay: "short" });
+const SPANS = [[86400000, unit("day")], [3600000, unit("hour")], [60000, unit("minute")]];
+/** How long something has lasted, in its largest whole unit: "12 min", "3 hr". */
+export function span(ms) { const [size, words] = SPANS.find(([size]) => ms >= size) || SPANS[2]; return words.format(Math.max(1, Math.floor(ms / size))); }
 /** Like `when`, and only the time when it was today. */
 export const lately = (iso, now) => (new Date(iso).toDateString() === new Date(now).toDateString() ? clock.format(new Date(iso)) : when(iso));
 export const when = (iso) => { const date = new Date(iso); return Number.isNaN(date.getTime()) ? "" : exact.format(date); };

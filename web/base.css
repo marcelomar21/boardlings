@@ -1,5 +1,6 @@
-/* Tokens and the parts every page shares. The colors are those of the characters: paper, wood shade, ink and one lacquer red.
-   Red means "needs you" and nothing else, always next to a word or an icon. */
+/* Tokens and the parts every page shares. The colors are those of the characters: paper, wood shade, ink, one lacquer red and the
+   wood itself. Red means "needs you" and nothing else, always next to a word or an icon. Wood is for work on its way: how far an
+   agent is, and how many were at work. It is never the only thing that tells two things apart. */
 :root {
   color-scheme: light dark;
   --bg: light-dark(#f3f0ea, #191815);
@@ -10,6 +11,7 @@
   --line: light-dark(#ddd6c9, #38342e);
   --edge: light-dark(#8f8678, #7d7467);
   --accent: light-dark(#b6391e, #f07a5f);
+  --wood: light-dark(#96692f, #d9b27c);
   --radius: 14px;
 }
 :root[data-theme="light"] { color-scheme: light; }

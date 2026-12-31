@@ -14,7 +14,7 @@
 <script type="module" src="/start.js" blocking="render"></script>
 <script type="module" src="/app.js"></script>
 </head>
-<body data-view="you">
+<body data-view="next">
 <a class="skip" href="#board" data-t="skip">Skip to the board</a>
 
 <header class="top">
@@ -34,12 +34,21 @@
 <section class="bar" id="bar" hidden></section>
 
 <div class="body">
-  <aside class="agents" id="agents" aria-labelledby="agents-head">
-    <h2 id="agents-head" data-t="agents">Agents</h2>
-    <button type="button" class="plain stored-open" id="resting" aria-haspopup="dialog" hidden></button>
-    <ul id="agent-list"></ul>
-    <p class="quiet" id="agents-none" data-t="agentsNone" hidden>No live agents.</p>
-  </aside>
+  <div class="side">
+    <section class="stats" aria-labelledby="stats-head">
+      <h2 class="sr" id="stats-head" data-t="statsHead">Right now</h2>
+      <ul id="stat-list"></ul>
+    </section>
+    <aside class="agents" id="agents" aria-labelledby="agents-head">
+      <div class="agents-top">
+        <h2 id="agents-head" data-t="agents">Crew</h2>
+        <button type="button" class="plain stored-open" id="resting" aria-haspopup="dialog" hidden></button>
+      </div>
+      <ul id="agent-list"></ul>
+      <p class="quiet" id="agents-none" data-t="agentsNone" hidden>No live agents.</p>
+    </aside>
+    <section class="pulse" id="pulse" aria-labelledby="pulse-head"></section>
+  </div>
   <main id="board" tabindex="-1" data-t-label="board">
     <p class="filter" id="filter" hidden></p>
     <div class="filter" id="resting-found" hidden></div>

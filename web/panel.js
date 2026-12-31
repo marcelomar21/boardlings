@@ -9,7 +9,7 @@ import { author, comments, history } from "/talk.js";
 import { archive, proofOf, storable } from "/archive.js";
 import { resting } from "/resting.js";
 import { drawMachines, leaveForm, machineOf, lostText } from "/machines.js";
-import { S, many, guest, settles, current, spaceName, columnName, agentStateName, reasonName, pullLabel, linkName, stepOf, toast, cardEl, whyLines, missingNames } from "/board.js";
+import { S, many, guest, settles, current, spaceName, columnName, agentStateName, reasonName, pullLabel, linkName, stepOf, progressOf, toast, cardEl, whyLines, missingNames } from "/board.js";
 
 let act = {}, view = null; // view: { kind: "card" | "new" | "finish" | "archive" | "resting" | "t3" | "rules" | "doors", id, ... }
 const drawer = () => byId("drawer");
@@ -41,9 +41,10 @@ function facts(card) {
   const rows = [], add = (key, value) => { if (value) rows.push(h("dt", { text: t(key) }), h("dd", {}, value)); };
   add("fieldSpace", many() && spaceName(card.space));
   if (card.readOnly) { add("fieldColumn", columnName(card.column)); add("fieldProject", card.project); add("machine", machineOf(card)); }
-  if (card.agent) { add("agent", card.agent.name); add("model", card.agent.modelName); add("state", lostText(card) || reasonName(card.reason) || agentStateName(card.agent.state)); add("step", stepOf(card)); }
+  if (card.agent) { add("agent", card.agent.name); add("model", card.agent.modelName); add("state", lostText(card) || reasonName(card.reason) || agentStateName(card.agent.state)); add("step", stepOf(card)); add("fieldProgress", progressOf(card) !== null && card.column !== "done" && t("percent", { n: progressOf(card) })); }
   else add("state", lostText(card));
   if (card.door) { add("door", card.door.name); add("doorCount", String(card.door.times)); add("doorFirst", when(card.door.first)); add("doorLast", when(card.door.last)); add("doorRemoved", card.door.removed && String(card.door.removed)); }
+  add("fieldResult", card.column === "done" && card.result);
   for (const pull of card.pulls || []) add("pull", externalLink(pull.url, {}, pullLabel(pull)));
   // Only where people have accounts. Without them the board does not know who it was.
   const by = (who) => who && author(who);

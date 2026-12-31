@@ -101,6 +101,11 @@
 .bl-small .bl-ping-wave { stroke-width: 3.4; }
 .bl-ping-wave { opacity: 0; animation: bl-ping 2.2s ease-out infinite; }
 
+/* it calls for the person: whatever the pose, the ring over its head is there, filled with lacquer red, and rises like a hand */
+.bl[data-ask] .bl-ping { display: inline; animation: bl-raise 2.2s ease-in-out infinite; }
+.bl[data-ask] .bl-ping-ring { fill: #d8472a; stroke: #d8472a; }
+.bl[data-ask] .bl-ping-wave { stroke: #d8472a; animation: bl-ping 2.2s ease-out infinite; }
+
 /* away: knocked over, asleep, colour drained */
 .bl[data-state="away"] .bl-rig {
   transform: translate(calc(var(--bl-tall) / -2), calc(var(--bl-half) * -1)) rotate(90deg);
@@ -154,6 +159,12 @@
   0% { opacity: 0.9; transform: scale(1); }
   70%, 100% { opacity: 0; transform: scale(2.5); }
 }
+@keyframes bl-raise {
+  0%, 62%, 100% { transform: translateY(0); }
+  74% { transform: translateY(-4.5px); }
+  86% { transform: translateY(0); }
+  92% { transform: translateY(-2px); }
+}
 @keyframes bl-joy {
   0% { transform: translateY(0) rotate(0deg); }
   24% { transform: translateY(-15px) rotate(-6deg); }
@@ -201,6 +212,7 @@
 }
 
 [data-bl-moving] { transition: none !important; will-change: transform; }
+[data-bl-away] { z-index: 40; } /* its piece is on the way home, over whatever is between */
 [data-bl-held] { z-index: 40; box-shadow: 0 16px 34px rgb(0 0 0 / 0.24), 0 2px 6px rgb(0 0 0 / 0.14) !important; }
 .bl-slot { visibility: hidden; flex: none; }
 .bl[data-bl-busy] .bl-rig { animation: none; }
@@ -248,5 +260,6 @@
 @media (prefers-reduced-motion: reduce) {
   .bl *,
   .bl { animation: none !important; }
-  .bl[data-state="waiting"] .bl-ping-wave { opacity: 0.45; transform: scale(1.8); }
+  .bl[data-state="waiting"] .bl-ping-wave,
+  .bl[data-ask] .bl-ping-wave { opacity: 0.45; transform: scale(1.8); }
 }

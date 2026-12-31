@@ -43,6 +43,8 @@ const ICONS = {
   door: ["M4 13.5v-11h8v11", "M2.2 13.5h11.6", ".M9.6 8.2h.01"],
   rules: ["M2.5 5h5.4M11.6 5h1.9M2.5 11h1.9M8.1 11h5.4", "M9.7 3.2a1.8 1.8 0 1 1 0 3.6 1.8 1.8 0 0 1 0-3.6ZM6.2 9.2a1.8 1.8 0 1 1 0 3.6 1.8 1.8 0 0 1 0-3.6Z"],
   retry: ["M13 8a5 5 0 1 1-1.6-3.7", "M13.2 2.4v3h-3"],
+  ready: ["~M8 2.2a5.8 5.8 0 1 1 0 11.6A5.8 5.8 0 0 1 8 2.2Z", "M5.6 8.3 7.3 10l3.2-3.7"],
+  shipped: ["M8 2.2a5.8 5.8 0 1 1 0 11.6A5.8 5.8 0 0 1 8 2.2Z", "M5.6 8.3 7.3 10l3.2-3.7"],
 };
 const SVG = "http://www.w3.org/2000/svg";
 export function icon(name) {
@@ -51,13 +53,22 @@ export function icon(name) {
   svg.setAttribute("class", "icon");
   svg.setAttribute("aria-hidden", "true");
   for (const shape of ICONS[name] || []) {
-    const path = document.createElementNS(SVG, "path"), dot = shape.endsWith("h.01"), fill = shape[0] === ".";
-    path.setAttribute("d", fill ? shape.slice(1) : shape);
+    const path = document.createElementNS(SVG, "path"), dot = shape.endsWith("h.01"), fill = shape[0] === ".", dashed = shape[0] === "~";
+    path.setAttribute("d", fill || dashed ? shape.slice(1) : shape);
+    if (dashed) path.setAttribute("stroke-dasharray", "2.3 2.25");
     if (fill && !dot) path.setAttribute("class", "fill");
     if (dot) path.setAttribute("class", "dot");
     svg.append(path);
   }
   return svg;
+}
+
+/** Builds a drawing element. Sizes and dashes go in attributes: a strict style-src lets those through. */
+export function draw(tag, attrs = {}, ...children) {
+  const node = document.createElementNS(SVG, tag);
+  for (const [key, value] of Object.entries(attrs)) if (value != null && value !== false) node.setAttribute(key, String(value));
+  node.append(...children.filter((c) => c != null && c !== false));
+  return node;
 }
 
 /** The address if it is plain http or https, otherwise null. Everything else never becomes a link. */

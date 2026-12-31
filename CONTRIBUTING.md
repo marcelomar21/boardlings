@@ -19,6 +19,15 @@ git config core.hooksPath .githooks   # refuses a commit with a secret in it
 cargo run -- demo                     # an example board; nothing is saved
 ```
 
+To look at the page without building the program, a small server in Node serves `web/` with invented data, only on your computer:
+
+```sh
+node web-proof/board.mjs normal       # or: t3, full, empty, error, offline, loading. Then open http://127.0.0.1:4750
+node web-proof/board-shots.mjs out    # a picture of every scene in the folder `out`; with --film, the frames of the story too
+```
+
+It answers in the formats the page expects, also where the program does not have them yet: `agent.progress`, `agent.since`, `result` and `ready` on a card, `GET /api/pulse` and `POST` or `DELETE /api/approve`.
+
 ## Before you open the pull request
 
 ```sh
