@@ -26,7 +26,7 @@ for (const [size, page] of [["a computer", {}], ["a phone", PHONE]]) test(`the p
   await p.click(".drawer button", "Keep editing");
   await p.click(".drawer button", "Create door");
   await p.until("the password", () => document.querySelector(".fresh code"));
-  assert.equal(await p.run(() => document.activeElement.textContent), "The door shop is ready");
+  await p.until("the focus on what is new", () => document.activeElement.textContent === "The door shop is ready");
   const [password, curl] = await p.run(() => [...document.querySelectorAll(".fresh code")].map((x) => x.textContent));
   assert.match(password, /^bd_[\w-]{40,}$/);
   assert.ok(curl.includes(b.url + "/door/errors") && curl.includes(password));

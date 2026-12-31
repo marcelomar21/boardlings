@@ -188,7 +188,7 @@ struct Inner {
     rule: LeaveOut,
     machines: BTreeMap<String, Machine>,
     /// The group each conversation was last known to have, by the id of its card. Only in memory. See `known_groups`.
-    groups: HashMap<String, String>,
+    groups: HashMap<String, Group>,
     /// When to tell the pages again about a rule that changed. See `T3::heed`.
     tell_again: Option<Instant>,
     /// Linked, and more than `MACHINES`.
@@ -338,20 +338,24 @@ fn of_machine(key: &str, mut cards: Vec<Card>) -> Vec<Card> {
     }
     cards
 }
+/// The group a conversation had, and whether the last reading had groups but none for it.
+type Group = (String, bool);
 /// T3 Code leaves `group` out of a conversation that has none, and out of all of them while its thread groups are turned off. When no
 /// conversation of a reading has it, nobody can tell which of the two it is. Then each one keeps the group it had: otherwise it would go to the
-/// space of its project, or to the main one, where others look.
-fn known_groups(rows: &[Value], cards: &mut [Card], groups: &mut HashMap<String, String>) {
+/// space of its project, or to the main one, where others look. The groups can also be turned off between two pages of one reading, so a
+/// conversation loses its group only when two readings in a row say so.
+fn known_groups(rows: &[Value], cards: &mut [Card], groups: &mut HashMap<String, Group>) {
     let says = rows.iter().any(|r| r.get("group").is_some());
     for c in cards {
-        match &c.t3_group {
-            Some(g) => {
-                groups.insert(c.id.clone(), g.clone());
-            }
-            None if says => {
+        if let Some(g) = &c.t3_group {
+            groups.insert(c.id.clone(), (g.clone(), false));
+        } else if let Some((g, missed)) = groups.get_mut(&c.id) {
+            if says && *missed {
                 groups.remove(&c.id);
+            } else {
+                *missed = says;
+                c.t3_group = Some(g.clone());
             }
-            None => c.t3_group = groups.get(&c.id).cloned(),
         }
     }
 }
@@ -434,7 +438,7 @@ impl T3 {
             .each(|s| {
                 for c in s.store.mirrored()? {
                     if let Some(g) = &c.t3_group {
-                        lock(&groups).insert(c.id.clone(), g.clone());
+                        lock(&groups).insert(c.id.clone(), (g.clone(), false));
                     }
                     let key = c.t3_project.as_deref().map_or("", machine_in);
                     let id = if key.is_empty() { home.as_deref() } else { Some(key) };
@@ -573,7 +577,7 @@ impl T3 {
             i.cards.iter_mut().for_each(|l| l.retain(|c| rule.sure(c)));
         }
         // The command that changed the rule moves the cards too. A page that reads the board between its two steps misses the ones that were
-        // nowhere at that moment, so the pages are told once more when it is surely over.
+        // nowhere at that moment, so the pages are told once more when it should be over.
         let changed = !rule.same(&i.rule);
         if changed || i.tell_again.is_some_and(|t| t <= Instant::now()) {
             self.spaces.place(&rule, true)?;
@@ -1685,4 +1689,37 @@ fn read_rows(rows: &[Value], projects: &HashMap<String, String>, now: i64) -> (V
         cards.push(c);
     }
     (cards, subagents)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Each reading is of two conversations, and says which group each one has. `None`: T3 Code leaves the field out.
+    fn read(groups: &mut HashMap<String, Group>, now: [Option<&str>; 2]) -> [Option<String>; 2] {
+        let rows = now.map(|g| g.map_or(json!({}), |g| json!({ "group": { "id": "g", "name": g } })));
+        let mut n = 0;
+        let mut cards = now.map(|g| {
+            n += 1;
+            Card { t3_group: g.map(String::from), ..Card::new(format!("t3-{n}"), Source::T3, "A title".into(), Column::Working) }
+        });
+        known_groups(&rows, &mut cards, groups);
+        cards.map(|c| c.t3_group)
+    }
+    #[test]
+    fn a_group_is_lost_only_when_two_readings_in_a_row_say_so() {
+        let (paint, both) = (Some("Paint".to_string()), [Some("Paint"); 2]);
+        let mut g = HashMap::new();
+        assert_eq!(read(&mut g, both), [paint.clone(), paint.clone()]);
+        // The groups are turned off between two pages, and stay off.
+        for now in [[Some("Paint"), None], [None, None], [None, None], [Some("Paint"), None]] {
+            assert_eq!(read(&mut g, now), [paint.clone(), paint.clone()], "{now:?}");
+        }
+        assert_eq!(read(&mut g, [Some("Paint"), None]), [paint.clone(), None], "now it left the group");
+        // It never had one, so there is nothing to keep.
+        assert_eq!(read(&mut g, [None, None]), [paint.clone(), None]);
+        // One reading in between starts the count again.
+        for now in [both, [Some("Paint"), None], both, [Some("Paint"), None]] {
+            assert_eq!(read(&mut g, now), [paint.clone(), paint.clone()], "{now:?}");
+        }
+    }
 }
