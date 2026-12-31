@@ -13,7 +13,8 @@ mkdirSync(out, { recursive: true });
 const DESK = { width: 1440, height: 900, scale: 2 }, NARROW = { width: 1280, height: 800, scale: 2 }, PHONE = { width: 390, height: 844, scale: 2, touch: true };
 const ready = (p) => p.until("the board", () => document.querySelector(".card") && !document.querySelector("#columns[data-opening]"));
 const tab = (id) => async (p) => { await p.click(`.tab[data-view="${id}"]`); await sleep(200); };
-// name, scene, page, what to wait for or do before the picture
+const hold = (p, type, at, more = {}) => p.cdp("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: 1, ...more });
+// name, scene, page, what to wait for or do before the picture; `true` at the end: the picture is taken in the middle of a motion
 const SHOTS = [
   ["desk-normal-light", "normal", DESK, ready],
   ["desk-normal-dark", "normal", { ...DESK, dark: true }, ready],
@@ -25,6 +26,14 @@ const SHOTS = [
   ["desk-full-dark", "full", { ...DESK, dark: true }, ready],
   ["desk-1280-full", "full", NARROW, ready],
   ["desk-needs-you", "full", DESK, async (p) => { await ready(p); await p.click("#needs"); await sleep(300); }],
+  ["desk-approve-all", "normal", DESK, async (p) => { await ready(p); await p.click(".approve-all"); await sleep(560); }, true],
+  ["desk-ready-panel", "normal", DESK, async (p) => { await ready(p); await p.click('.column[data-column="ready"] .card:nth-child(2) .card-open'); await sleep(350); }],
+  ["desk-drop-refused", "normal", DESK, async (p) => {
+    await ready(p);
+    const [from, to] = await p.run(() => { const a = document.querySelector('.column[data-column="next"] .card:nth-child(3)').getBoundingClientRect(), b = document.querySelector('.column[data-column="ready"]').getBoundingClientRect(); return [{ x: a.left + 60, y: a.top + 20 }, { x: b.left + 150, y: b.top + 330 }]; });
+    await hold(p, "mouseMoved", from, { button: "none" }); await hold(p, "mousePressed", from);
+    for (let i = 1; i <= 8; i++) await hold(p, "mouseMoved", { x: from.x + ((to.x - from.x) * i) / 8, y: from.y + ((to.y - from.y) * i) / 8 }, { buttons: 1 });
+  }, true],
   ["desk-empty", "empty", DESK, (p) => p.until("the empty board", () => document.querySelector(".column .quiet") && !document.querySelector("#columns[data-opening]"))],
   ["desk-error", "error", DESK, (p) => p.until("the refusal", () => document.querySelector(".failed"))],
   ["desk-offline", "offline", DESK, async (p) => { await ready(p); await p.until("the lost line", () => document.getElementById("live").dataset.line === "retry"); }],
@@ -36,20 +45,21 @@ const SHOTS = [
   ["phone-ready-dark", "normal", { ...PHONE, dark: true }, async (p) => { await ready(p); await tab("ready")(p); }],
   ["phone-t3-working", "t3", PHONE, async (p) => { await ready(p); await tab("working")(p); }],
   ["phone-full-todo", "full", PHONE, async (p) => { await ready(p); await tab("next")(p); }],
+  ["phone-full-working", "full", PHONE, async (p) => { await ready(p); await tab("working")(p); }],
+  ["phone-shipped-pt", "normal", { ...PHONE, language: "pt-BR" }, async (p) => { await ready(p); await tab("done")(p); }],
   ["phone-loading", "loading", PHONE, () => sleep(700)],
 ];
 
 const browser = await launch(), problems = [];
 try {
-  for (const [name, scene, how, before] of SHOTS.filter(([name]) => name.includes(only))) {
+  for (const [name, scene, how, before, moving] of SHOTS.filter(([name]) => name.includes(only))) {
     const board = await start({ scene, story: false }), p = await browser.page(how);
     try {
       // A page that never loads never says that it is complete: the pictures of the opening only wait for its shape.
       if (scene === "loading") { await p.cdp("Page.navigate", { url: board.url }); await p.until("the shape", () => document.querySelector(".ghost")); }
       else await p.go(board.url);
       await before(p);
-      if (scene !== "loading") await p.rest();
-      await sleep(350);
+      if (scene !== "loading" && !moving) { await p.rest(); await sleep(350); }
       await p.shot(join(out, name + ".png"));
       // Nothing may stick out sideways, and the console has to be clean. A scene that refuses on purpose says so there.
       const wide = await p.run(() => document.documentElement.scrollWidth > innerWidth);

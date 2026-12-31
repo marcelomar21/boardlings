@@ -9,7 +9,7 @@ import { author, comments, history } from "/talk.js";
 import { archive, proofOf, storable } from "/archive.js";
 import { resting } from "/resting.js";
 import { drawMachines, leaveForm, machineOf, lostText } from "/machines.js";
-import { S, many, guest, settles, current, spaceName, columnName, agentStateName, reasonName, pullLabel, linkName, stepOf, progressOf, toast, cardEl, whyLines, missingNames } from "/board.js";
+import { S, many, guest, settles, current, lane, spaceName, columnName, agentStateName, reasonName, pullLabel, linkName, stepOf, progressOf, toast, cardEl, whyLines, missingNames } from "/board.js";
 
 let act = {}, view = null; // view: { kind: "card" | "new" | "finish" | "archive" | "resting" | "t3" | "rules" | "doors", id, ... }
 const drawer = () => byId("drawer");
@@ -40,7 +40,7 @@ function leave() {
 function facts(card) {
   const rows = [], add = (key, value) => { if (value) rows.push(h("dt", { text: t(key) }), h("dd", {}, value)); };
   add("fieldSpace", many() && spaceName(card.space));
-  if (card.readOnly) { add("fieldColumn", columnName(card.column)); add("fieldProject", card.project); add("machine", machineOf(card)); }
+  if (card.readOnly) { add("fieldColumn", columnName(lane(card))); add("fieldProject", card.project); add("machine", machineOf(card)); } // where it is on the page
   if (card.agent) { add("agent", card.agent.name); add("model", card.agent.modelName); add("state", lostText(card) || reasonName(card.reason) || agentStateName(card.agent.state)); add("step", stepOf(card)); add("fieldProgress", progressOf(card) !== null && card.column !== "done" && t("percent", { n: progressOf(card) })); }
   else add("state", lostText(card));
   if (card.door) { add("door", card.door.name); add("doorCount", String(card.door.times)); add("doorFirst", when(card.door.first)); add("doorLast", when(card.door.last)); add("doorRemoved", card.door.removed && String(card.door.removed)); }
@@ -48,10 +48,18 @@ function facts(card) {
   for (const pull of card.pulls || []) add("pull", externalLink(pull.url, {}, pullLabel(pull)));
   // Only where people have accounts. Without them the board does not know who it was.
   const by = (who) => who && author(who);
-  add("created", when(card.createdAt)); add("createdBy", by(card.madeBy)); add("updated", when(card.updatedAt)); add("updatedBy", by(card.changedBy)); add(card.column === "resting" ? "stopped" : "finished", card.doneAt && when(card.doneAt)); add("provedBy", by(card.provedBy));
+  add("created", when(card.createdAt)); add("createdBy", by(card.madeBy)); add("updated", when(card.updatedAt)); add("updatedBy", by(card.changedBy)); add(card.column === "resting" ? "stopped" : "finished", card.doneAt && when(card.doneAt)); add("approvedOn", lane(card) === "done" && card.approvedAt && when(card.approvedAt)); add("provedBy", by(card.provedBy));
   return h("dl", { class: "facts" }, ...rows);
 }
 const fold = (key, ...content) => h("details", { class: "fold" }, h("summary", { text: t(key) }), ...content);
+/** What is ready waits for the person. The panel says so and has the approval, which a conversation takes too, and the way back for a
+ *  card that is theirs to change. `unsaved()`: something typed would be lost, and the panel has said so. */
+function verdict(card, unsaved = () => false) {
+  if (lane(card) !== "ready" || !settles(card)) return [];
+  const approve = h("button", { type: "button", class: "button strong", data: { part: "approve" }, on: { click: () => { if (unsaved()) return; shut(); act.approve([card.id]); } } }, icon("done"), h("span", { text: t("approve") }));
+  const reopen = !card.readOnly && h("button", { type: "button", class: "button", data: { part: "reopen" }, on: { click: () => { if (unsaved()) return; shut(); act.move(card.id, "next"); } } }, icon("retry"), h("span", { text: t("reopen") }));
+  return [h("p", { text: t("readyText") }), h("div", { class: "actions" }, approve, reopen)];
+}
 export function openNew() {
   const space = current(); // with all of them on the screen, the form asks
   const f = cardForm(null, async (values) => {
@@ -74,7 +82,7 @@ export function openCard(id) {
   S.opened = id;
   const link = externalLink(card.link, { class: "button" }, icon("out"), h("span", { text: linkName(card) }), h("span", { class: "sr", text: ", " + t("newTab") }));
   if (card.readOnly) {
-    const parts = [h("p", { class: "big-title", text: card.title }), card.note && h("p", { class: "note", text: card.note }), link && h("div", { class: "actions" }, link), facts(card), h("p", { class: "hint", text: t(card.source !== "t3" ? "readOnly" : card.lostSince ? "mirrorLost" : "mirror") })];
+    const parts = [h("p", { class: "big-title", text: card.title }), card.note && h("p", { class: "note", text: card.note }), h("div", { class: "verdict" }, ...verdict(card)), link && h("div", { class: "actions" }, link), facts(card), h("p", { class: "hint", text: t(card.source !== "t3" ? "readOnly" : card.lostSince ? "mirrorLost" : "mirror") })];
     openWith({ kind: "card", id, sig: JSON.stringify(card) }, t("card"), ...parts.filter(Boolean));
     return;
   }
@@ -82,13 +90,14 @@ export function openCard(id) {
   const talk = comments(card, { ...said(card), write: (text) => act.comment(card, text), erase: (n) => act.uncomment(card, n), own: guest() });
   const past = card.source !== "demo" && history(card, said(card, "history")); // the example has none
   const f = cardForm(card, async () => {
-    const current = S.cards.get(id) || card, changed = f.changes();
+    const current = S.cards.get(id) || card, changed = f.changes(), approves = f.approves();
     // A comment that was typed and not sent yet keeps the card open.
     const over = () => { f.settle(); if (!talk.dirty()) return shut(); f.refill(S.cards.get(id) || card); talk.focus(); };
-    if (!Object.keys(changed).length) return over();
+    if (!Object.keys(changed).length) { over(); if (approves) act.approve([id]); return; }
     const now = await act.edit(id, changed, mine.version);
     mine.version = now.version;
     over();
+    if (approves) return void act.approve([id]); // from Ready to Shipped: its notice says it, with the way back
     toast(now.missing ? t("draftNeeds", { what: missingNames(now) }) : t(current.missing && now.column === "next" ? "addedQueue" : "saved"));
   }, { space: card.space, explain, shut, extra: (ask) => [storable(card) && button("archiveIt", async () => {
     if (mine.dirty()) { f.notice.textContent = t("saveFirst"); return; }
@@ -96,10 +105,11 @@ export function openCard(id) {
   }), settles(card) && button("remove", () => ask("removeAsk", "remove", async () => {
     try { await act.remove(id); f.settle(); shut(); toast(t("removed")); } catch (error) { f.notice.textContent = explain(error); }
   }, "keep"), "danger push")].filter(Boolean) });
-  const why = h("div", { class: "why" }, ...whyLines(card)), proof = proofOf(card, { class: "button" });
+  const unsaved = () => { if (mine.dirty()) f.notice.textContent = t("saveFirst"); return mine.dirty(); };
+  const why = h("div", { class: "why" }, ...whyLines(card)), proof = proofOf(card, { class: "button" }), ready = h("div", { class: "verdict" }, ...verdict(card, unsaved));
   const jump = card.comments && h("button", { type: "button", class: "plain jump", on: { click: () => talk.jump() } }, icon("comment"), h("span", { text: t("commentCount", { n: card.comments }) }));
-  openWith(Object.assign(mine, { dirty: () => f.dirty() || talk.dirty(), ask: f.ask, form: f, talk, past }), t("editCard"),
-    ...[why, card.door && h("p", { class: "standing outside" }, icon("door"), h("span", { text: t("doorText", { name: card.door.name }) })), jump, f.form, (link || proof) && h("div", { class: "actions" }, ...[proof, link].filter(Boolean)), talk.el, past && past.el, fold("about", facts(card))].filter(Boolean));
+  openWith(Object.assign(mine, { dirty: () => f.dirty() || talk.dirty(), ask: f.ask, form: f, talk, past, unsaved }), t("editCard"),
+    ...[why, ready, card.door && h("p", { class: "standing outside" }, icon("door"), h("span", { text: t("doorText", { name: card.door.name }) })), jump, f.form, (link || proof) && h("div", { class: "actions" }, ...[proof, link].filter(Boolean)), talk.el, past && past.el, fold("about", facts(card))].filter(Boolean));
   if (!matchMedia("(pointer: coarse)").matches) f.title.focus(); // on a phone the keyboard would cover the card
 }
 const said = (card, what = "comments") => ({ read: () => act[what](card), explain });
@@ -184,6 +194,7 @@ export function refresh(again = false) {
   view.version = card.version; // the person was told, so the next save goes on top of this version
   redraw(drawer().querySelector(".facts"), ...facts(card).childNodes);
   redraw(drawer().querySelector(".why"), ...whyLines(card));
+  redraw(drawer().querySelector(".verdict"), ...verdict(card, view.unsaved));
 }
 
 // ---------- T3 Code ----------

@@ -39,7 +39,7 @@ const jobs = new Set();
  * Runs `update(eased, raw)` from 0 to 1 over `ms` on the shared clock.
  * `update(1, 1)` is always the last call, so it must leave the final state.
  */
-export function tween(ms, update, ease = (p) => p) {
+export function tween(ms, update, ease = (p) => p, owner = null) {
   return new Promise((resolve) => {
     if (still() || ms <= 0) {
       update(1, 1);
@@ -49,6 +49,7 @@ export function tween(ms, update, ease = (p) => p) {
     let start = 0;
     let stop = () => {};
     const job = {
+      owner,
       end() {
         stop();
         jobs.delete(job);
@@ -81,11 +82,14 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 // ---------- small helpers ----------
 
-// One motion at a time per card: calls on the same card run in order.
+// One motion at a time per card: calls on the same card run in order. Each gets `run`, a tween that belongs to the card.
 const queues = new WeakMap();
+const turns = new WeakMap(); // how often a card was halted: what was asked of it before the last time only runs to its end
 function queued(card, task) {
+  const turn = turns.get(card) ?? 0;
+  const run = (ms, update, ease) => tween((turns.get(card) ?? 0) === turn ? ms : 0, update, ease, card);
   const before = queues.get(card) ?? Promise.resolve();
-  const next = before.then(task, task);
+  const next = before.then(() => task(run), () => task(run));
   queues.set(card, next.catch(() => {}));
   return next;
 }
@@ -101,8 +105,8 @@ const sizeOf = (piece) => Number(piece.firstElementChild?.getAttribute("width"))
 const pieceOn = (card) => card.querySelector(":scope > .bl-seat > .bl");
 
 // A rigid piece does not squash: it rocks on its base until it comes to rest.
-function wobble(piece, degrees, ms = 520, base = {}) {
-  return tween(ms, (_, p) => pose(piece, { ...base, r: degrees * (1 - p) ** 2 * Math.sin(p * Math.PI * 5) }));
+function wobble(run, piece, degrees, ms = 520, base = {}) {
+  return run(ms, (_, p) => pose(piece, { ...base, r: degrees * (1 - p) ** 2 * Math.sin(p * Math.PI * 5) }));
 }
 
 // The small ring a piece leaves where it lands.
@@ -118,7 +122,9 @@ function tok(piece) {
 }
 
 // Takes the card out of the flow for the trip, so no scrolling column clips it.
+const pins = new WeakMap();
 function pin(card, rect) {
+  pins.get(card)?.();
   const style = card.style;
   const keys = ["position", "left", "top", "width", "height", "margin", "boxSizing"];
   const saved = keys.map((key) => [key, style[key]]);
@@ -142,10 +148,15 @@ function pin(card, rect) {
     style.left = `${2 * rect.left - got.left}px`;
     style.top = `${2 * rect.top - got.top}px`;
   }
-  return () => {
+  const undo = () => {
+    if (pins.get(card) !== undo) return; // already back in the flow
+    pins.delete(card);
     slot.remove();
     for (const [key, value] of saved) style[key] = value;
   };
+  undo.slot = slot;
+  pins.set(card, undo);
+  return undo;
 }
 
 // ---------- the piece on its square ----------
@@ -176,18 +187,18 @@ export function seat(card, characterEl) {
 
 /** A piece is set down on the card, the way a hand places it, and starts working. */
 export function workOn(card, characterEl) {
-  return queued(card, async () => {
+  return queued(card, async (run) => {
     seat(card, characterEl);
     const drop = sizeOf(characterEl) * 0.5;
     characterEl.dataset.blBusy = "";
-    await tween(240, (e) => {
+    await run(240, (e) => {
       pose(characterEl, { y: -drop * (1 - e), s: 1 + 0.1 * (1 - e) });
       characterEl.style.opacity = String(Math.min(1, e * 3));
     }, inQuad);
     characterEl.style.opacity = "";
     characterEl.dataset.state = "working";
     tok(characterEl);
-    await wobble(characterEl, 8);
+    await wobble(run, characterEl, 8);
     delete characterEl.dataset.blBusy;
   });
 }
@@ -207,19 +218,19 @@ function across(piece, home) {
  * rectangle of its place in the crew, it hops back there instead of being lifted away.
  */
 export function leave(card, characterEl = pieceOn(card), { home = null } = {}) {
-  return queued(card, async () => {
+  return queued(card, async (run) => {
     if (characterEl && home && !still()) {
       const trip = across(characterEl, home);
       characterEl.dataset.blBusy = "";
       card.dataset.blAway = "";
-      await tween(trip.ms, (e, p) => trip.to(e, p), inOutCubic);
+      await run(trip.ms, (e, p) => trip.to(e, p), inOutCubic);
       characterEl.remove();
       pose(characterEl);
       delete characterEl.dataset.blBusy;
       delete card.dataset.blAway;
     } else if (characterEl) {
       const lift = sizeOf(characterEl) * 0.4;
-      await tween(200, (e) => {
+      await run(200, (e) => {
         pose(characterEl, { y: -lift * e, s: 1 + 0.08 * e });
         characterEl.style.opacity = String(1 - e);
       }, inQuad);
@@ -231,9 +242,50 @@ export function leave(card, characterEl = pieceOn(card), { home = null } = {}) {
   });
 }
 
+/**
+ * The piece leaves its card on its own, while the card goes on to something else: the card gets its lane back at once, and a copy of
+ * the piece hops over the board to `home`, the rectangle of its place in the crew. Without `home` it is only taken off.
+ */
+export function sendHome(card, characterEl = pieceOn(card), home = null) {
+  const at = characterEl && card.contains(characterEl) ? characterEl.getBoundingClientRect() : null;
+  vacate(card);
+  if (!at || !at.width || !home || still()) return Promise.resolve();
+  const copy = characterEl.cloneNode(true);
+  pose(copy);
+  delete copy.dataset.look;
+  copy.dataset.blBusy = "";
+  Object.assign(copy.style, { position: "fixed", left: `${at.left}px`, top: `${at.top}px`, margin: "0", opacity: "" });
+  (document.getElementById("stage") ?? document.body).append(copy);
+  const trip = across(copy, home);
+  return tween(trip.ms, (e, p) => trip.to(e, p), inOutCubic).then(() => copy.remove());
+}
+
 // ---------- moving a card ----------
 
 const held = new WeakMap();
+
+function rest(card) {
+  pins.get(card)?.();
+  held.delete(card);
+  pose(card);
+  card.style.opacity = "";
+  delete card.dataset.blMoving;
+  delete card.dataset.blHeld;
+  delete card.dataset.blAway;
+  const piece = pieceOn(card);
+  if (piece) { pose(piece); piece.style.opacity = ""; delete piece.dataset.look; delete piece.dataset.blBusy; }
+}
+
+/**
+ * Ends at once whatever a card is in the middle of, and leaves it at rest in its place in the page. Something newer is to be done
+ * with it: what was asked before runs to its end without motion, and what is asked next starts from a card that stands still.
+ */
+export function halt(card) {
+  turns.set(card, (turns.get(card) ?? 0) + 1);
+  for (const job of [...jobs]) if (job.owner === card) job.end();
+  rest(card);
+  return queued(card, async () => rest(card)); // once more, after the last word of what was running
+}
 
 /**
  * Slides a card from where it was to where it now is. `from` and `to` are
@@ -244,9 +296,14 @@ const held = new WeakMap();
  * Resolves with the card raised over its new place: call `settle` next.
  * With `home`, the rectangle of the piece's place in the crew, the piece
  * first hops from there onto the card, where the card still is.
+ * With `after`, the card waits that long where it was before it leaves, so
+ * cards that go together leave one after the other. With `emerge`, it comes
+ * into sight first: it started where nobody could see it.
  */
-export function carry(card, from, to, characterEl, { home = null } = {}) {
-  return queued(card, async () => {
+export function carry(card, from, to, characterEl, { home = null, after = 0, emerge = false } = {}) {
+  return queued(card, async (run) => {
+    // Whatever else was moving it, a neighbour making room for one, would show over the place it leaves from.
+    for (const motion of card.getAnimations()) motion.cancel();
     const a = rectOf(from);
     const b = rectOf(to ?? card);
     const dx = a.left - b.left;
@@ -261,6 +318,8 @@ export function carry(card, from, to, characterEl, { home = null } = {}) {
     card.dataset.blHeld = "";
     const unpin = pin(card, b);
     pose(card, { x: dx, y: dy });
+    // Its place may move while it is on its way: the page scrolls, or the line it is headed for changes. It lands where its place is by then.
+    const drift = () => { const now = unpin.slot.getBoundingClientRect(); return now.width ? [now.left - b.left, now.top - b.top] : [0, 0]; };
 
     if (piece) {
       piece.dataset.blBusy = "";
@@ -276,18 +335,27 @@ export function carry(card, from, to, characterEl, { home = null } = {}) {
     const { ox, oy, pushed } = state;
     const high = piece ? sizeOf(piece) * 0.2 : 0;
 
+    if (emerge && !still()) {
+      await run(180, (e) => {
+        pose(card, { x: dx, y: dy + 28 * (1 - e) });
+        card.style.opacity = String(e);
+      }, outCubic);
+      card.style.opacity = "";
+    }
+    if (after > 0) await run(after, () => {});
+
     // the piece comes over from the crew, and lands on its square
     if (piece && home && !still()) {
       const trip = across(piece, home);
       trip.to(1, 0);
-      await tween(trip.ms, (e, p) => trip.to(1 - e, p), inOutCubic);
+      await run(trip.ms, (e, p) => trip.to(1 - e, p), inOutCubic);
       pose(piece);
       tok(piece);
-      await wobble(piece, 7, 300);
+      await wobble(run, piece, 7, 300);
     }
 
     // lift, and the piece jumps down behind the card
-    await tween(190, (e, p) => {
+    await run(190, (e, p) => {
       pose(card, { x: dx, y: dy, s: 1 + 0.03 * e });
       if (pushed) pose(piece, { x: ox * e, y: oy * e - high * 2 * Math.sin(Math.PI * p), r: heading * 10 * e });
     }, outCubic);
@@ -295,8 +363,9 @@ export function carry(card, from, to, characterEl, { home = null } = {}) {
     // the trip
     const ms = clamp(260 + distance * 0.9, 380, 900);
     const hops = Math.max(2, Math.round(ms / 175));
-    await tween(ms, (e, p) => {
-      pose(card, { x: dx * (1 - e), y: dy * (1 - e), s: 1.03, r: pushed ? heading * 1.5 * Math.sin(Math.PI * p) : 0 });
+    await run(ms, (e, p) => {
+      const [tx, ty] = drift();
+      pose(card, { x: dx * (1 - e) + tx * e, y: dy * (1 - e) + ty * e, s: 1.03, r: pushed ? heading * 1.5 * Math.sin(Math.PI * p) : 0 });
       if (pushed) {
         const bounce = Math.abs(Math.sin(Math.PI * hops * p));
         pose(piece, { x: ox, y: oy - high * bounce, r: heading * (11 - 7 * bounce) });
@@ -313,21 +382,21 @@ export function carry(card, from, to, characterEl, { home = null } = {}) {
 
 /** The card drops into place with a clack and its piece hops back on the square. */
 export function settle(card, characterEl) {
-  return queued(card, async () => {
+  return queued(card, async (run) => {
     const state = held.get(card) ?? {};
     held.delete(card);
     const piece = state.piece ?? (characterEl && card.contains(characterEl) ? characterEl : null);
     card.dataset.blMoving = "";
     delete card.dataset.blHeld;
 
-    await tween(210, (e, p) => pose(card, { s: 1 + 0.03 * (1 - e) - 0.012 * Math.sin(Math.PI * p) }), outCubic);
+    await run(210, (e, p) => pose(card, { s: 1 + 0.03 * (1 - e) - 0.012 * Math.sin(Math.PI * p) }), outCubic);
     pose(card);
 
     if (piece) {
       if (state.pushed) {
         const { ox, oy, heading } = state;
         const high = sizeOf(piece) * 0.3;
-        await tween(260, (e, p) => pose(piece, {
+        await run(260, (e, p) => pose(piece, {
           x: ox * (1 - e),
           y: oy * (1 - e) - high * Math.sin(Math.PI * p),
           r: heading * 4 * (1 - e),
@@ -335,7 +404,7 @@ export function settle(card, characterEl) {
       }
       delete piece.dataset.look;
       tok(piece);
-      await wobble(piece, state.pushed ? 7 : 4, state.pushed ? 520 : 380);
+      await wobble(run, piece, state.pushed ? 7 : 4, state.pushed ? 520 : 380);
       delete piece.dataset.blBusy;
     }
     delete card.dataset.blMoving;
@@ -388,20 +457,20 @@ export function clearMark(card) {
 
 /** A finished card is stamped: the seal lands, the card gives under it, the piece cheers. */
 export function complete(card) {
-  return queued(card, async () => {
+  return queued(card, async (run) => {
     const stamp = seal(card, "done");
     const ink = stamp.querySelector(".bl-seal-ink");
     const piece = pieceOn(card);
     card.dataset.blMoving = "";
 
-    await tween(150, (e) => {
+    await run(150, (e) => {
       pose(stamp, { s: 2.4 - 1.4 * e, r: -20 + 12 * e });
       stamp.style.opacity = String(e);
     }, inQuad);
     stamp.style.opacity = "";
     if (piece) react(piece, "happy");
 
-    await tween(440, (e, p) => {
+    await run(440, (e, p) => {
       pose(card, { s: 1 - 0.02 * (1 - p) ** 2 * Math.cos(p * Math.PI * 3) });
       ink.setAttribute("r", (11.5 + 9 * e).toFixed(2));
       ink.style.opacity = String(0.55 * (1 - e));
@@ -413,19 +482,19 @@ export function complete(card) {
 
 /** The work is ready and waits for an approval: no seal yet, only the piece that cheers. */
 export function cheer(card) {
-  return queued(card, async () => {
+  return queued(card, async (run) => {
     const piece = pieceOn(card);
     if (!piece || still()) return;
     card.dataset.blMoving = "";
     react(piece, "happy");
-    await tween(780, () => {});
+    await run(780, () => {});
     delete card.dataset.blMoving;
   });
 }
 
 /** A card that came back recoils, gets the return mark, and its piece droops. */
 export function sendBack(card) {
-  return queued(card, async () => {
+  return queued(card, async (run) => {
     const sign = seal(card, "returned").querySelector(".bl-seal-sign");
     const length = sign.getTotalLength();
     const piece = pieceOn(card);
@@ -433,7 +502,7 @@ export function sendBack(card) {
     sign.style.strokeDasharray = String(length);
     if (piece) react(piece, "sad");
 
-    await tween(560, (e, p) => {
+    await run(560, (e, p) => {
       pose(card, { x: -15 * (1 - p) ** 2 * Math.sin(p * Math.PI * 3.5) });
       sign.style.strokeDashoffset = String(length * (1 - Math.min(1, e * 1.4)));
     }, outCubic);

@@ -2,7 +2,7 @@
 // and never turns an unfinished card away.
 import { h, icon, memory, safeUrl } from "/util.js";
 import { t, day, list } from "/strings.js";
-import { S, COLUMNS, spaceName, asksOf, askName } from "/board.js";
+import { S, lane, asks as calls, spaceName, asksOf, askName } from "/board.js";
 
 const button = (key, fn, extra = "") => h("button", { type: "button", class: "button " + extra, text: t(key), on: { click: fn } });
 export function field(name, labelKey, control, { hint, optional } = {}) {
@@ -39,7 +39,14 @@ let turn = 0;
 export function cardForm(card, submit, { places = null, space: home, explain, shut, extra }) {
   const fresh = !card, last = places && (places.find((x) => x.id === memory.get("last-space")) || places[0]), names = "audience-" + ++turn;
   const title = h("textarea", { rows: 2, maxlength: 200, required: true }), note = h("textarea", { rows: fresh ? 3 : 4, maxlength: 4000 });
-  const column = h("select", {}, ...COLUMNS.map((x) => h("option", { value: x.id, text: t(x.name) })));
+  // The four lanes of the page. Two of them also hold what a card says besides its place: that it needs the person, or that it
+  // waits. Ready is where finished work waits for an approval: nobody puts a card there, so it is only named on a card that is in it.
+  const column = h("select", {});
+  const marked = (where, mark) => t("laneMark", { lane: t(where), mark: t(mark) });
+  const offer = (now) => column.replaceChildren(...[
+    ["next", t("colNext")], ["you", marked(now && calls(now) ? "colWorking" : "colNext", "colYou")], ["working", t("colWorking")], ["waiting", marked("colWorking", "colWaiting")],
+    now && lane(now) === "ready" && ["ready", t("colReady")], ["done", t("colDone")],
+  ].filter(Boolean).map(([value, text]) => h("option", { value, text })));
   const nextStep = h("input", { type: "text", maxlength: 200, autocomplete: "off" }), waitingFor = h("input", { type: "text", maxlength: 80, autocomplete: "off", list: "people" });
   const due = h("input", { type: "date", min: "1900-01-01", max: "9999-12-31" }), assignee = h("input", { type: "text", maxlength: 80, autocomplete: "off", list: "people" }), tags = h("input", { type: "text", maxlength: 340, autocomplete: "off" });
   const project = h("input", { type: "text", maxlength: 80, autocomplete: "off", list: "projects" }), link = h("input", { type: "url", maxlength: 2000, autocomplete: "off", inputmode: "url" });
@@ -94,7 +101,7 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
   /** Shows what goes with what was typed so far. */
   function follow() {
     drawAsks();
-    const agent = forAgent(), lacks = lacking(), over = column.value === "done";
+    const agent = forAgent(), lacks = lacking(), over = column.value === "done" || column.value === "ready";
     // An answer already written stays in sight, and goes with the card, whoever it is for.
     asks.hidden = !agent && ![...answers.values()].some((x) => x.value.trim()) && !asks.contains(document.activeElement);
     columnField.hidden = fresh && agent;
@@ -115,7 +122,8 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
   // ---- values, as the API takes them ----
   function fill(next) {
     from = next;
-    for (const key in controls) controls[key].value = key === "tags" ? (from.tags || []).join(", ") : from[key] || "";
+    offer(from.id ? from : null);
+    for (const key in controls) controls[key].value = key === "tags" ? (from.tags || []).join(", ") : key === "column" && from.id && lane(from) === "ready" ? "ready" : from[key] || "";
     if (space && !space.value) space.value = last?.id || "";
     setFor(audience(from));
     answers.clear();
@@ -124,7 +132,7 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
     follow();
   }
   const read = () => ({
-    title: words(title.value), note: note.value.trim(), column: fresh && forAgent() ? "next" : column.value, project: project.value.trim() || null, link: link.value.trim() || null,
+    title: words(title.value), note: note.value.trim(), column: fresh && forAgent() ? "next" : column.value === "ready" ? "done" : column.value, project: project.value.trim() || null, link: link.value.trim() || null,
     for: forAgent() ? "agent" : "you", due: due.value || null, nextStep: words(nextStep.value) || null, waitingFor: (!waitField.hidden && words(waitingFor.value)) || null, assignee: words(assignee.value) || null, proof: (!proofField.hidden && words(proof.value)) || null,
     tags: split(tags.value), brief: Object.fromEntries([...answers].filter(([, x]) => !fresh || x.value.trim()).map(([id, x]) => [id, x.value.trim()])), ...(space && { space: space.value }),
   });
@@ -177,10 +185,12 @@ export function cardForm(card, submit, { places = null, space: home, explain, sh
     !fresh && field("nextStep", "fieldNextStep", nextStep, { optional: true }), field("note", "fieldNote", note, { optional: true }), columnField, waitField, proofField, more,
     known("projects", all.map((x) => x.project)), known("people", [S.rules[where()]?.owner, ...all.flatMap((x) => [x.assignee, x.waitingFor])]), status, notice, foot);
   title.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); form.requestSubmit(); } });
-  const dirty = () => !same(read(), start);
+  /** The card is in Ready and the person chose Shipped: for the server that is not another column, it is the approval. */
+  const approves = () => !!from.id && lane(from) === "ready" && column.value === "done";
+  const dirty = () => !same(read(), start) || approves();
   follow();
   return {
-    form, title, notice, dirty,
+    form, title, notice, dirty, approves,
     refill(next) { fill(next); start = read(); },
     /** What is on the screen is what is stored: nothing to ask before closing. */
     settle() { start = read(); },

@@ -48,8 +48,21 @@ button.stat:disabled { cursor: default; }
 .agents h2 { font-size: 13.5px; }
 .agents-top .stored-open { margin: -6px -4px; min-height: 32px; }
 .agents > .quiet { padding: 2px 6px 6px; }
-/* A long crew scrolls in its own box, so the last day below stays on the first screen. */
-#agent-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; max-height: max(212px, calc(100dvh - 540px)); overflow-y: auto; scrollbar-width: thin; overscroll-behavior: contain; }
+/* How many of them ask, on a line that stays on top however long the crew is. Pressed, only those are left on the board. */
+.crew-calls { display: flex; align-items: center; gap: 6px; width: calc(100% - 4px); min-height: 32px; margin: 0 2px 6px; padding: 4px 10px; border: 1px solid var(--accent); border-radius: 10px; background: var(--surface); color: var(--accent); font-size: 13px; font-weight: 700; line-height: 1.25; text-align: left; }
+.crew-calls[aria-pressed="true"] { background: var(--accent); color: var(--surface); }
+.crew-calls-n { display: none; } /* the words have the number */
+/* A long crew scrolls in its own box, so the last day below stays on the first screen. The edge it goes on past fades, and a number says how many are beyond it. */
+.crew-box { position: relative; min-width: 0; }
+#agent-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; max-height: max(212px, calc(100dvh - 590px)); overflow-y: auto; scrollbar-width: thin; overscroll-behavior: contain; --fade: to bottom; }
+#agent-list[data-past="true"] { -webkit-mask-image: linear-gradient(var(--fade), #000 calc(100% - 46px), transparent); mask-image: linear-gradient(var(--fade), #000 calc(100% - 46px), transparent); }
+#agent-list[data-before="true"] { -webkit-mask-image: linear-gradient(var(--fade), transparent, #000 26px); mask-image: linear-gradient(var(--fade), transparent, #000 26px); }
+#agent-list[data-before="true"][data-past="true"] { -webkit-mask-image: linear-gradient(var(--fade), transparent, #000 26px, #000 calc(100% - 46px), transparent); mask-image: linear-gradient(var(--fade), transparent, #000 26px, #000 calc(100% - 46px), transparent); }
+.crew-more { position: absolute; left: 50%; bottom: 3px; transform: translateX(-50%); padding: 1px 9px; border-radius: 999px; background: var(--ink); color: var(--bg); font-size: 12px; font-weight: 700; line-height: 1.5; font-variant-numeric: tabular-nums; pointer-events: none; }
+/* What the one under the mouse or the keyboard is doing, or the one chosen; otherwise how many are at work. It keeps its two lines, so nothing below it jumps. */
+.crew-about { min-height: 2.7em; margin: 6px 6px 0; font-size: 12px; line-height: 1.35; color: var(--muted); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.crew-about[data-one="true"] { color: var(--ink); }
+.agent-doing { display: none; }
 .agent { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; align-content: start; gap: 2px; width: 100%; padding: 8px 3px 7px; border: 0; border-radius: 12px; background: none; color: var(--ink); text-align: center; }
 .agent:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
 .agent[aria-pressed="true"] { background: var(--surface); box-shadow: inset 0 0 0 1.5px var(--ink); }
@@ -63,15 +76,30 @@ button.stat:disabled { cursor: default; }
 .ring[data-ring="known"] .ring-track { stroke: color-mix(in srgb, var(--wood) 28%, var(--line)); }
 .ring[data-ring="unknown"] .ring-track { stroke: var(--wood); stroke-linecap: round; stroke-dasharray: .1 6.81; }
 .ring[data-ring="ask"] .ring-track { stroke: var(--accent); }
-.ring[data-ring="waiting"] .ring-track { stroke: var(--edge); stroke-dasharray: 5 3.64; }
+.ring[data-ring="waiting"] .ring-track { stroke: var(--muted); stroke-dasharray: 5 3.64; } /* dashes are thin: they need more than the edge color to be seen */
 .ring[data-ring="away"] .ring-track, .ring[data-ring="lost"] .ring-track { stroke: var(--edge); stroke-width: 1.5; stroke-dasharray: 2 4.91; }
 .ring-in { position: relative; display: grid; place-items: center; width: 40px; height: 40px; }
 .ring-in > .bl { margin-top: -3px; } /* a piece stands on the lower part of its box */
-.ring[data-out="true"] .bl { opacity: .58; filter: saturate(.5); } /* it is out on a card: this is only its place */
-.agent-name { max-width: 100%; font-size: 12.5px; font-weight: 600; line-height: 1.25; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+/* It is out on a card: its place keeps only its shape, flat and without a face, so nobody takes it for a second piece. */
+.ring[data-out="true"] .bl { filter: brightness(0); opacity: .16; }
+:root[data-theme="dark"] .ring[data-out="true"] .bl { filter: brightness(0) invert(1); opacity: .2; }
+.ring[data-out="true"] .bl * { animation: none; }
+/* A centred name that is cut draws its dots past its own width: the room at the sides is for them. */
+.agent-name { max-width: 100%; padding-inline: 4px; font-size: 12.5px; font-weight: 600; line-height: 1.25; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
 .agent-state { max-width: 100%; font-size: 12px; line-height: 1.3; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agent-state[data-known="true"] { color: var(--ink); font-weight: 700; font-variant-numeric: tabular-nums; }
 .agent.alert .agent-state { color: var(--accent); font-weight: 600; }
+/* A few agents get a line each, with what they are doing in words. */
+@media (min-width: 1200px) {
+  #agent-list[data-rows="true"] { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  [data-rows="true"] .agent { grid-template-columns: 40px minmax(0, 1fr) auto; grid-template-areas: "ring name state" "ring doing doing"; justify-items: start; align-content: center; align-items: center; gap: 0 9px; min-height: 50px; padding: 5px 8px 5px 6px; text-align: left; }
+  [data-rows="true"] .ring { grid-area: ring; width: 40px; height: 40px; margin: 0; }
+  [data-rows="true"] .ring-in { transform: scale(.77); }
+  [data-rows="true"] .agent-name { grid-area: name; -webkit-line-clamp: 1; padding-inline: 0; font-size: 13px; }
+  [data-rows="true"] .agent-state { grid-area: state; justify-self: end; }
+  [data-rows="true"] .agent-doing { grid-area: doing; display: block; max-width: 100%; font-size: 12px; line-height: 1.3; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  [data-rows="true"] .agent.alert .agent-doing { color: var(--ink); }
+}
 
 /* ---------- the last 24 hours ---------- */
 .pulse { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px 12px 8px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
@@ -111,7 +139,7 @@ button.stat:disabled { cursor: default; }
 .body:has(.failed) :is(.side, .stats, .agents, .pulse) { display: none; }
 .column { background: var(--sunk); border-radius: 16px; padding: 10px 10px 12px; min-height: calc(100dvh - 160px); }
 .column-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 40px; padding: 0 2px 8px 6px; }
-.column h2 { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 13.5px; }
+.column h2 { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 13.5px; border-radius: 6px; }
 .count { color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; }
 /* How many in this lane are up to the person, wherever in it they are. */
 .calls { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px 1px 5px; border-radius: 999px; background: var(--accent); color: var(--surface); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -152,7 +180,7 @@ button.stat:disabled { cursor: default; }
 .card.alert, .card.alert:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 6%, var(--surface)); box-shadow: 0 0 0 1px var(--accent), 0 1px 2px rgb(0 0 0 / .05); }
 .flag { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; padding: 0 8px 0 6px; border-radius: 999px; background: var(--accent); color: var(--surface); font-weight: 700; white-space: nowrap; }
 .flag .icon { width: 12px; height: 12px; }
-.card.movable .card-top, .card.movable h3, .card[data-bl-outcome] .card-top, .card[data-bl-outcome] h3 { padding-right: 26px; }
+.card:has(.stamp) .card-top, .card:has(.stamp) h3, .card[data-bl-outcome] .card-top, .card[data-bl-outcome] h3 { padding-right: 26px; }
 .card > .bl-seat { inset-block: 8px auto; block-size: var(--bl-piece); } /* a square, however tall the card */
 .card[data-bl-outcome="returned"] .stamp { top: 40px; }
 .stamp { position: absolute; z-index: 1; top: 8px; right: 8px; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 1.5px dashed var(--edge); border-radius: 50%; background: none; color: var(--muted); }
@@ -167,7 +195,7 @@ button.stat:disabled { cursor: default; }
 @media (min-width: 1000px) {
   .card[data-bl-worker][data-bl-worker] { padding-inline-start: 14px; }
   .card[data-bl-worker] .card-top { min-height: calc(var(--bl-piece) - 2px); margin-left: calc(var(--bl-piece) * .7 + 4px); flex-direction: column; flex-wrap: nowrap; justify-content: center; }
-  .card.movable[data-bl-worker] h3, .card[data-bl-worker][data-bl-outcome] h3 { padding-right: 0; }
+  .card:has(.stamp)[data-bl-worker] h3, .card[data-bl-worker][data-bl-outcome] h3 { padding-right: 0; }
 }
 .card h3 { font-size: 14.5px; line-height: 1.3; letter-spacing: -.005em; }
 .card-open { padding: 0; border: 0; background: none; font: inherit; text-align: left; letter-spacing: inherit; overflow-wrap: anywhere; }
@@ -203,12 +231,9 @@ button.stat:disabled { cursor: default; }
 .result { display: flex; gap: 5px; font-size: 13px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
 .result .icon { margin-top: 1px; }
 .result[data-plain="true"], .card[data-column="done"] .result { font-weight: 500; color: var(--muted); }
-.card-foot .result { flex: 1 1 60%; min-width: 0; align-self: center; }
-.card-foot .result ~ .chip:not(.act) { order: 2; } /* the links go on a line of their own, below what came out of it */
-.card-foot:has(.result ~ .chip:not(.act)) .result { flex-basis: 100%; }
-.card-foot:has(.result ~ .chip:not(.act)) .chip.act { order: 3; }
-.approve { position: relative; z-index: 1; margin-left: auto; min-height: 30px; padding: 3px 12px 3px 10px; font-size: 13px; }
-.card[data-column="ready"] .chip.act { margin-left: 0; } /* the way back goes with the links, and Approve is alone at the end */
+.card-links .result { flex: 1 1 60%; min-width: 0; align-self: center; }
+.card-links:has(.result ~ .chip) .result { flex-basis: 100%; } /* the links go on a line of their own, below what came out of it */
+.approve { position: relative; z-index: 1; min-height: 30px; padding: 3px 12px 3px 10px; font-size: 13px; }
 .approve .icon { width: 13px; height: 13px; }
 .more-pulls { color: var(--muted); }
 @media (prefers-reduced-motion: reduce) { .gauge::-webkit-progress-value { transition: none; } }
@@ -223,11 +248,16 @@ button.stat:disabled { cursor: default; }
 .who { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .who-name { font-weight: 600; }
 .who-model::before { content: "· "; }
-.card-foot { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 3px; }
+/* What is said and linked wraps on the left; the one thing to press holds the end of the last line.
+   A card too narrow for its widest link beside the button gives the button a whole line, never a corner of one. */
+.card-foot { display: flex; flex-wrap: wrap; align-items: end; justify-content: end; gap: 6px; margin-top: 3px; }
+.card-links { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: 999 1 0; min-width: min-content; }
+.card-foot > .approve { flex: 1 0 auto; }
+.card-foot > .chip { flex: none; }
 .chip { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 4px; min-height: 26px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 8px; background: none; color: var(--ink); font-size: 12.5px; line-height: 1.2; text-decoration: none; white-space: nowrap; }
 .chip:hover { border-color: var(--edge); }
 .chip .icon { width: 13px; height: 13px; }
-.chip.act { margin-left: auto; padding-inline: 6px; }
+.chip.act { padding-inline: 6px; }
 
 .foot { padding: 0 24px 24px; text-align: right; }
 .foot:not(:has(button:not([hidden]))) { display: none; }
@@ -240,6 +270,9 @@ button.stat:disabled { cursor: default; }
 .copy { position: fixed; list-style: none; box-shadow: 0 16px 34px rgb(0 0 0 / .24); }
 .lifted { opacity: .35; }
 .dragging, .dragging * { cursor: grabbing !important; user-select: none; }
+/* Not here: the pointer says no, and a few words next to it say why. */
+.dragging.refused, .dragging.refused * { cursor: not-allowed !important; }
+.refusal { position: fixed; z-index: 2; max-width: 236px; padding: 6px 10px; border-radius: 9px; background: var(--ink); color: var(--bg); font-size: 13px; font-weight: 600; line-height: 1.3; box-shadow: 0 6px 18px rgb(0 0 0 / .22); }
 
 /* ---------- tabs, for one column at a time ---------- */
 .tabs { display: none; }
@@ -265,6 +298,9 @@ button.stat:disabled { cursor: default; }
 .fold > summary { padding: 12px 0; font-size: 14px; font-weight: 600; cursor: pointer; overflow-wrap: anywhere; }
 .fold > summary .hint { margin-left: 8px; font-weight: 400; }
 .fold > :last-child { padding: 4px 0 12px; border: 0; }
+/* What is ready waits for the person: the first thing in the panel is the way on, and the way back. */
+.verdict { display: grid; gap: 10px; padding: 12px 14px; border: 1.5px solid var(--ink); border-radius: 12px; background: var(--surface); font-size: 14px; }
+.verdict:empty { display: none; }
 .why { display: grid; gap: 6px; }
 .why:empty { display: none; }
 .why .reason { font-size: 14px; }
@@ -390,7 +426,14 @@ legend { padding: 0; font-size: 13.5px; font-weight: 600; }
   .body { grid-template-columns: minmax(0, 1fr); padding-inline: 16px; }
   .side { display: contents; }
   .stats { order: 1; }
-  .agents { order: 2; padding: 6px 8px; }
+  .agents { order: 2; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 0 6px; padding: 6px 8px; }
+  .agents > * { grid-column: 1 / -1; }
+  .agents > .crew-calls { grid-column: 1; flex-direction: column; justify-content: center; gap: 1px; width: 52px; min-height: 60px; margin: 0; padding: 4px; text-align: center; font-variant-numeric: tabular-nums; }
+  .agents > .crew-calls:not([hidden]) + .crew-box { grid-column: 2; }
+  .crew-calls-n { display: block; font-size: 15px; }
+  .crew-calls-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .crew-more { left: auto; right: 2px; bottom: auto; top: 22px; transform: none; }
+  .crew-about { min-height: 1.35em; margin: 2px 4px 0; -webkit-line-clamp: 1; }
   #board { order: 3; }
   .pulse { order: 4; justify-self: start; width: min(100%, 460px); }
   #stat-list { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -398,13 +441,10 @@ legend { padding: 0; font-size: 13.5px; font-weight: 600; }
   .agents-top:has(.stored-open:not([hidden])) { position: static; width: auto; height: auto; overflow: visible; clip-path: none; justify-content: flex-end; padding: 0; min-height: 0; }
   .agents-top:has(.stored-open:not([hidden])) h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .agents > .quiet { padding: 6px; }
-  #agent-list { display: flex; gap: 2px; max-height: none; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding: 3px; margin: -3px; }
+  #agent-list { display: flex; gap: 2px; max-height: none; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding: 3px; margin: -3px; --fade: to right; }
   #agent-list li { flex: 0 0 84px; }
   .agent { padding: 6px 3px 5px; }
   .agent-name { -webkit-line-clamp: 1; }
-  /* However many come before, the first who works is in sight: it waits at the edge until its place in the line gets there. */
-  #agent-list li.busy:not(li.busy ~ li) { position: sticky; inset-inline-end: 0; z-index: 1; background: var(--sunk); border-radius: 12px; box-shadow: 3px 0 0 var(--sunk), -10px 0 10px -2px var(--sunk); }
-  #agent-list:has(.busy) { scroll-padding-inline-end: 94px; }
 }
 @media (max-width: 999px) {
   .top { flex-wrap: wrap; gap: 8px; padding-top: calc(12px + env(safe-area-inset-top, 0px)); }
@@ -432,8 +472,14 @@ legend { padding: 0; font-size: 13.5px; font-weight: 600; }
   .column-head .stored-open { min-height: 44px; }
   .approve-all, .approve { min-height: 44px; padding-inline: 16px; }
   .card h3 { font-size: 15.5px; }
-  .chip { min-height: 36px; padding-inline: 10px; font-size: 13px; }
-  .chip.act { width: 40px; justify-content: center; }
+  /* Under a finger everything to press is 44 px tall. A link keeps its small shape, drawn inside that height. */
+  .search input, .agents-top .stored-open { min-height: 44px; }
+  .chip { min-height: 44px; padding-inline: 10px; border-color: transparent; font-size: 13px; }
+  .chip::before { content: ""; position: absolute; z-index: -1; inset: 4px 0; border: 1px solid var(--line); border-radius: 8px; }
+  .chip:hover { border-color: transparent; }
+  .chip:hover::before { border-color: var(--edge); }
+  .card-links { gap: 0 6px; }
+  .chip.act { width: 44px; justify-content: center; }
   .stamp { width: 36px; height: 36px; }
   .stamp::before { content: ""; position: absolute; inset: -5px; }
   .card.movable .card-top, .card.movable h3 { padding-right: 34px; }
@@ -455,7 +501,6 @@ legend { padding: 0; font-size: 13.5px; font-weight: 600; }
   .stat-n { font-size: 21px; }
   .stat-name { font-size: 12px; overflow-wrap: anywhere; }
   #agent-list li { flex-basis: 76px; }
-  #agent-list:has(.busy) { scroll-padding-inline-end: 86px; } /* and whoever gets the keyboard comes out from under it */
   .drawer { width: 100vw; border-left: 0; }
   #new span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   #new { width: 44px; padding: 0; flex: none; }

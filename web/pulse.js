@@ -72,10 +72,11 @@ function table(hours) {
 const swatch = (kind) => draw("svg", { class: "pulse-swatch", viewBox: "0 0 18 10", "aria-hidden": "true", focusable: "false" },
   ...(kind === "bar" ? [draw("rect", { class: "pulse-bar", x: 5, y: 1, width: 8, height: 9, rx: 1.2 })] : [draw("path", { class: "pulse-line", d: "M1 5H17" }), draw("circle", { class: "pulse-dot", cx: 9, cy: 5, r: 2.2 })]));
 
-/** Draws the last 24 hours in `el`. `hours` undefined: nobody answered yet. Null, or without a single record: there is nothing to draw. */
+/** Draws the last 24 hours in `el`. `hours` undefined: nobody answered yet. Null, or without a single record: there is nothing to
+ *  draw. False: the board could not be asked, and there was nothing from before to keep. */
 export function drawPulse(el, hours, now) {
   const list = Array.isArray(hours) ? hours.filter((x) => x && !Number.isNaN(Date.parse(x.at))).slice(-24) : [], some = list.some((x) => known(x.working) || known(x.shipped));
-  const key = hours === undefined ? "wait" : JSON.stringify([list, new Date(now).getHours()]);
+  const key = hours === undefined ? "wait" : hours === false ? "failed" : JSON.stringify([list, new Date(now).getHours()]);
   if (state.key === key) return;
   state.key = key;
   state.hours = list;
@@ -101,7 +102,7 @@ export function drawPulse(el, hours, now) {
   plot.hidden = !some;
   none.hidden = some;
   el.querySelector(".pulse-key").hidden = !some;
-  none.textContent = hours === undefined ? "" : t("pulseNone");
+  none.textContent = hours === undefined ? "" : t(hours === false ? "pulseFailed" : "pulseNone");
   plot.querySelector("svg")?.remove();
   byId("pulse-table").replaceChildren();
   if (!some) return;

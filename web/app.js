@@ -1,6 +1,6 @@
 // Start here: ties the server, the board and the panel together, and carries out what the person asks.
 import { Source, RequestError, cardIn, inTheSpace } from "/data.js";
-import { S, current, here, guest, showPick, mount, render, opening, say, hush, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, cardOwner, agentSpot, startedNow, lane, columnName, missingNames, works, letGo } from "/board.js";
+import { S, current, here, guest, showPick, mount, render, opening, say, hush, toast, setStale, show, isPhone, seen, cardEl, cardCharacter, cardOwner, agentSpot, comesFrom, startedNow, lane, columnName, missingNames, works, letGo } from "/board.js";
 import { mountPanel, openCard, openNew, openT3, openSettings, openFinish, openArchive, openResting, refresh, explain } from "/panel.js";
 import { author } from "/talk.js";
 import { forgetText } from "/form.js";
@@ -62,19 +62,21 @@ async function load() {
   } catch (error) { failed(error); }
 }
 const count = (id) => [...S.cards.values()].filter((card) => lane(card) === id && here(card) && counts(card)).length;
-/** The last 24 hours. A board that does not keep them yet answers 404, and the page says that there is no record. */
+/** The last 24 hours. Only a board that does not keep them answers 404, and only then the page says that there is no record:
+ *  when the answer does not come, what was there stays, and the page asks again soon. */
 let beating = 0;
 async function beat() {
   const turn = ++beating, space = current();
-  let hours = null;
-  try { hours = (await source.ask("GET", inTheSpace("/api/pulse", space ?? "all"))).hours ?? null; } catch { /* no record */ }
+  let hours;
+  try { hours = (await source.ask("GET", inTheSpace("/api/pulse", space ?? "all"))).hours ?? null; }
+  catch (error) { hours = error.status === 404 ? null : S.pulse ?? false; beatSoon(20000); }
   if (turn !== beating) return; // another space was asked for meanwhile
   S.pulse = hours;
   render();
 }
 let soon = null;
 /** Something was shipped: the numbers of this hour changed. */
-const beatSoon = () => { clearTimeout(soon); soon = setTimeout(beat, 1500); };
+const beatSoon = (ms = 1500) => { clearTimeout(soon); soon = setTimeout(beat, ms); };
 function failed(error) {
   if (error.status === 401) return status("locked");
   if (!(error instanceof RequestError)) console.error(error);
@@ -94,65 +96,99 @@ function status(line) {
 }
 
 // ---------- events ----------
-/** Plays the gestures of one card. Meanwhile a newer fact about it shows at once, without a second gesture on top. */
+const runs = new Map(); // the gesture each card is in: a newer one takes its place
+/** Plays the gestures of one card. Meanwhile a newer fact about it shows at once, and one that moves it starts a gesture of its own. */
 async function gesture(id, steps) {
-  try { for (const step of steps) { const el = cardEl(id); if (!el) break; await step(el); } }
+  const run = {};
+  runs.set(id, run);
+  try { for (const step of steps) { const el = cardEl(id); if (!el || runs.get(id) !== run) break; await step(el); } }
   catch (error) { console.error(error); }
-  finally {
-    const el = cardEl(id), card = S.cards.get(id);
-    // Nobody is on it any more: the piece goes home at the end, not in the middle of the trip. Home is its place in the crew, when that is in sight.
-    if (el && el.hasAttribute("data-bl-worker") && !(card && card.agent && card.column !== "done" && card.column !== "next")) await gestures.leave(el, undefined, { home: S.agents.has(cardOwner(id)) ? agentSpot(cardOwner(id)) : null });
-    S.acting.delete(id);
-    render();
-  }
+  if (runs.get(id) !== run) return; // the newer one ends it
+  const el = cardEl(id), card = S.cards.get(id);
+  // Nobody is on it any more: the piece goes home at the end, not in the middle of the trip. Home is its place in the crew, when that is in sight.
+  if (el && el.hasAttribute("data-bl-worker") && !(card && card.agent && card.column !== "done" && card.column !== "next")) await gestures.leave(el, undefined, { home: S.agents.has(cardOwner(id)) ? agentSpot(cardOwner(id)) : null }).catch(console.error);
+  if (runs.get(id) !== run) return;
+  runs.delete(id);
+  S.acting.delete(id);
+  render();
 }
-/** Shows one card in its new state. What moves on screen is only what changed in the data. */
-function place(card, type, dropped) {
-  const old = S.cards.get(card.id);
-  if (old && old.version > card.version) return;
-  settled("card " + card.id);
-  const rested = old?.column === "resting"; // it was in the drawer, so it comes out from there, and nobody sent it back
-  if (rested && type === "sent_back") type = "moved";
-  // A trip is from one lane to another. Inside a lane a card only changes what it says, and maybe its place in the line.
-  const to = lane(card), from = old && (dropped || seen(rested ? byId("resting") : cardEl(card.id))), moved = !!old && lane(old) !== to;
-  const arrives = card.column === "working" && card.agent && !(old && old.agent && old.agent.id === card.agent.id);
-  // Whoever takes a card from the line comes for it from its place in the crew.
-  const home = arrives && moved && from && !dropped && S.agents.has(card.agent.id) ? agentSpot(card.agent.id) : null;
-  if (arrives) startedNow(card);
-  const free = !gestures.still() && !S.acting.has(card.id), acts = free && (!old || moved || type === "sent_back" || arrives);
-  if (acts) S.acting.add(card.id);
-  S.glide = free && (!old || moved || card.column === "you" || old.column !== card.column || old.stays || old.agent?.state !== card.agent?.state); // there a date or a rule changes the order too, and elsewhere who works
-  S.cards.set(card.id, card);
+/** A card in the middle of a gesture has somewhere newer to go: the gesture ends where it is, and a piece that has no more to do on
+ *  the card goes home by itself while the card travels. */
+function interrupt(card) {
+  const el = cardEl(card.id), owner = cardOwner(card.id);
+  if (!el) return;
+  const stays = card.agent && card.agent.id === owner && ["you", "working", "waiting"].includes(card.column);
+  if (owner && !stays && el.hasAttribute("data-bl-worker")) {
+    S.homing.add(owner);
+    gestures.sendHome(el, undefined, S.agents.has(owner) ? agentSpot(owner) : null).catch(console.error).then(() => { S.homing.delete(owner); render(); });
+  }
+  gestures.halt(el);
+}
+const STAGGER = 90; // between two cards that leave together, so each trip can be told from the next
+/** Shows cards in their new state. What moves on screen is only what changed in the data. Each card leaves from where it is: all the
+ *  places are read before any card moves, the page is drawn once, and cards that go together leave one after the other.
+ *  `quiet`: somebody else says in one sentence what happened to all of them. */
+function showAll(items, quiet = false) {
+  const calm = !gestures.still(), plans = [];
+  for (let { card, type, dropped } of items) {
+    const old = S.cards.get(card.id);
+    if (old && old.version > card.version) continue;
+    settled("card " + card.id);
+    const rested = old?.column === "resting"; // it was in the drawer, so it comes out from there, and nobody sent it back
+    if (rested && type === "sent_back") type = "moved";
+    // A trip is from one lane to another. Inside a lane a card only changes what it says, and maybe its place in the line.
+    const to = lane(card), moved = !!old && lane(old) !== to;
+    const arrives = card.column === "working" && !!card.agent && !(old && old.agent && old.agent.id === card.agent.id);
+    if (arrives) startedNow(card);
+    // A card in the middle of a gesture shows a newer fact at once, and only goes on another trip when that fact moves it.
+    const busy = S.acting.has(card.id), acts = calm && (!old || moved || type === "sent_back" || arrives);
+    const from = acts && moved ? dropped || (rested ? seen(byId("resting")) : comesFrom(card.id, lane(old))) : null;
+    plans.push({ card, type, dropped, old, to, moved, arrives, busy, acts, from });
+  }
+  for (const { card, busy, acts } of plans) if (busy && acts) interrupt(card);
+  for (const { card, acts } of plans) { if (acts) S.acting.add(card.id); S.cards.set(card.id, card); }
+  // There a date or a rule changes the order too, and elsewhere who works.
+  S.glide = calm && plans.some(({ card, old, moved, busy, acts }) => (acts || !busy) && (!old || moved || card.column === "you" || old.column !== card.column || old.stays || old.agent?.state !== card.agent?.state));
   render();
   S.glide = false;
-  if (acts) {
-    const el = cardEl(card.id), spot = seen(el), piece = cardCharacter(card.id), steps = [];
-    if (spot) {
-      if (moved && el.dataset.blOutcome) gestures.clearMark(el);
-      if (moved && from) steps.push((el) => gestures.carry(el, from, spot, piece, { home }));
-      if (!old || moved) steps.push((el) => gestures.settle(el, piece));
-      if (moved && to === "done") steps.push((el) => gestures.complete(el)); // the seal is the approval
-      else if (moved && to === "ready") steps.push((el) => gestures.cheer(el));
-      else if (type === "sent_back") steps.push((el) => gestures.sendBack(el));
-      if (arrives && !(moved && from)) steps.push((el) => gestures.workOn(el, piece));
+  for (const plan of plans) if (plan.acts) plan.spot = seen(cardEl(plan.card.id)); // all of them, before the first one is taken out of the flow
+  let turn = 0;
+  for (const { card, type, dropped, old, to, moved, arrives, acts, from, spot } of plans) {
+    if (acts) {
+      const piece = cardCharacter(card.id), steps = [];
+      if (spot) {
+        // Whoever takes a card from the line comes for it from its place in the crew, which keeps its order while the piece is out.
+        const home = arrives && moved && from && !dropped && S.agents.has(card.agent.id) ? agentSpot(card.agent.id) : null;
+        const after = moved && from ? Math.min(turn++, 10) * STAGGER : 0;
+        if (moved && cardEl(card.id).dataset.blOutcome) gestures.clearMark(cardEl(card.id));
+        if (moved && from) steps.push((el) => gestures.carry(el, from, spot, piece, { home, after, emerge: !!from.edge }));
+        if (!old || moved) steps.push((el) => gestures.settle(el, piece));
+        if (moved && to === "done") steps.push((el) => gestures.complete(el)); // the seal is the approval
+        else if (moved && to === "ready") steps.push((el) => gestures.cheer(el));
+        else if (type === "sent_back") steps.push((el) => gestures.sendBack(el));
+        if (arrives && !(moved && from)) steps.push((el) => gestures.workOn(el, piece));
+      }
+      gesture(card.id, steps);
     }
-    gesture(card.id, steps);
+    if (!here(card)) continue; // the number next to its space says enough
+    if (to === "done" && (!old || moved)) beatSoon();
+    const words = { title: card.title, column: columnName(to) };
+    if (quiet || type === "commented") continue;
+    if (!old) say(t(type === "unarchived" ? "sayBrought" : "sayCreated", words));
+    else if (type === "sent_back") say(t("saySentBack", words));
+    else if (moved) say(t(to === "done" ? "sayDone" : "sayMoved", words));
+    else if (card.column === "you" && old.column !== "you") say(t("sayNeeds", words)); // it stays in its lane, and now it calls
   }
-  if (!here(card)) return; // the number next to its space says enough
-  if (to === "done" && (!old || moved)) beatSoon();
-  const words = { title: card.title, column: columnName(to) };
-  if (type === "commented") return;
-  if (!old) say(t(type === "unarchived" ? "sayBrought" : "sayCreated", words));
-  else if (type === "sent_back") say(t("saySentBack", words));
-  else if (moved) say(t(to === "done" ? "sayDone" : "sayMoved", words));
-  else if (card.column === "you" && old.column !== "you") say(t("sayNeeds", words)); // it stays in its lane, and now it calls
 }
+/** Shows one card in its new state. */
+const place = (card, type, dropped) => showAll([{ card, type, dropped }]);
 /** The same for what the person did here: the card does not wait to go to its new place. */
 function mine(card, type, dropped) { S.own = card.id; try { place(card, type, dropped); } finally { S.own = null; } }
 const late = []; // what would change the place of a card while one is pressed, in the order it came
 function moves({ type, card, id = card?.id }) {
   if (late.some((x) => (x.card?.id ?? x.id) === id)) return true;
-  return type === "archived" || type === "removed" || (!!card && card.column !== S.cards.get(id)?.column);
+  const old = S.cards.get(id);
+  return type === "archived" || type === "removed" || (!!card && (!old || lane(card) !== lane(old)));
 }
 const LINGER = 6000; // an agent that stops and goes on within this time does not make the cards dance
 const leaving = new Map(); // the news of who stopped, by card and by agent, until that time is over
@@ -234,9 +270,10 @@ const actions = {
   /** Where the space asks what shows that a card is done, the page asks before it moves anything. */
   async move(id, column, dropped) {
     const card = actual(id);
-    // The lanes are where a card may be dropped. Ready is not one of them: what is there was finished, and waits for an approval.
-    if (!card || card.readOnly || column === "ready" || lane(S.cards.get(id)) === column) return false;
+    if (!card || lane(S.cards.get(id)) === column) return false;
+    // From Ready to Shipped is the approval, and a conversation takes that too. Nothing else is dropped into Ready, or moves a conversation.
     if (column === "done" && card.column === "done") return actions.approve([id], dropped);
+    if (refuses(card, column)) { toast(t(refuses(card, column))); return false; }
     if (card.column === column) { mine(card, "moved", dropped); return true; } // it was about to go there by itself
     if (column === "done" && S.rules[card.space]?.proof && card.source !== "demo") { openFinish(id); return false; }
     try { return await actions.put(id, column, { dropped }); }
@@ -258,7 +295,8 @@ const actions = {
   /** Shows at once, and goes back if the server refuses. */
   async put(id, column, { dropped, proof }) {
     const card = actual(id);
-    const guess = { ...card, why: undefined, missing: undefined, waitingFor: undefined, ready: undefined, proof, column, doneAt: column === "done" ? new Date(Date.now() + S.skew).toISOString() : null };
+    const at = column === "done" ? new Date(Date.now() + S.skew).toISOString() : null; // whoever finishes a card by hand has seen it: it is shipped at once
+    const guess = { ...card, why: undefined, missing: undefined, waitingFor: undefined, ready: undefined, proof, column, doneAt: at, approvedAt: at ?? undefined };
     mine(guess, "moved", dropped);
     try {
       const now = cardIn(await source.ask("PATCH", path(card), { column, version: card.version, ...(proof && { proof }) }), card.space);
@@ -273,12 +311,17 @@ const actions = {
       throw error;
     }
   },
-  /** Says that the person saw what is ready, one card or all of them: they go to Shipped at once, and come back if the server refuses. */
+  /** Says that the person saw what is ready, one card or all of them: they go to Shipped at once, and come back if the server refuses.
+   *  One notice says it for all of them, and has the way back: the keyboard goes there, and from there to the head of Ready. */
   async approve(ids, dropped) {
     const cards = ids.map(actual).filter((card) => card && card.ready && card.column === "done");
     if (!cards.length) return false;
-    const sent = await pass(cards, false, dropped);
-    if (sent) toast(t("approved", { n: cards.length }), { action: { name: t("undo"), run: async () => { if (await pass(cards.map((card) => ({ ...S.cards.get(card.id), ready: true })).filter((card) => card.id), true)) toast(t("approvedBack", { n: cards.length })); } } });
+    const n = cards.length, sent = pass(cards, false, dropped);
+    const note = toast(t("approved", { n }), { focus: !dropped, back: () => byId("head-ready"), action: { name: t("undo"), run: async () => {
+      byId("head-ready").focus({ preventScroll: true });
+      if (await sent && await pass(cards.map((card) => S.cards.get(card.id)).filter(Boolean), true)) toast(t("approvedBack", { n }));
+    } } });
+    if (!(await sent)) note.remove();
     return sent;
   },
   async toggleDone(id) {
@@ -339,27 +382,31 @@ const actions = {
 const clean = (values) => Object.fromEntries(Object.entries(values).filter(([, value]) => value != null && value !== ""));
 /** Approves `cards`, or with `back` takes the approval away. The page shows it first; each space is asked on its own, since an id is of one space. */
 async function pass(cards, back, dropped) {
-  const before = new Map(cards.map((card) => [card.id, S.cards.get(card.id)])), guess = new Map();
-  for (const [i, card] of cards.entries()) {
-    if (!S.cards.has(card.id)) continue; // it left meanwhile
-    guess.set(card.id, { ...card, ready: back || undefined });
-    mine(guess.get(card.id), "moved", cards.length === 1 ? dropped : undefined);
-    if (i < 8 && !gestures.still() && seen(cardEl(card.id))) await new Promise((ok) => setTimeout(ok, 70)); // one after the other, where it can be seen
-  }
+  const live = cards.filter((card) => S.cards.has(card.id)), at = new Date(Date.now() + S.skew).toISOString(); // the others left meanwhile
+  const before = new Map(live.map((card) => [card.id, S.cards.get(card.id)]));
+  const guess = new Map(live.map((card) => [card.id, { ...card, ready: back || undefined, approvedAt: back ? undefined : at }]));
+  S.own = live.length === 1 ? live[0].id : null;
+  try { showAll([...guess.values()].map((card) => ({ card, type: "moved", dropped: live.length === 1 ? dropped : undefined })), true); } finally { S.own = null; }
   try {
-    for (const space of new Set(cards.map((card) => card.space))) {
-      const answer = await source.ask(back ? "DELETE" : "POST", inTheSpace("/api/approve", space), { ids: cards.filter((card) => card.space === space).map((card) => card.own) });
-      for (const card of answer?.cards || []) place(cardIn(card, space), "moved");
+    for (const space of new Set(live.map((card) => card.space))) {
+      const answer = await source.ask(back ? "DELETE" : "POST", inTheSpace("/api/approve", space), { ids: live.filter((card) => card.space === space).map((card) => card.own) });
+      showAll((answer?.cards || []).map((card) => ({ card: cardIn(card, space), type: "moved" })), true);
     }
     beatSoon();
     return true;
   } catch (error) {
-    for (const [id, card] of before) if (card && S.cards.get(id) === guess.get(id)) place(card, "moved");
+    showAll([...before].filter(([id, card]) => card && S.cards.get(id) === guess.get(id)).map(([, card]) => ({ card, type: "moved" })), true);
     if (error.status === 401) status("locked");
     else if (error.status === 409) load();
     toast(explain(error), { bad: true });
     return false;
   }
+}
+/** Why a card cannot be dropped into a lane, as the name of a sentence, or null when it can. */
+function refuses(card, column) {
+  if (column === "done" && card.column === "done" && card.ready) return null; // the approval
+  if (column === "ready") return "readyRefuses";
+  return card.readOnly ? "mirrorRefuses" : null;
 }
 
 // ---------- dragging with a mouse; the keyboard and touch use the Column field ----------
@@ -371,7 +418,7 @@ function dragging() {
     const card = event.target.closest(".card.movable");
     if (event.button !== 0 || event.pointerType !== "mouse" || !card || event.target.closest(".chip")) return;
     const r = card.getBoundingClientRect();
-    d = { card, x: event.clientX, y: event.clientY, left: r.left, top: r.top, width: r.width, copy: null, over: null };
+    d = { card, x: event.clientX, y: event.clientY, left: r.left, top: r.top, width: r.width, copy: null, over: null, no: null, why: h("p", { class: "refusal", hidden: true }) };
   });
   addEventListener("pointermove", (event) => {
     if (!d) return;
@@ -380,21 +427,26 @@ function dragging() {
       d.copy = d.card.cloneNode(true);
       d.copy.classList.add("copy");
       Object.assign(d.copy.style, { left: d.left + "px", top: d.top + "px", width: d.width + "px" });
-      byId("stage").append(d.copy);
+      byId("stage").append(d.copy, d.why);
       document.body.classList.add("dragging");
       d.card.classList.add("lifted");
     }
     d.copy.style.transform = `translate(${event.clientX - d.x}px, ${event.clientY - d.y}px)`;
-    const under = document.elementFromPoint(event.clientX, event.clientY)?.closest(".column") || null, over = under?.dataset.column === "ready" ? null : under; // nothing is dropped into Ready
+    // Where it cannot be dropped, the pointer says no and a few words next to it say why.
+    const under = document.elementFromPoint(event.clientX, event.clientY)?.closest(".column") || null, card = actual(d.card.dataset.id);
+    const to = under?.dataset.column, away = !!under && !!card && to !== d.card.dataset.column, no = (away && refuses(card, to)) || null, over = away && !no ? under : null;
     if (over !== d.over) { d.over?.classList.remove("target"); over?.classList.add("target"); d.over = over; }
+    if (no !== d.no) { d.no = no; d.why.hidden = !no; d.why.textContent = no ? t(no) : ""; document.body.classList.toggle("refused", !!no); }
+    Object.assign(d.why.style, { left: Math.min(event.clientX + 14, innerWidth - 250) + "px", top: event.clientY + 18 + "px" });
   });
   const end = (drop) => {
     if (!d) return;
-    const { card, copy, over } = d, spot = copy && copy.getBoundingClientRect();
+    const { card, copy, over, no, why } = d, spot = copy && copy.getBoundingClientRect();
     d = null;
     if (!copy) return;
     letGo();
-    copy.remove(); card.classList.remove("lifted"); over?.classList.remove("target"); document.body.classList.remove("dragging");
+    copy.remove(); why.remove(); card.classList.remove("lifted"); over?.classList.remove("target"); document.body.classList.remove("dragging", "refused");
+    if (drop && no) toast(t(no));
     addEventListener("click", swallow, true); setTimeout(() => removeEventListener("click", swallow, true), 0);
     if (drop && over) actions.move(card.dataset.id, over.dataset.column, spot);
   };

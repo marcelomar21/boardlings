@@ -41,10 +41,11 @@ export const S = {
   locked: false, loaded: false, line: "starting", skew: 0,
   search: "", agent: null, view: "next", more: {},
   needs: false, // only what needs the person
-  pulse: undefined, // the last 24 hours: undefined while nobody answered, null when the board has no record
+  pulse: undefined, // the last 24 hours: undefined while nobody answered, null when the board has no record, false when it could not be asked
   away: new Set(), // cards that went to the archive while this page was open
   stored: 0, // goes up when the archive may have changed
   acting: new Set(), // cards in the middle of a gesture: their piece and stamp wait for it to end
+  homing: new Set(), // agents whose piece is on its way home by itself
   pressed: null, opened: null, // the card under a finger or the mouse button, and the one open in the panel
   own: null, // the card the person has just changed: it goes to its new place at once
 };
@@ -101,9 +102,12 @@ export function says(card, search) {
   return words.every((word) => text.includes(word));
 }
 const time = (iso) => Date.parse(iso) || 0;
+/** When a card was shipped: when somebody approved it. A card from before there were approvals only says when it was finished. */
+export const shippedAt = (card) => card.approvedAt || card.doneAt || card.updatedAt;
 function cardsIn(id) {
   const list = [...S.cards.values()].filter((card) => lane(card) === id && matches(card));
-  if (id === "done") return list.sort((a, b) => time(b.doneAt || b.updatedAt) - time(a.doneAt || a.updatedAt));
+  // What was approved together keeps the order it had in Ready.
+  if (id === "done") return list.sort((a, b) => time(shippedAt(b)) - time(shippedAt(a)) || time(b.doneAt || b.updatedAt) - time(a.doneAt || a.updatedAt) || (a.id < b.id ? -1 : 1));
   // What just got ready lands on top, where its arrival is seen. The card in use keeps its place meanwhile: see `steady`.
   if (id === "ready") return list.sort((a, b) => time(b.doneAt || b.updatedAt) - time(a.doneAt || a.updatedAt) || (a.id < b.id ? -1 : 1));
   const day = today(), rank = new Map(list.map((card) => [card, id === "working" ? company(card) : card.column === "you" ? urgency(card, day) : "9"])), order = (a, b) => (rank.get(a) === rank.get(b) ? 0 : rank.get(a) < rank.get(b) ? -1 : 1);
@@ -149,7 +153,7 @@ function steady(cards, list) {
 /** A click is lost when its card changes place between the press and the release. So meanwhile no card does, and only what they say is new. */
 function refill() {
   waits = true;
-  for (const [id, r] of nodes.columns) for (const el of [...r.list.children]) { const card = S.cards.get(el.dataset.id); if (card?.column === id) cardNode(card); }
+  for (const [id, r] of nodes.columns) for (const el of [...r.list.children]) { const card = S.cards.get(el.dataset.id); if (card && lane(card) === id) cardNode(card); }
 }
 const HOLD = 5000; // a press that says nothing more for this long has ended somewhere else
 let hold = null;
@@ -243,11 +247,12 @@ export function whyLines(card) {
 const PULLS = 3; // links to pull requests on a closed card
 function fillCard(node, card) {
   const agent = card.agent, where = lane(card), alert = asks(card) && !card.lostSince, reason = !card.lostSince && reasonName(card.reason), machine = machineOf(card);
+  const since = where === "done" ? shippedAt(card) : card.doneAt || card.updatedAt;
   const top = h("div", { class: "card-top" },
     needs(card) && h("span", { class: "flag" }, icon("you"), h("span", { text: t("colYou") })),
     many() && S.space === null && h("span", { class: "space", text: spaceName(card.space) }),
     card.project && h("span", { class: "project", text: card.project }),
-    h("span", { class: "at" }, machine && h("span", { class: "machine", text: machine }), h("time", { datetime: card.doneAt || card.updatedAt, title: when(card.doneAt || card.updatedAt) })),
+    h("span", { class: "at" }, machine && h("span", { class: "machine", text: machine }), h("time", { datetime: since, title: when(since) })),
     agent && h("span", { class: "who" }, h("span", { class: "who-name", text: agent.name }), " ", agent.modelName && agent.modelName !== agent.name && h("span", { class: "who-model", text: agent.modelName })));
   const open = h("button", { type: "button", class: "card-open", data: { part: "open" }, "aria-haspopup": "dialog", text: card.title, on: { click: () => act.open(card.id) } });
   const parts = [top, h("h3", {}, open)];
@@ -292,10 +297,11 @@ function fillCard(node, card) {
     type: "button", class: over ? "chip act" : "stamp", data: { part: "done" }, "aria-label": `${t(over ? "reopen" : "complete")}: ${card.title}`, title: t(over ? "reopen" : "complete"),
     on: { click: () => act.toggleDone(card.id) },
   }, icon(over ? "retry" : "done"));
-  if (finish && over) foot.push(finish);
+  // What is said and linked wraps on the left. The one thing to press holds the end of the line, so it never gets a line to itself
+  // below the rest: in Ready that is the approval, and the way back is in the panel; in Shipped it is the way back.
   // Approving is saying that the person saw it. It changes nothing in a conversation, so a mirror takes it too.
-  if (where === "ready" && settles(card)) foot.push(h("button", { type: "button", class: "button strong approve", data: { part: "approve" }, "aria-label": `${t("approve")}: ${card.title}`, on: { click: () => act.approve([card.id]) } }, icon("done"), h("span", { text: t("approve") })));
-  if (foot.length) parts.push(h("div", { class: "card-foot" }, ...foot));
+  const press = where === "ready" ? settles(card) && h("button", { type: "button", class: "button strong approve", data: { part: "approve" }, "aria-label": `${t("approve")}: ${card.title}`, on: { click: () => act.approve([card.id]) } }, icon("done"), h("span", { text: t("approve") })) : over && finish;
+  if (foot.length || press) parts.push(h("div", { class: "card-foot" }, h("div", { class: "card-links" }, ...foot), press));
   if (finish && !over) parts.push(finish); // where the seal lands once it is done
   redraw(node, ...parts);
 }
@@ -315,7 +321,7 @@ function cardNode(card) {
   // The agent sits on the card while the card is live. Its pose is the state the server sent.
   const present = card.agent && ["you", "working", "waiting"].includes(card.column);
   if (!present) { if (!acting) unseat(r); }
-  else if (r.owner !== card.agent.id) {
+  else if (r.owner !== card.agent.id || !r.el.contains(r.character)) { // another agent, or its piece went home by itself and it is back
     unseat(r);
     r.owner = card.agent.id;
     r.character = create(kindFor(card.agent.own), { size: pieceSize() });
@@ -336,7 +342,8 @@ function cardNode(card) {
   const sig = JSON.stringify([card, many() && S.space === null && spaceName(card.space), machineOf(card), dueOf(card), card.missing && missingNames(card), waitOf(card), tagsOf(card), settles(card) || S.rules[card.space].owner, sinceOf(card)]);
   if (sig !== r.sig) { r.sig = sig; fillCard(r.body, card); }
   r.el.dataset.column = where;
-  r.el.classList.toggle("movable", !card.readOnly && settles(card));
+  // A conversation is moved where it lives. Out of Ready it goes like any card: that is the approval.
+  r.el.classList.toggle("movable", settles(card) && (!card.readOnly || where === "ready"));
   r.el.classList.toggle("lost", !!card.lostSince);
   r.el.classList.toggle("alert", alert);
   r.el.classList.toggle("needs", needs(card));
@@ -362,6 +369,17 @@ export function seen(el) {
   return r.width && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth ? r : null;
 }
 
+const PEEK = 92; // how much of a card that starts out of sight shows at the edge of the window
+/** Where the trip of a card starts: its place, or the edge of the window in its lane when it is above or below what is in sight,
+ *  or not on the page yet. Null where the lane itself is not on the screen. */
+export function comesFrom(id, where) {
+  const el = cardEl(id), r = el && el.getBoundingClientRect(), box = !r?.width && nodes.columns.get(where)?.el.getBoundingClientRect();
+  const at = r?.width ? r : box?.width ? { left: box.left + 10, top: innerHeight, width: box.width - 20, height: 120 } : null;
+  if (!at || at.right <= 0 || at.left >= innerWidth) return null;
+  if (at.bottom > 0 && at.top < innerHeight) return at;
+  return { left: at.left, top: at.top >= innerHeight ? innerHeight - PEEK : PEEK - at.height, width: at.width, height: at.height, edge: true };
+}
+
 // ---------- columns ----------
 function columnNode(column) {
   let r = nodes.columns.get(column.id);
@@ -372,7 +390,7 @@ function columnNode(column) {
   const all = column.id === "ready" && h("button", { type: "button", class: "button strong approve-all", hidden: true, on: { click: () => act.approve(cardsIn("ready").filter(settles).map((card) => card.id)) } });
   const el = h("section", { class: "column", id: "column-" + column.id, data: { column: column.id }, "aria-labelledby": "head-" + column.id },
     h("div", { class: "column-head" },
-      h("h2", { id: "head-" + column.id }, icon(column.id), h("span", { text: t(column.name) }), count, calls),
+      h("h2", { id: "head-" + column.id, tabindex: "-1" }, icon(column.id), h("span", { text: t(column.name) }), count, calls),
       all,
       column.id === "done" && h("button", { type: "button", class: "plain stored-open", "aria-haspopup": "dialog", on: { click: () => act.archived() } }, icon("archive"), h("span", { text: t("archive") }))),
     list, empty, more);
@@ -435,8 +453,8 @@ function renderOpening() {
 }
 
 // ---------- the crew ----------
-const ORDER = { working: 1, waiting: 2, idle: 3, away: 4 };
 const HOME = 40, RING = 52, RADIUS = 22, AROUND = 2 * Math.PI * RADIUS; // the piece at home, and the ring around its place
+const ROWS = 6; // up to this many, each gets a line that says what it is doing
 /** What the list says about an agent: the same words, icon and color as its card. */
 function standing(agent) {
   const card = S.cards.get(agent.card), state = agentState(agent.state);
@@ -447,31 +465,49 @@ function standing(agent) {
 /** The conversation of an agent that came from T3 Code. Many share a name and a model, so its title is what tells them apart. */
 const conversationOf = (agent) => { const card = S.cards.get(agent.card); return card && card.source === "t3" ? card.title : null; };
 const calledAs = (agent) => conversationOf(agent) ?? String(agent.name);
-/** Where the piece of an agent is at home, when that can be seen: a trip to a card starts here, and the way back ends here. */
-export function agentSpot(id) { const r = nodes.agents.get(id); return r ? seen(r.ring) : null; }
+/** Where the piece of an agent is at home, when that can be seen: a trip to a card starts here, and the way back ends here. In a
+ *  long crew its place may be further along the list: then it is the edge of the list, on that side. */
+export function agentSpot(id) {
+  const r = nodes.agents.get(id), ring = r && seen(r.ring), list = byId("agent-list").getBoundingClientRect();
+  if (!ring || !list.width) return null;
+  const x = Math.min(Math.max(ring.left, list.left), list.right - ring.width), y = Math.min(Math.max(ring.top, list.top), list.bottom - ring.height);
+  return x === ring.left && y === ring.top ? ring : { left: x, top: y, width: ring.width, height: ring.height };
+}
+/** Who is at work first, by name, so that the work is in sight however many ask. Then who asks, who is away, and who cannot be
+ *  reached. Starting or finishing a card changes nobody's place: only the ring says it. */
+const crewRank = (agent) => { const s = standing(agent); return s.last ? 4 : agentState(agent.state) === "away" ? 3 : s.alert ? 2 : 1; };
+let crewOrder = []; // as it was drawn last
+let pointed = null; // the agent under the mouse or the keyboard
 function renderAgents() {
-  const busy = (agent) => { const s = standing(agent); return works(agent, agent.state) && !s.alert && !s.last; };
-  const rank = (agent) => { const s = standing(agent); return s.alert ? 0 : s.last ? 5 : busy(agent) ? ORDER.working : ORDER[s.sign]; };
   const called = (agent) => nodes.agents.get(agent.id)?.called ?? calledAs(agent); // another title does not change its place
-  const list = [...S.agents.values()].filter(here).sort((a, b) => rank(a) - rank(b) || called(a).localeCompare(called(b)) || (a.id < b.id ? -1 : 1)), focused = document.activeElement;
-  // While a piece is on a card in a lane, its place here keeps the ring and says how far it is.
-  const out = new Set([...nodes.cards.values()].filter((r) => r.owner && r.character && r.el.isConnected).map((r) => r.owner));
+  const all = [...S.agents.values()].filter(here), sorted = all.sort((a, b) => crewRank(a) - crewRank(b) || called(a).localeCompare(called(b)) || (a.id < b.id ? -1 : 1));
+  // While a piece is on its way the places stay as they are: it left from one, or is headed for one.
+  const still = S.acting.size + S.homing.size > 0, known = new Set(crewOrder), by = new Map(sorted.map((agent) => [agent.id, agent]));
+  const order = still ? [...crewOrder.filter((id) => by.has(id)).map((id) => by.get(id)), ...sorted.filter((agent) => !known.has(agent.id))] : sorted;
+  crewOrder = order.map((agent) => agent.id);
+  const calls = order.filter((agent) => standing(agent).alert), list = S.needs ? calls : order, focused = document.activeElement;
+  // While a piece is on a card in a lane, or on its way back, its place here keeps the ring and says how far it is.
+  const out = new Set([...[...nodes.cards.values()].filter((r) => r.owner && r.character && r.el.isConnected && r.el.contains(r.character)).map((r) => r.owner), ...S.homing]);
+  // Who stopped a moment ago and may go on still counts as working, as long as its card does: the ring and the words say the same.
+  const lingers = new Map([...S.cards.values()].filter((card) => card.stays && card.agent).map((card) => [card.agent.id, card]));
+  const rows = list.length <= ROWS;
   const els = list.map((agent) => {
     let r = nodes.agents.get(agent.id);
     if (!r) {
-      const name = h("span", { class: "agent-name" }), state = h("span", { class: "agent-state" }), inside = h("span", { class: "ring-in" });
+      const name = h("span", { class: "agent-name" }), state = h("span", { class: "agent-state" }), doing = h("span", { class: "agent-doing" }), inside = h("span", { class: "ring-in" });
       const arc = draw("circle", { class: "ring-arc", cx: RING / 2, cy: RING / 2, r: RADIUS, transform: `rotate(-90 ${RING / 2} ${RING / 2})`, "stroke-dasharray": `0 ${AROUND.toFixed(1)}` });
       const ring = h("span", { class: "ring" }, draw("svg", { class: "ring-art", viewBox: `0 0 ${RING} ${RING}`, "aria-hidden": "true", focusable: "false" }, draw("circle", { class: "ring-track", cx: RING / 2, cy: RING / 2, r: RADIUS }), arc), inside);
-      const button = h("button", { type: "button", class: "agent", data: { agent: agent.id }, on: { click: () => { S.agent = S.agent === agent.id ? null : agent.id; render(); } } }, ring, name, state);
-      nodes.agents.set(agent.id, (r = { el: h("li", {}, button), button, ring, arc, inside, character: null, called: calledAs(agent), name, state }));
+      const button = h("button", { type: "button", class: "agent", data: { agent: agent.id }, on: { click: () => { S.agent = S.agent === agent.id ? null : agent.id; render(); inSight(); } } }, ring, name, state, doing);
+      nodes.agents.set(agent.id, (r = { el: h("li", {}, button), button, ring, arc, inside, character: null, called: calledAs(agent), name, state, doing, about: "" }));
     }
-    const state = agentState(agent.state), now = standing(agent), on = S.cards.get(agent.card), machine = on && machineOf(on), works = busy(agent);
+    const state = agentState(agent.state), now = standing(agent), linger = agent.stays ? lingers.get(agent.id) : null, on = S.cards.get(agent.card) || linger, machine = on && machineOf(on);
+    const works = !now.alert && !now.last && !agent.lostSince && (agent.state === "working" || !!linger);
     const away = out.has(agent.id), done = on && works ? progressOf(on) : null, since = on && works ? forHowLong(sinceOf(on)) : "", brief = on && works ? forHowLong(sinceOf(on), true) : "";
     // The ring: an arc for what the agent said, dots when it works and nobody knows how far, and a plain line otherwise.
     const kind = now.alert ? "ask" : now.last ? "lost" : works ? (done === null ? "unknown" : "known") : state;
     r.ring.dataset.ring = kind;
     r.arc.setAttribute("stroke-dasharray", `${(((done ?? 0) / 100) * AROUND).toFixed(1)} ${AROUND.toFixed(1)}`);
-    // Its place keeps its shape while it is out on a card, pale and still, so a row of rings still says who is who.
+    // While it is out on a card its place keeps only its shape, flat and still: a row of rings still says who is who, and nobody takes it for a second piece.
     if (!r.character) { r.character = create(kindFor(agent.own), { size: HOME }); quiet(r.character); r.inside.replaceChildren(r.character); }
     r.ring.dataset.out = String(away);
     r.character.dataset.state = away ? "idle" : state;
@@ -481,29 +517,69 @@ function renderAgents() {
     const title = conversationOf(agent), name = title ?? agent.name;
     r.button.classList.toggle("conversation", title !== null);
     r.name.textContent = name;
-    const fact = now.alert ? now.short : now.last ? now.text : works ? (done !== null ? t("percent", { n: done }) : brief || now.text) : now.text; // the ring says that it works, so the line says how far, or for how long
+    // The ring says that it works, so the line says how far, or for how long, or at least that it does.
+    const fact = now.alert ? now.short : now.last ? now.text : works ? (done !== null ? t("percent", { n: done }) : brief || agentStateName("working")) : now.text;
     r.state.dataset.known = String(works && done !== null);
     if (r.state.textContent !== fact) r.state.textContent = fact;
-    const step = title === null ? agent.step || "" : [agent.name, agent.modelName].filter(Boolean).join(" · ");
+    // What it is doing: its own words, else the card it is on. A conversation is its own card, so there it is who is in it.
+    const step = title === null ? agent.step || "" : [agent.name, agent.modelName].filter(Boolean).join(" · "), doing = step || (title === null && on && works ? on.title : "");
+    if (r.doing.textContent !== doing) r.doing.textContent = doing;
+    r.doing.hidden = !doing;
+    r.about = [name, fact, doing].filter(Boolean).join(" · ");
     const how = [now.text, done !== null && t("progressOf", { n: done }), since].filter(Boolean).join(", ");
     r.button.title = [name, machine, how, step].filter(Boolean).join(" · ");
     r.button.setAttribute("aria-pressed", String(S.agent === agent.id));
-    r.button.setAttribute("aria-label", t(title === null ? "agentFilter" : "conversationFilter", { name: [name, machine].filter(Boolean).join(", "), state: how }) + (step ? " " + step : ""));
+    r.button.setAttribute("aria-label", t(title === null ? "agentFilter" : "conversationFilter", { name: [name, machine].filter(Boolean).join(", "), state: how }) + (doing ? " " + doing : ""));
     return r.el;
   });
-  reconcile(byId("agent-list"), els);
+  const box = byId("agent-list");
+  box.dataset.rows = String(rows);
+  reconcile(box, els);
   if (focused !== document.activeElement && focused.isConnected) focused.focus({ preventScroll: true }); // changing place takes the keyboard off it
   for (const [id] of nodes.agents) if (!S.agents.has(id)) nodes.agents.delete(id);
   byId("agents-none").hidden = !!list.length;
   byId("agents").classList.toggle("none", !list.length);
+  // One line that stays on top however long the crew is: how many of them ask, and a press leaves only those on the board.
+  const line = byId("crew-calls"), n = calls.length;
+  line.hidden = !n && !S.needs;
+  if (line.dataset.n !== String(n)) { line.dataset.n = n; redraw(line, icon("you"), h("span", { class: "crew-calls-n", "aria-hidden": "true", text: String(n) }), h("span", { class: "crew-calls-text", text: t("crewCalls", { n }) })); }
+  line.setAttribute("aria-pressed", String(S.needs));
+  // What they are busy with, in words, where a place in a grid has no room for it.
+  const working = order.filter((agent) => agentState(agent.state) === "working" && !standing(agent).alert && !standing(agent).last).length;
+  const about = byId("crew-about"), shown = nodes.agents.get(pointed && S.agents.has(pointed) ? pointed : S.agent), words = shown && list.some((agent) => nodes.agents.get(agent.id) === shown) ? shown.about : t("crewSum", { n: working, of: order.length });
+  about.hidden = rows || !list.length;
+  about.dataset.one = String(!!shown);
+  if (about.textContent !== words) about.textContent = words;
+  crewEdges();
 }
+/** A long crew scrolls. The edge it goes on past fades, and a number says how many are beyond it. */
+function crewEdges() {
+  const box = byId("agent-list"), more = byId("crew-more"), across = box.scrollWidth > box.clientWidth + 1, view = box.getBoundingClientRect();
+  // Someone cut by more than a third is out of sight: the name is what goes first.
+  const past = [...box.children].filter((li) => { const r = li.getBoundingClientRect(); return across ? r.right - view.right > r.width / 3 : r.bottom - view.bottom > r.height / 3; }).length;
+  const before = across ? box.scrollLeft > 2 : box.scrollTop > 2;
+  const left = across ? box.scrollWidth - box.clientWidth - box.scrollLeft : box.scrollHeight - box.clientHeight - box.scrollTop;
+  box.dataset.past = String(left > 2);
+  box.dataset.before = String(before);
+  more.hidden = !past;
+  const text = "+" + past;
+  if (more.textContent !== text) { more.textContent = text; more.title = t("crewMore", { n: past }); }
+}
+/** On a phone one lane shows at a time: when a filter leaves the one in sight empty, the first lane with something in it shows. */
+function inSight() {
+  if (!isPhone() || !(S.needs || S.agent) || cardsIn(S.view).length) return;
+  const first = LANES.find((x) => cardsIn(x.id).length);
+  if (first) show(first.id);
+}
+/** Leaves on the board only what needs the person, or everything again. */
+function onlyNeeds(on) { S.needs = on; render(); inSight(); }
 
 // ---------- what is going on, in four numbers ----------
 const STATS = ["shipped", "working", "ready", "you"];
 function renderStats() {
   const el = byId("stat-list"), cards = [...S.cards.values()].filter(here), midnight = new Date().setHours(0, 0, 0, 0) + S.skew;
   const n = {
-    shipped: cards.filter((card) => lane(card) === "done" && time(card.doneAt) >= midnight).length,
+    shipped: cards.filter((card) => lane(card) === "done" && time(card.approvedAt || card.doneAt) >= midnight).length, // the day somebody approved it
     working: cards.filter((card) => card.column === "working" && works(card, card.agent?.state) && counts(card)).length,
     ready: cards.filter((card) => lane(card) === "ready").length,
     you: cards.filter(needs).length,
@@ -513,7 +589,7 @@ function renderStats() {
     el.append(...STATS.map((id) => {
       const inside = [h("span", { class: "stat-n" }), h("span", { class: "stat-name", text: t("stat_" + id) })];
       // Only this one is something to press: it leaves on the board what is up to the person.
-      return h("li", { data: { stat: id } }, id === "you" ? h("button", { type: "button", class: "stat", id: "needs", "aria-pressed": "false", on: { click: () => { S.needs = !S.needs; render(); } } }, ...inside) : h("div", { class: "stat" }, ...inside));
+      return h("li", { data: { stat: id } }, id === "you" ? h("button", { type: "button", class: "stat", id: "needs", "aria-pressed": "false", on: { click: () => onlyNeeds(!S.needs) } }, ...inside) : h("div", { class: "stat" }, ...inside));
     }));
   }
   for (const li of el.children) {
@@ -701,13 +777,20 @@ export function hush(titles) {
   queue.splice(0, queue.length, ...queue.filter((words) => !names(words)));
   if (names(byId("say").textContent)) byId("say").textContent = "";
 }
-export function toast(text, { bad = false, action = null } = {}) {
+/** A notice that leaves by itself. With `action` it has one thing to press. With `focus` the keyboard goes to that button, and the
+ *  notice stays for as long as the keyboard or the mouse is on it; when it leaves, or on Escape, the keyboard goes to `back()`. */
+export function toast(text, { bad = false, action = null, focus = false, back = null } = {}) {
   const el = h("div", { class: "toast" + (bad ? " bad" : ""), role: bad ? "alert" : "status" }, icon(bad ? "failed" : "done"), h("span", { text }));
-  if (action) el.append(h("button", { type: "button", class: "button", text: action.name, on: { click: () => { el.remove(); action.run(); } } }));
+  const button = action && h("button", { type: "button", class: "button", text: action.name, on: { click: () => { el.remove(); action.run(); } } });
+  const leave = () => { const had = el.contains(document.activeElement); el.remove(); if (had) (back?.() || byId("board")).focus({ preventScroll: true }); };
+  const end = () => { if (el.isConnected && el.matches(":focus-within, :hover")) timer = setTimeout(end, 2000); else leave(); };
+  if (button) { el.append(button); el.addEventListener("keydown", (event) => { if (event.key === "Escape") { event.stopPropagation(); clearTimeout(timer); leave(); } }); }
   // Inside the open dialog, otherwise the rest of the page is inert and the notice could not be reached.
   (document.querySelector("dialog[open]") || document.body).append(byId("toasts"));
   byId("toasts").append(el);
-  setTimeout(() => el.remove(), action ? 9000 : 5000);
+  let timer = setTimeout(end, action ? 9000 : 5000);
+  if (button && focus) button.focus({ preventScroll: true });
+  return el;
 }
 
 /** Arrows walk between cards: up and down in a column, left and right across columns. */
@@ -737,6 +820,13 @@ export function mount(actions) {
   for (const column of LANES) columnNode(column);
   show("next");
   byId("resting").addEventListener("click", () => act.resting(""));
+  byId("crew-calls").addEventListener("click", () => onlyNeeds(!S.needs));
+  const crew = byId("agent-list"), point = (event) => { const id = event.type === "pointerleave" || event.type === "focusout" ? null : event.target.closest?.(".agent")?.dataset.agent ?? null; if (id !== pointed) { pointed = id; renderAgents(); } };
+  for (const name of ["pointerover", "pointerleave", "focusin", "focusout"]) crew.addEventListener(name, point);
+  let edging = 0;
+  const edges = () => { cancelAnimationFrame(edging); edging = requestAnimationFrame(crewEdges); };
+  crew.addEventListener("scroll", edges, { passive: true });
+  addEventListener("resize", edges);
   const columns = byId("columns");
   columns.addEventListener("keydown", walk);
   columns.addEventListener("focusout", release);

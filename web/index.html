@@ -44,7 +44,12 @@
         <h2 id="agents-head" data-t="agents">Crew</h2>
         <button type="button" class="plain stored-open" id="resting" aria-haspopup="dialog" hidden></button>
       </div>
-      <ul id="agent-list"></ul>
+      <button type="button" class="crew-calls" id="crew-calls" aria-pressed="false" hidden></button>
+      <div class="crew-box">
+        <ul id="agent-list"></ul>
+        <p class="crew-more" id="crew-more" aria-hidden="true" hidden></p>
+      </div>
+      <p class="crew-about" id="crew-about" aria-hidden="true" hidden></p>
       <p class="quiet" id="agents-none" data-t="agentsNone" hidden>No live agents.</p>
     </aside>
     <section class="pulse" id="pulse" aria-labelledby="pulse-head"></section>
